@@ -58,6 +58,12 @@ const COUNTED_STATUSES = Object.values(FORM_STATUS).filter(
 /** Excludes exemption stubs: a stub may be stale, so those ULBs get the live exemption check instead. */
 const NOT_A_STUB = { isExemptionStub: { $ne: true } };
 
+/** One default for both paging paths: newest first by last update, A-Z otherwise. */
+function sortDirection(query: SlbSubmissionsListQuery): 1 | -1 {
+  const direction = query.sortDirection ?? (query.sortField === 'lastUpdatedAt' ? 'desc' : 'asc');
+  return direction === 'desc' ? -1 : 1;
+}
+
 /**
  * The ULB-wise SLB list behind the State's ULB Submissions page and the Portal Admin's. Rows are paged in one of two
  * ways (see ulb/slb/CLAUDE.md "ULB-wise list"): sorted by last update with only document statuses selected, it pages
@@ -194,7 +200,7 @@ export class SlbSubmissionsListService {
     formMatch: Record<string, unknown>,
     statuses: number[],
   ): Promise<RawRow[]> {
-    const dir = query.sortDirection === 'asc' ? 1 : -1;
+    const dir = sortDirection(query);
     const forms = await this.formModel
       .find({ ...formMatch, currentFormStatus: { $in: statuses } }, { ulb: 1, currentFormStatus: 1, updatedAt: 1 })
       .sort({ updatedAt: dir, _id: dir })
@@ -235,7 +241,7 @@ export class SlbSubmissionsListService {
     exemptIds: Types.ObjectId[],
     statuses: number[] | null,
   ): Promise<RawRow[]> {
-    const dir = query.sortDirection === 'desc' ? -1 : 1;
+    const dir = sortDirection(query);
     const sortField = query.sortField ?? 'ulbName';
     const sort: Record<string, 1 | -1> =
       sortField === 'formStatus'

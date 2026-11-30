@@ -120,9 +120,11 @@ describe('SlbSubmissionsListService', () => {
       expect(result.total).toBe(25);
     });
 
-    it('skips the ULB read when the page is empty', async () => {
+    it('skips the ULB read when the page is empty, and sorts newest first when no direction is sent', async () => {
       const result = await service.list(query({ status: [8], sortField: 'lastUpdatedAt' }));
 
+      const pageQuery = formModel.find.mock.results[0].value as Record<string, jest.Mock>;
+      expect(pageQuery.sort).toHaveBeenCalledWith({ updatedAt: -1, _id: -1 });
       expect(result.rows).toEqual([]);
       expect(findCall((f) => '_id' in f)).toBeUndefined();
     });
@@ -163,7 +165,8 @@ describe('SlbSubmissionsListService', () => {
       });
       // Projected before the sort, so no SLB data is held in memory.
       expect(pipeline.findIndex((s) => '$project' in s)).toBeLessThan(pipeline.findIndex((s) => '$sort' in s));
-      expect(pipeline.find((s) => '$sort' in s)?.$sort).toEqual({ lastUpdatedAt: 1, ulbName: 1, ulbId: 1 });
+      // No direction sent: newest first, the same default as the documents path.
+      expect(pipeline.find((s) => '$sort' in s)?.$sort).toEqual({ lastUpdatedAt: -1, ulbName: 1, ulbId: 1 });
     });
 
     it("keeps the State page's name and status sorts", async () => {

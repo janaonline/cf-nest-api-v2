@@ -181,6 +181,22 @@ describe('AdminFormActionsService', () => {
       ]);
     });
 
+    it('shows the action as blocked, without checking claim letters, when the form has no State', async () => {
+      mocks.findRecord.mockResolvedValue({ ...record(), stateId: null });
+
+      const { data } = await service.getDetail(32, yearId, ulbId, admin);
+
+      expect(mocks.getBlockReason).not.toHaveBeenCalled();
+      expect(data?.availableActions).toEqual([]);
+      expect(data?.blockedActions).toEqual([
+        {
+          action: 'RETURN_TO_ULB',
+          label: 'Return to ULB',
+          reason: "This form has no State recorded, so it can't be changed. Please contact the tech team.",
+        },
+      ]);
+    });
+
     it('offers nothing for a status outside the action, or when the ULB has no form yet', async () => {
       mocks.findRecord.mockResolvedValueOnce(record(FORM_STATUS.IN_PROGRESS));
       expect((await service.getDetail(32, yearId, ulbId, admin)).data?.availableActions).toEqual([]);
@@ -260,6 +276,17 @@ describe('AdminFormActionsService', () => {
       );
       expect(mocks.applyAction).not.toHaveBeenCalled();
       expect(mocks.notifyUlb).not.toHaveBeenCalled();
+    });
+
+    it('409s a form with no State before the claim guard or the claim-letter check run (fails closed)', async () => {
+      mocks.findRecord.mockResolvedValue({ ...record(), stateId: null });
+
+      await expect(service.perform(32, yearId, ulbId, validDto(), admin, req)).rejects.toThrow(
+        "This form has no State recorded, so it can't be changed. Please contact the tech team.",
+      );
+      expect(claimGuard.touchClaimUndoGuard).not.toHaveBeenCalled();
+      expect(mocks.getBlockReason).not.toHaveBeenCalled();
+      expect(mocks.applyAction).not.toHaveBeenCalled();
     });
 
     it('409s when the conditional write matched nothing', async () => {

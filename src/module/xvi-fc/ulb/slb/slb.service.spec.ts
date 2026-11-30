@@ -134,6 +134,7 @@ describe('SlbService', () => {
   const listResult = { total: 0, page: 1, pageSize: 20, rows: [], counts: {}, statusLabels: {} };
   let ulbEligibilityService: { assertUlbEligibleForGrantCycle: jest.Mock; getIneligibleUlbTypeIds: jest.Mock };
   let logModel: { create: jest.Mock };
+  let adminWorkflowConfig: { getStatusLabelResolver: jest.Mock; getStatusLabels: jest.Mock };
   let session: Record<string, jest.Mock>;
   // The configured SLB label for 4, as `formjsons.adminWorkflow.statusLabels` would give it.
   const labelOf = (s: number) => (s === FORM_STATUS.RETURNED_BY_STATE ? 'Returned' : getFormStatusLabel(s));
@@ -201,10 +202,10 @@ describe('SlbService', () => {
         { provide: getModelToken(User.name), useValue: { findById: jest.fn().mockReturnValue(q({ name: 'R. Debbarma' })) } },
         {
           provide: AdminWorkflowConfigService,
-          useValue: {
+          useValue: (adminWorkflowConfig = {
             getStatusLabelResolver: jest.fn().mockResolvedValue(labelOf),
             getStatusLabels: jest.fn().mockResolvedValue({ [FORM_STATUS.RETURNED_BY_STATE]: 'Returned' }),
-          },
+          }),
         },
       ],
     }).compile();
@@ -490,6 +491,20 @@ describe('SlbService', () => {
         expect.objectContaining({ ulb: ulbOid, currentFormStatus: FORM_STATUS.IN_PROGRESS }),
       );
       expect(result.success).toBe(true);
+    });
+
+    it("answers a first save like any other: the year's configured label, and no adminDecision", async () => {
+      adminWorkflowConfig.getStatusLabelResolver.mockResolvedValue((st: number) =>
+        st === FORM_STATUS.IN_PROGRESS ? 'Draft' : labelOf(st),
+      );
+      // The schema default puts adminDecision: null on every new form.
+      formModel.create.mockResolvedValueOnce({ toObject: () => ({ ...mockFormDoc.toObject(), adminDecision: null }) });
+
+      const result = await service.saveDraft(validDto, ulbUser(ulbOid));
+
+      expect(adminWorkflowConfig.getStatusLabelResolver).toHaveBeenCalledWith(32, validDto.yearId);
+      expect(result.data).not.toHaveProperty('adminDecision');
+      expect(result.data).toHaveProperty('currentFormStatusLabel', 'Draft');
     });
 
     it('throws when validation fails', async () => {
