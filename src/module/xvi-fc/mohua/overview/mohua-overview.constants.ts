@@ -56,7 +56,7 @@ export const MOHUA_OVERVIEW_ULB_SUBMITTED_STATUSES: ReadonlySet<number> = new Se
 /**
  * SLB has no State review step: a ULB's final submit goes straight to APPROVED_BY_STATE (8), so 8 is
  * what "submitted" means for it, and so is anything after it once a claim letter moves it on (5, 7).
- * Exempt (12) still counts. Other statuses, e.g. a draft, do not.
+ * Exempt (12) still counts. Other statuses, e.g. a draft or a Portal Admin return (4), do not.
  */
 export const MOHUA_OVERVIEW_SLB_SUBMITTED_STATUSES: ReadonlySet<number> = new Set<FormStatusType>([
   FORM_STATUS.APPROVED_BY_STATE,

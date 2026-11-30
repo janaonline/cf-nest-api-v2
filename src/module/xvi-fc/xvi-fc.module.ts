@@ -77,6 +77,8 @@ import { UlbEligibilityModule } from '../ulb-eligibility/ulb-eligibility.module'
 import { RemindersModule } from './common/reminders/reminders.module';
 import { XviFcCommonModule } from './common/xvi-fc-common.module';
 import { StateFormHistoryModule } from './common/form-history/state-form-history.module';
+import { AdminFormActionsModule } from './admin/form-actions/admin-form-actions.module';
+import { AdminWorkflowModule } from './common/admin-workflow/admin-workflow.module';
 
 @Module({
   imports: [
@@ -134,6 +136,8 @@ import { StateFormHistoryModule } from './common/form-history/state-form-history
     RemindersModule,
     XviFcCommonModule,
     StateFormHistoryModule,
+    AdminFormActionsModule,
+    AdminWorkflowModule,
   ],
   controllers: [XviFcController],
   providers: [XviFcService, UlbStateConditionsService, XviFcCacheService, XviFcCacheInterceptor],

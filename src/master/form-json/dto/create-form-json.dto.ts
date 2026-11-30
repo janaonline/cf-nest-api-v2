@@ -8,10 +8,12 @@ import {
   IsObject,
   IsOptional,
   IsString,
+  Validate,
   ValidateNested,
 } from 'class-validator';
 import { FieldConfig } from 'src/module/xvi-fc/common/types/field-config.type';
 import { ClaimEligibilityConfigDto } from './claim-eligibility-config.dto';
+import { AdminWorkflowShapeConstraint } from './admin-workflow-config.validator';
 
 export class CreateFormJsonDto {
   @ApiProperty({ description: 'Year ObjectId this form template belongs to' })
@@ -45,6 +47,12 @@ export class CreateFormJsonDto {
   @ValidateNested()
   @Type(() => ClaimEligibilityConfigDto)
   claimEligibility?: ClaimEligibilityConfigDto;
+
+  @ApiPropertyOptional({ description: 'Portal Admin actions and status label overrides (common/admin-workflow)' })
+  @IsOptional()
+  @IsObject()
+  @Validate(AdminWorkflowShapeConstraint)
+  adminWorkflow?: Record<string, unknown>;
 
   @ApiPropertyOptional({ default: true })
   @IsOptional()
