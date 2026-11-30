@@ -18,6 +18,7 @@ import { YearIdToLabel } from 'src/core/constants/years';
 import { DOC_TYPES } from '../constants/docTypes';
 import { DUPLICATE_SLOT_ORDER, DuplicateCheckPdf, findDuplicateSlots } from '../helpers/afs-duplicate.helper';
 import { AfsDigitizationV3QueryDto } from '../dto/afs-digitization-v3-query.dto';
+import { buildPopulationMatch } from 'src/core/helpers/populationCategory.helper';
 import { getUlbsLookupPipeline } from '../queries/afs-excel-files.query';
 import {
   AfsDigitizationV3JobData,
@@ -30,7 +31,8 @@ import {
 
 /** One ULB for the selected year / audit type / doc type, with its uploaded PDF (if any). */
 interface UlbRow {
-  _id: Types.ObjectId;
+  /** Annual account id; null when the ULB has no annual account for the selection (row built from the ulbs collection) */
+  _id: Types.ObjectId | null;
   ulb: Types.ObjectId;
   ulbName: string;
   ulbCode?: string;
@@ -338,7 +340,8 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
   async enqueueByFilter(query: AfsDigitizationV3QueryDto) {
     this.assertSupported(query);
 
-    const { rows, records } = await this.loadSelection(query);
+    // ULBs with no annual account have no PDF to queue, so they are left out (and don't use up the batch cap)
+    const { rows, records } = await this.loadSelection(query, false);
     const matching = rows
       .filter((row) => this.matchesFilters(records.get(row.ulb.toString()), query))
       .slice(0, MAX_ENQUEUE_BATCH);
@@ -393,7 +396,7 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
       }
 
       const data: AfsDigitizationV3JobData = {
-        annualAccountsId: row._id.toString(),
+        annualAccountsId: row._id?.toString(),
         ulb: row.ulb.toString(),
         year: query.yearId,
         auditType: query.auditType as string,
@@ -472,7 +475,7 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
 
       const data: AfsDigitizationV3JobData = {
         source: 'AFS',
-        annualAccountsId: row._id.toString(),
+        annualAccountsId: row._id?.toString(),
         ulb: key,
         year: query.yearId,
         auditType: query.auditType as string,
@@ -1443,7 +1446,7 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
    * Loads every ULB in the selection plus its existing digitization v3 record, with three cheap reads
    * (ULBs with their PDF, the matching states, the existing records) and no per-ULB join into afs_xl_files.
    */
-  private async loadSelection(query: AfsDigitizationV3QueryDto) {
+  private async loadSelection(query: AfsDigitizationV3QueryDto, includeMissing = true) {
     const yearId = new Types.ObjectId(query.yearId);
     const ulbIds = query.ulbId?.length ? query.ulbId.map((id) => new Types.ObjectId(id)) : undefined;
     const auditType = query.auditType as string;
@@ -1508,6 +1511,52 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
         pdfPageCount: u.pdfPageCount ?? null,
         pdfSizeBytes: u.pdfSizeBytes ?? null,
       }));
+
+    // ULBs with no annual account for this year / audit type still get a row (no PDF), taken from the ulbs
+    // collection with the same ulbId / state / population filters, so the AFS team can upload a file for them.
+    if (includeMissing) {
+      const found = new Set(ulbs.map((u) => u.ulb.toString()));
+      const stateObjectIds = query.stateId?.length ? query.stateId.map((id) => new Types.ObjectId(id)) : undefined;
+      const populationRange = buildPopulationMatch(query.populationCategory || '');
+      const missing = await this.ulbModel
+        .find(
+          {
+            _id: { $nin: [...found].map((id) => new Types.ObjectId(id)), ...(ulbIds && { $in: ulbIds }) },
+            isActive: true,
+            isPublish: true,
+            ...(stateObjectIds && { state: { $in: stateObjectIds } }),
+            ...(query.populationCategory && populationRange),
+          },
+          { name: 1, code: 1, state: 1 },
+        )
+        .lean()
+        .exec();
+      if (missing.length) {
+        const wantedStates = missing.map((u) => u.state).filter(Boolean);
+        const missingStates = await this.stateModel
+          .find({ _id: { $in: wantedStates }, isActive: true, isPublish: true }, { name: 1 })
+          .lean()
+          .exec();
+        const missingStateNames = new Map(missingStates.map((s) => [s._id.toString(), s.name as string]));
+        for (const u of missing) {
+          const stateName = u.state ? missingStateNames.get(u.state.toString()) : undefined;
+          if (!stateName) continue;
+          rows.push({
+            _id: null,
+            ulb: u._id,
+            ulbName: u.name,
+            ulbCode: u.code,
+            stateId: u.state,
+            stateName,
+            pdfUrl: null,
+            pdfPageCount: null,
+            pdfSizeBytes: null,
+            isDuplicate: false,
+          });
+        }
+        rows.sort((a, b) => a.ulbName.localeCompare(b.ulbName));
+      }
+    }
 
     // Only a few small ulbFile fields are read (see ULB_FILE_PROJECTION), never the big `data`.
     const existing = await this.afsExcelFileModel
