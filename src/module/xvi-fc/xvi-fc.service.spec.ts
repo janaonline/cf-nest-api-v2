@@ -2,7 +2,8 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getModelToken } from '@nestjs/mongoose';
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Types } from 'mongoose';
-import { FORM_STATUS } from 'src/common/constants/form-status.constants';
+import { FORM_STATUS, getFormStatusLabel } from 'src/common/constants/form-status.constants';
+import { AdminWorkflowConfigService } from './common/admin-workflow/admin-workflow-config.service';
 import { XviFcService } from './xvi-fc.service';
 import { GrantAllocation } from '../../schemas/xvi-fc/grant-allocation.schema';
 import { Year } from '../../schemas/year.schema';
@@ -106,6 +107,10 @@ describe('XviFcService', () => {
         { provide: ExemptionResolverService, useValue: mockExemptionResolverService },
         { provide: FormJsonConfigService, useValue: mockFormJsonConfigService },
         { provide: UlbStateConditionsService, useValue: mockUlbStateConditions },
+        {
+          provide: AdminWorkflowConfigService,
+          useValue: { getStatusLabelResolver: jest.fn().mockResolvedValue(getFormStatusLabel) },
+        },
       ],
     }).compile();
 
@@ -620,6 +625,7 @@ describe('XviFcService', () => {
         expect(result.serviceLevelBenchmarks).toEqual({
           form_status: 'EXEMPTED_ACKNOWLEDGED',
           form_status_id: FORM_STATUS.EXEMPTED_ACKNOWLEDGED,
+          form_status_label: getFormStatusLabel(FORM_STATUS.EXEMPTED_ACKNOWLEDGED),
         });
         expect(mockExemptionResolverService.resolveBulk).toHaveBeenCalledWith([ulb], year, expect.any(Number));
       });
@@ -638,6 +644,7 @@ describe('XviFcService', () => {
         expect(result.serviceLevelBenchmarks).toEqual({
           form_status: 'NOT_STARTED',
           form_status_id: FORM_STATUS.NOT_STARTED,
+          form_status_label: getFormStatusLabel(FORM_STATUS.NOT_STARTED),
         });
       });
 
@@ -649,6 +656,7 @@ describe('XviFcService', () => {
         expect(result.serviceLevelBenchmarks).toEqual({
           form_status: 'NOT_STARTED',
           form_status_id: FORM_STATUS.NOT_STARTED,
+          form_status_label: getFormStatusLabel(FORM_STATUS.NOT_STARTED),
         });
         expect(mockExemptionResolverService.resolveBulk).not.toHaveBeenCalled();
       });
@@ -661,6 +669,7 @@ describe('XviFcService', () => {
         expect(result.serviceLevelBenchmarks).toEqual({
           form_status: 'UNDER_REVIEW_BY_STATE',
           form_status_id: FORM_STATUS.UNDER_REVIEW_BY_STATE,
+          form_status_label: getFormStatusLabel(FORM_STATUS.UNDER_REVIEW_BY_STATE),
         });
         // Only the State lookup for stateConditions — no second ULB read for the exemption check.
         expect(mockUlbModel.findById).toHaveBeenCalledTimes(1);
@@ -684,6 +693,7 @@ describe('XviFcService', () => {
         expect(result.serviceLevelBenchmarks).toEqual({
           form_status: 'NOT_STARTED',
           form_status_id: FORM_STATUS.NOT_STARTED,
+          form_status_label: getFormStatusLabel(FORM_STATUS.NOT_STARTED),
         });
         expect(mockExemptionResolverService.resolveBulk).toHaveBeenCalledWith([ulb], year, expect.any(Number));
       });

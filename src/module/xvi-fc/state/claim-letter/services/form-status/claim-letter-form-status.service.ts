@@ -3,6 +3,8 @@ import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { ClientSession, Connection, Model, Types } from 'mongoose';
 import { FORM_STATUS, FormHistoryAction, getFormStatusLabel } from 'src/common/constants/form-status.constants';
 import { FormJsonService } from 'src/master/form-json/form-json.service';
+import { AdminWorkflowConfigService } from 'src/module/xvi-fc/common/admin-workflow/admin-workflow-config.service';
+import type { StatusLabelResolver } from 'src/module/xvi-fc/common/admin-workflow/admin-workflow.types';
 import { claimSourceFiltersByDesignYear } from 'src/module/xvi-fc/common/utils/claim-eligibility-source-query.util';
 import type { DecisionRecord } from 'src/module/xvi-fc/common/utils/xvi-fc-decision.util';
 import { AnnualAccountFormStatus, FORM_STATUS_ID } from 'src/schemas/xvi-fc/annual-account.schema';
@@ -11,6 +13,7 @@ import {
   ClaimLetterBatchUlb,
   ClaimLetterBatchUlbDocument,
 } from 'src/schemas/xvi-fc/state/claim-letter-batch-ulb.schema';
+import { SLB_FORM_ID } from 'src/schemas/xvi-fc/ulb/slb-form.schema';
 import { claimLetterName } from '../../helpers/claim-letter-returned.helpers';
 
 /** Who decided, and why: what each moved document's history row is built from. */
@@ -23,6 +26,8 @@ interface HistoryContext {
   claimLetterId: Types.ObjectId;
   connection: Connection;
   session: ClientSession;
+  /** A form's configured status labels for a design year (`formjsons.adminWorkflow.statusLabels`). */
+  labelsFor: (formId: number, yearId: string) => Promise<StatusLabelResolver>;
 }
 
 /** One document the write moved, with the status it moved from. */
@@ -158,7 +163,7 @@ const ulbLogEntry = (ctx: HistoryContext) => ({
   ...stampedAt(ctx),
 });
 
-/** Bank Account, DUR and SLB logs: `<idField>` plus the status and its label. */
+/** Bank Account and DUR logs: `<idField>` plus the status and its label. */
 const ulbFormHistory = (collection: string, idField: string, yearField: string): HistoryWriter => ({
   collection,
   fields: ['ulb', yearField],
@@ -172,6 +177,34 @@ const ulbFormHistory = (collection: string, idField: string, yearField: string):
       ...ulbLogEntry(ctx),
     })),
 });
+
+/**
+ * SLB's log keeps both sides, labelled with the form's configured labels like its submit and admin rows, so the
+ * Portal Admin's timeline names each status one way. Labels are resolved once per design year, not per row.
+ */
+const slbFormHistory: HistoryWriter = {
+  collection: 'xvifc_slb_form_logs',
+  fields: ['ulb', 'year'],
+  rows: async (moved, ctx) => {
+    const years = [...new Set(moved.map(({ doc }) => String(doc['year'])))];
+    const resolvers = new Map(
+      await Promise.all(years.map(async (year) => [year, await ctx.labelsFor(SLB_FORM_ID, year)] as const)),
+    );
+    return moved.map(({ doc, fromStatus }) => {
+      const labelOf = resolvers.get(String(doc['year'])) ?? getFormStatusLabel;
+      return {
+        slbFormId: doc['_id'],
+        ulb: doc['ulb'],
+        designYear: doc['year'],
+        fromStatus,
+        fromStatusLabel: fromStatus === null ? null : labelOf(fromStatus),
+        toStatus: ctx.toStatus,
+        toStatusLabel: labelOf(ctx.toStatus),
+        ...ulbLogEntry(ctx),
+      };
+    });
+  },
+};
 
 const ANNUAL_ACCOUNT_SECTIONS = {
   audited: { section: 'auditedData', formId: 30 },
@@ -299,8 +332,8 @@ const FORM_TARGETS: Readonly<Record<number, FormTarget>> = {
   35: stateForm('xvifc_gtc', stateFormHistory('xvifc_gtc_logs', 'gtcForm', {}, ['installment'])),
   30: annualAccountForm(),
   31: annualAccountForm(),
-  // SLB is deemed approved, so its status moves but it keeps no history.
-  32: ulbForm('xvifc_slb_forms', undefined),
+  // SLB has no State review, but its log (read by the Portal Admin) records every status change, SO moves included.
+  32: ulbForm('xvifc_slb_forms', slbFormHistory),
   33: ulbForm('xvifc_bankaccounts', ulbFormHistory('xvifc_bankaccount_form_logs', 'bankAccountId', 'designYear'), true),
   36: ulbForm('xvifc_dur_forms', ulbFormHistory('xvifc_dur_forms_logs', 'durId', 'design_year'), true),
 };
@@ -434,6 +467,7 @@ export class ClaimLetterFormStatusService {
     @InjectModel(ClaimLetterBatch.name) private readonly batchModel: Model<ClaimLetterBatchDocument>,
     @InjectModel(ClaimLetterBatchUlb.name) private readonly batchUlbModel: Model<ClaimLetterBatchUlbDocument>,
     private readonly formJsonService: FormJsonService,
+    private readonly adminWorkflowConfig: AdminWorkflowConfigService,
   ) {}
 
   /** SO approval: the letter's State and ULB forms (and rows) go from their waiting status to 5. */
@@ -670,7 +704,16 @@ export class ClaimLetterFormStatusService {
     claimLetterId: Types.ObjectId,
     session: ClientSession,
   ): HistoryContext {
-    return { approve, toStatus, decision, remark, claimLetterId, connection: this.connection, session };
+    return {
+      approve,
+      toStatus,
+      decision,
+      remark,
+      claimLetterId,
+      connection: this.connection,
+      session,
+      labelsFor: (formId, yearId) => this.adminWorkflowConfig.getStatusLabelResolver(formId, yearId),
+    };
   }
 
   private returnedRef(

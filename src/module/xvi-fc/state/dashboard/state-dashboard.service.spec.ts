@@ -3,7 +3,8 @@ import { getModelToken } from '@nestjs/mongoose';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { Types } from 'mongoose';
 import * as ExcelJS from 'exceljs';
-import { FORM_STATUS, type FormStatusType } from 'src/common/constants/form-status.constants';
+import { FORM_STATUS, getFormStatusLabel, type FormStatusType } from 'src/common/constants/form-status.constants';
+import { AdminWorkflowConfigService } from 'src/module/xvi-fc/common/admin-workflow/admin-workflow-config.service';
 import type { AuthUser } from 'src/module/auth/auth-user.interface';
 import { AccessLevel, Scope, UserRole } from 'src/module/auth/enum/roles-xvi-fc.enum';
 import { State } from 'src/schemas/state.schema';
@@ -239,6 +240,10 @@ describe('StateDashboardService', () => {
         { provide: getModelToken(SlbForm.name), useValue: slbFormModel },
         { provide: getModelToken(XviFcDur.name), useValue: durModel },
         { provide: UlbEligibilityService, useValue: ulbEligibilityService },
+        {
+          provide: AdminWorkflowConfigService,
+          useValue: { getStatusLabelResolver: jest.fn().mockResolvedValue(getFormStatusLabel) },
+        },
       ],
     }).compile();
 

@@ -1,9 +1,17 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { HydratedDocument, Schema as MongooseSchema, Types } from 'mongoose';
 import { FORM_STATUS } from 'src/common/constants/form-status.constants';
+import type { DecisionRecord } from 'src/module/xvi-fc/common/utils/xvi-fc-decision.util';
 
 export const SLB_FORM_TYPE = 'SLB';
 export const SLB_FORM_ID = 32;
+
+export interface SlbAdminDecision extends DecisionRecord {
+  action: string;
+  fromStatus: number;
+  toStatus: number;
+  requestedBy: string | null;
+}
 
 export type SlbFormDocument = HydratedDocument<SlbForm>;
 
@@ -49,6 +57,10 @@ export class SlbForm {
   @Prop({ type: Boolean, default: false })
   isDeleted?: boolean;
 
+  /** The latest Portal Admin action (e.g. a return). Kept after a resubmit; shown to the ULB only while status is 4. */
+  @Prop({ type: Object, default: null })
+  adminDecision?: SlbAdminDecision | null;
+
   // -- xvi-fc dynamic year access: automatic exemption stub, never edited by a ULB --------
   @Prop({ type: Boolean, default: false })
   isExemptionStub?: boolean;
@@ -66,3 +78,6 @@ export const SlbFormSchema = SchemaFactory.createForClass(SlbForm);
 SlbFormSchema.index({ ulb: 1, year: 1, formType: 1 }, { unique: true });
 SlbFormSchema.index({ year: 1, ulb: 1 });
 SlbFormSchema.index({ state: 1, year: 1 });
+// The ULB-wise list pages documents by status, newest update first (SlbSubmissionsListService.pageFromForms).
+// `_id` is the sort's tie-break; without it in the index MongoDB sorts every matching document in memory.
+SlbFormSchema.index({ year: 1, currentFormStatus: 1, updatedAt: -1, _id: -1 });
