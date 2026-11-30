@@ -115,7 +115,13 @@ describe('FormReturnedNotificationService.seedTemplate', () => {
 
     await expect(service.seedTemplate()).resolves.toMatchObject({ created: true });
     const slugs = (templateModel.create.mock.calls as [{ slug: string }][]).map(([doc]) => doc.slug).sort();
-    expect(slugs).toEqual(['claim-letter-returned-state', 'claim-letter-returned-ulb', 'form-returned-notification', 'state-form-returned-notification']);
+    expect(slugs).toEqual([
+      'claim-letter-returned-state',
+      'claim-letter-returned-ulb',
+      'form-returned-for-correction',
+      'form-returned-notification',
+      'state-form-returned-notification',
+    ]);
   });
 
   it('creates only the missing templates on an environment that already has the older ones', async () => {
@@ -123,11 +129,17 @@ describe('FormReturnedNotificationService.seedTemplate', () => {
 
     await expect(service.seedTemplate()).resolves.toMatchObject({ created: true });
     const slugs = (templateModel.create.mock.calls as [{ slug: string }][]).map(([doc]) => doc.slug).sort();
-    expect(slugs).toEqual(['claim-letter-returned-state', 'claim-letter-returned-ulb']);
+    expect(slugs).toEqual(['claim-letter-returned-state', 'claim-letter-returned-ulb', 'form-returned-for-correction']);
   });
 
   it('is a no-op when all already exist', async () => {
-    const { service, templateModel } = build(['claim-letter-returned-state', 'claim-letter-returned-ulb', 'form-returned-notification', 'state-form-returned-notification']);
+    const { service, templateModel } = build([
+      'claim-letter-returned-state',
+      'claim-letter-returned-ulb',
+      'form-returned-for-correction',
+      'form-returned-notification',
+      'state-form-returned-notification',
+    ]);
 
     await expect(service.seedTemplate()).resolves.toMatchObject({ created: false });
     expect(templateModel.create).not.toHaveBeenCalled();

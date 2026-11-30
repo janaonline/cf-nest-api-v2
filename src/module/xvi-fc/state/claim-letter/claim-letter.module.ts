@@ -46,6 +46,7 @@ import { ClaimLetterFinalPdfService } from './services/final-pdf/claim-letter-fi
 import { ClaimLetterSubmitService } from './services/submit/claim-letter-submit.service';
 import { ClaimLetterFormStatusService } from './services/form-status/claim-letter-form-status.service';
 import { FormJsonModule } from 'src/master/form-json/form-json.module';
+import { AdminWorkflowModule } from 'src/module/xvi-fc/common/admin-workflow/admin-workflow.module';
 
 @Module({
   imports: [
@@ -67,6 +68,8 @@ import { FormJsonModule } from 'src/master/form-json/form-json.module';
     ]),
     XviFcCommonModule,
     FormJsonModule,
+    // SLB's log rows carry its configured status labels (ClaimLetterFormStatusService).
+    AdminWorkflowModule,
   ],
   controllers: [ClaimLetterController],
   providers: [

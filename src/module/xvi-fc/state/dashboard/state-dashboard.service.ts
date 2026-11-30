@@ -37,7 +37,8 @@ import {
   type XviFcUnspentBalanceDisclosureDocument,
 } from 'src/schemas/xvi-fc/unspent-balance-disclosure.schema';
 import { XviFcBankAccount, type XviFcBankAccountDocument } from 'src/schemas/xvi-fc/ulb/xvi-fc-bank-account.schema';
-import { SlbForm, type SlbFormDocument } from 'src/schemas/xvi-fc/ulb/slb-form.schema';
+import { SLB_FORM_ID, SlbForm, type SlbFormDocument } from 'src/schemas/xvi-fc/ulb/slb-form.schema';
+import { AdminWorkflowConfigService } from 'src/module/xvi-fc/common/admin-workflow/admin-workflow-config.service';
 import { XviFcDur, type XviFcDurDocument } from 'src/schemas/xvi-fc/dur.schema';
 import { xviFcSuccess } from '../../common/response/xvi-fc-response.util';
 import type { GetStateDashboardParamsDto } from './dto/get-state-dashboard-params.dto';
@@ -184,6 +185,7 @@ export class StateDashboardService {
     @InjectModel(XviFcDur.name)
     private readonly durModel: Model<XviFcDurDocument>,
     private readonly ulbEligibilityService: UlbEligibilityService,
+    private readonly adminWorkflowConfig: AdminWorkflowConfigService,
   ) {}
 
   async getDashboard(params: GetStateDashboardParamsDto, user: AuthUser): Promise<StateDashboardApiResponse> {
@@ -312,7 +314,7 @@ export class StateDashboardService {
 
     const ulbIds = ulbs.map((ulb) => ulb._id);
 
-    const [annualAccountRecords, bankAccountRecords, slbRecords, durRecords] = await Promise.all([
+    const [annualAccountRecords, bankAccountRecords, slbRecords, durRecords, slbLabelOf] = await Promise.all([
       this.annualAccountModel
         .find({ ulb: { $in: ulbIds }, design_year: yearObjectId })
         .select({ _id: 0, ulb: 1, sectionType: 1, form_status_id: 1 })
@@ -333,6 +335,7 @@ export class StateDashboardService {
         .select({ _id: 0, ulb: 1, currentFormStatus: 1 })
         .lean<Array<{ ulb: Types.ObjectId; currentFormStatus?: number | null }>>()
         .exec(),
+      this.adminWorkflowConfig.getStatusLabelResolver(SLB_FORM_ID, dto.designYearId),
     ]);
 
     const auditedByUlb = new Map<string, number>();
@@ -370,7 +373,7 @@ export class StateDashboardService {
         getFormStatusLabel(auditedByUlb.get(id) ?? FORM_STATUS.NOT_STARTED),
         getFormStatusLabel(provisionalByUlb.get(id) ?? FORM_STATUS.NOT_STARTED),
         getFormStatusLabel(bankAccountByUlb.get(id) ?? FORM_STATUS.NOT_STARTED),
-        getFormStatusLabel(slbByUlb.get(id) ?? FORM_STATUS.NOT_STARTED),
+        slbLabelOf(slbByUlb.get(id) ?? FORM_STATUS.NOT_STARTED),
         getFormStatusLabel(durByUlb.get(id) ?? FORM_STATUS.NOT_STARTED),
       ];
     });

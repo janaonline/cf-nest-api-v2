@@ -23,6 +23,7 @@ import {
   XviFcBankAccountDocument,
 } from '../../schemas/xvi-fc/ulb/xvi-fc-bank-account.schema';
 import { SlbForm, SlbFormDocument, SLB_FORM_TYPE, SLB_FORM_ID } from '../../schemas/xvi-fc/ulb/slb-form.schema';
+import { AdminWorkflowConfigService } from './common/admin-workflow/admin-workflow-config.service';
 import { XviFcDur, XviFcDurDocument } from '../../schemas/xvi-fc/dur.schema';
 import { StateWiseResponseDto } from './dto/state-wise-response.dto';
 import { buildGetStateWiseDataPipeline } from './queries/get-state-wise-data.query';
@@ -71,6 +72,7 @@ export class XviFcService {
     private readonly exemptionResolverService: ExemptionResolverService,
     private readonly formJsonConfigService: FormJsonConfigService,
     private readonly ulbStateConditionsService: UlbStateConditionsService,
+    private readonly adminWorkflowConfig: AdminWorkflowConfigService,
   ) {}
 
   async getStateWiseData(stateId: string, requester: AuthUser): Promise<StateWiseResponseDto> {
@@ -237,7 +239,7 @@ export class XviFcService {
     const ulb = new Types.ObjectId(ulbId);
     const designYear = new Types.ObjectId(designYearId);
 
-    const [annualAccounts, disclosure, bankAccountByYear, slbForm, bankFormConfig, durForm, ulbDoc] = await Promise.all([
+    const [annualAccounts, disclosure, bankAccountByYear, slbForm, bankFormConfig, durForm, ulbDoc, slbLabelOf] = await Promise.all([
       this.annualAccountModel
         .find({ ulb, design_year: designYear })
         .select('sectionType form_status form_status_id')
@@ -253,6 +255,7 @@ export class XviFcService {
       this.formJsonConfigService.findByFormId(BANK_ACCOUNT_FORM_ID),
       this.durModel.findOne({ ulb, design_year: designYear }).select('currentFormStatus').lean().exec(),
       this.ulbModel.findById(ulb).select('state').lean().exec(),
+      this.adminWorkflowConfig.getStatusLabelResolver(SLB_FORM_ID, designYearId),
     ]);
 
     // Likewise a State user may only read the ULBs of its own State (a null on either side never matches).
@@ -314,6 +317,8 @@ export class XviFcService {
       serviceLevelBenchmarks: {
         form_status: getFormStatusKey(slbStatus),
         form_status_id: slbStatus,
+        // Configured label (formjsons adminWorkflow.statusLabels), e.g. "Returned" for 4.
+        form_status_label: slbLabelOf(slbStatus),
       },
       detailedUtilisationReport: {
         form_status: getFormStatusKey(durStatus),

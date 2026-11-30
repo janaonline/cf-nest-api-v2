@@ -1,11 +1,10 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model, PipelineStage, Types } from 'mongoose';
+import { Model, Types } from 'mongoose';
 import type { AuthUser } from 'src/module/auth/auth-user.interface';
 import { AccessLevel, Permission, Scope } from 'src/module/auth/enum/roles-xvi-fc.enum';
 import { getEffectivePermissions } from 'src/module/auth/permissions.map';
-import { FORM_STATUS, getFormStatusLabel, type FormStatusType } from 'src/common/constants/form-status.constants';
-import { escapeRegex } from 'src/common/utils/regex.util';
+import { FORM_STATUS } from 'src/common/constants/form-status.constants';
 import {
   resolveAdcScopeFilter,
   resolveStateScopeFilter,
@@ -37,39 +36,47 @@ import {
 import { YearIdToLabel, getPreviousYearLabel } from 'src/core/constants/years';
 import type { XviFcApiResponse } from 'src/module/xvi-fc/common/response/xvi-fc-api-response';
 import { throwXviFcValidationError, xviFcSuccess } from 'src/module/xvi-fc/common/response/xvi-fc-response.util';
-import { SLB_FORM_ID, SLB_FORM_TYPE, SlbForm, SlbFormDocument } from 'src/schemas/xvi-fc/ulb/slb-form.schema';
+import {
+  SLB_FORM_ID,
+  SLB_FORM_TYPE,
+  SlbForm,
+  SlbFormDocument,
+  type SlbAdminDecision,
+} from 'src/schemas/xvi-fc/ulb/slb-form.schema';
+import { SlbFormLog, type SlbFormLogDocument } from 'src/schemas/xvi-fc/ulb/slb-form-log.schema';
+import { AdminWorkflowConfigService } from 'src/module/xvi-fc/common/admin-workflow/admin-workflow-config.service';
+import type { StatusLabelResolver } from 'src/module/xvi-fc/common/admin-workflow/admin-workflow.types';
+import { runInTransaction } from 'src/module/xvi-fc/common/utils/run-in-transaction';
+import { extractIpAndUserAgent } from 'src/module/xvi-fc/common/utils/xvi-fc-request-meta.util';
+import {
+  isMongoDuplicateKeyError,
+  isMongoWriteConflict,
+  throwXviFcConflictError,
+} from 'src/module/xvi-fc/common/utils/xvi-fc-concurrent-write.util';
+import { resolveDeciderName } from 'src/module/xvi-fc/common/utils/xvi-fc-decision.util';
+import { User, type UserDocument } from 'src/schemas/user/user.schema';
+import type { Request } from 'express';
 import { Ulb, UlbDocument } from 'src/schemas/ulb.schema';
 import { Year } from 'src/schemas/year.schema';
 import { UlbEligibilityService } from 'src/module/ulb-eligibility/ulb-eligibility.service';
 import { CANTONMENT_BOARD_XVIFC_INELIGIBLE_MESSAGE } from 'src/module/ulb-eligibility/ulb-eligibility.constants';
-import { YearAccessService, UlbAccessInput } from 'src/module/xvi-fc/common/services/year-access.service';
-import {
-  ExemptionResolverService,
-  ExemptionResolution,
-} from 'src/module/xvi-fc/common/services/exemption-resolver.service';
+import { YearAccessService } from 'src/module/xvi-fc/common/services/year-access.service';
 import { SlbFormJsonConfigService } from './services/slb-form-json.service';
 import { getSlbFieldsByType } from './helpers/slb-form-json.helpers';
 import type { SaveSlbDto } from './dto/save-slb.dto';
 import type { SlbUlbSubmissionsQueryDto } from './dto/slb-ulb-submissions-query.dto';
-import type { SlbFormGetResponseData, SlbFormPermissions } from './slb.types';
+import type { SlbFormGetResponseData, SlbFormPermissions, SlbReturnInfo } from './slb.types';
+import {
+  SlbSubmissionsListService,
+  type SlbSubmissionsList,
+  type SlbSubmissionsSortField,
+} from './services/slb-submissions-list.service';
 
-interface SlbSubmissionRow {
-  ulbId: Types.ObjectId;
-  ulbCode: string;
-  censusCode: string;
-  ulbName: string;
-  formStatus: FormStatusType;
-  lastUpdatedAt: Date | null;
-  slbFormId: Types.ObjectId | null;
-  /** The ULB's owning ADC (null = the State DMA reviews it). */
-  adcId: Types.ObjectId | null;
-}
-
-interface SlbSubmissionsFacetResult {
-  data: SlbSubmissionRow[];
-  totalCount: Array<{ count: number }>;
-  counts: Array<{ _id: FormStatusType; count: number }>;
-}
+/** The State page's query DTO, or the admin adapter's equivalent, which can also sort by last update. */
+export type SlbSubmissionsListParams = Omit<SlbUlbSubmissionsQueryDto, 'sortField' | 'status'> & {
+  sortField?: SlbSubmissionsSortField;
+  status?: number[];
+};
 
 type PopulatedNameRef = { _id?: Types.ObjectId; name?: string };
 
@@ -85,6 +92,7 @@ type SlbFormLeanDoc = {
   currentFormStatus?: number;
   data?: unknown;
   isExemptionStub?: boolean;
+  adminDecision?: SlbAdminDecision | null;
 };
 
 @Injectable()
@@ -103,7 +111,12 @@ export class SlbService {
     private readonly slbFormJsonConfig: SlbFormJsonConfigService,
     private readonly ulbEligibilityService: UlbEligibilityService,
     private readonly yearAccessService: YearAccessService,
-    private readonly exemptionResolverService: ExemptionResolverService,
+    private readonly submissionsList: SlbSubmissionsListService,
+    @InjectModel(SlbFormLog.name)
+    private readonly logModel: Model<SlbFormLogDocument>,
+    @InjectModel(User.name)
+    private readonly userModel: Model<UserDocument>,
+    private readonly adminWorkflowConfig: AdminWorkflowConfigService,
   ) {}
 
   /** Returns the SLB question config array from the DB for frontend rendering. */
@@ -138,15 +151,20 @@ export class SlbService {
 
     // xvi-fc dynamic year access: no record yet - if this ULB is exempted, materialize a stub
     // instead of showing a blank form. Never touches an existing record (see `if (!doc)` above).
-    // MoHUA, DoE and PMU only view: both of these can write (create or delete a stub), so they never run for them.
+    // MoHUA, DoE, PMU and the Portal Admin only view: both of these can write (create or delete a stub), so they
+    // never run for them; the ULB's or the State's own view materializes it.
+    const viewOnly = isNationalDashboardScope(user) || user.scope === Scope.ADMIN;
     if (!doc) {
-      if (!isNationalDashboardScope(user)) doc = await this.materializeExemptionStubIfNeeded(ulbOid, yearOid, user);
-    } else if (doc.isExemptionStub && !isNationalDashboardScope(user)) {
+      if (!viewOnly) doc = await this.materializeExemptionStubIfNeeded(ulbOid, yearOid, user);
+    } else if (doc.isExemptionStub && !viewOnly) {
       // Existing doc is a stub - an admin may have since undone the exemption. Re-check live state.
       doc = await this.revalidateExemptionStubIfNeeded(doc, ulbOid, yearOid);
     }
 
-    const fields = await this.slbFormJsonConfig.loadFields(yearId);
+    const [fields, labelOf] = await Promise.all([
+      this.slbFormJsonConfig.loadFields(yearId),
+      this.adminWorkflowConfig.getStatusLabelResolver(SLB_FORM_ID, yearId),
+    ]);
     const mainFields = getSlbFieldsByType(fields, 'SLB_MAIN_FORM_FIELDS');
 
     const currentFormStatus = doc?.currentFormStatus ?? FORM_STATUS.NOT_STARTED;
@@ -166,10 +184,11 @@ export class SlbService {
       designYear,
       actualYearLabel,
       currentFormStatus,
-      currentFormStatusLabel: getFormStatusLabel(currentFormStatus),
+      currentFormStatusLabel: labelOf(currentFormStatus),
       questions,
       permissions,
       actors,
+      returnInfo: this.buildReturnInfo(currentFormStatus, doc?.adminDecision),
       meta: { version: 1 },
     };
 
@@ -189,7 +208,10 @@ export class SlbService {
     const effectiveUlbId = await this.resolveEffectiveUlbId(user, dto.ulbId);
     await this.assertCanSubmitSlb(user, effectiveUlbId);
 
-    const fields = await this.slbFormJsonConfig.loadFields(dto.yearId);
+    const [fields, labelOf] = await Promise.all([
+      this.slbFormJsonConfig.loadFields(dto.yearId),
+      this.adminWorkflowConfig.getStatusLabelResolver(SLB_FORM_ID, dto.yearId),
+    ]);
     const mainFields = getSlbFieldsByType(fields, 'SLB_MAIN_FORM_FIELDS');
     const draftFields = this.withoutRequiredTrue(mainFields);
     const result = this.validator.validateDraftAndBuildPayload(draftFields, dto.data as FormData);
@@ -206,53 +228,76 @@ export class SlbService {
 
     if (existing) {
       assertCanUlbEditForm(existing.currentFormStatus);
+      // A returned form stays "Returned" (with its remark) until the ULB resubmits, like DUR.
+      const nextStatus =
+        existing.currentFormStatus === FORM_STATUS.RETURNED_BY_STATE
+          ? FORM_STATUS.RETURNED_BY_STATE
+          : FORM_STATUS.IN_PROGRESS;
 
+      // Pinned on the status read above, so a draft save can never undo a submit that landed in between.
       const updated = await this.model
         .findOneAndUpdate(
-          filter,
-          { $set: { data: sanitizedPayload, currentFormStatus: FORM_STATUS.IN_PROGRESS, updatedBy: userOid } },
+          { ...filter, currentFormStatus: existing.currentFormStatus },
+          { $set: { data: sanitizedPayload, currentFormStatus: nextStatus, updatedBy: userOid } },
           { new: true },
         )
         .lean()
         .exec();
+      if (!updated) throwXviFcConflictError();
 
-      return xviFcSuccess('SLB form saved as draft.', {
-        ...updated,
-        currentFormStatusLabel: getFormStatusLabel(FORM_STATUS.IN_PROGRESS),
-      });
+      return xviFcSuccess('SLB form saved as draft.', this.draftResponse(updated, labelOf, nextStatus));
     }
 
-    const created = await this.model.create({
-      ulb: ulbOid,
-      state: await this.resolveUlbState(ulbOid),
-      year: yearOid,
-      formType: SLB_FORM_TYPE,
-      data: sanitizedPayload,
-      currentFormStatus: FORM_STATUS.IN_PROGRESS,
-      createdBy: userOid,
-      updatedBy: userOid,
-      isActive: true,
-      isDeleted: false,
-    });
+    const created = await this.model
+      .create({
+        ulb: ulbOid,
+        state: await this.resolveUlbState(ulbOid),
+        year: yearOid,
+        formType: SLB_FORM_TYPE,
+        data: sanitizedPayload,
+        currentFormStatus: FORM_STATUS.IN_PROGRESS,
+        createdBy: userOid,
+        updatedBy: userOid,
+        isActive: true,
+        isDeleted: false,
+      })
+      .catch((err: unknown) => {
+        // Another first save (a double click, or a submit) created the form after it was read.
+        if (isMongoDuplicateKeyError(err)) throwXviFcConflictError();
+        throw err;
+      });
 
-    return xviFcSuccess('SLB form saved as draft.', {
-      ...created.toObject(),
-      currentFormStatusLabel: getFormStatusLabel(FORM_STATUS.IN_PROGRESS),
-    });
+    return xviFcSuccess(
+      'SLB form saved as draft.',
+      this.draftResponse(created.toObject(), labelOf, FORM_STATUS.IN_PROGRESS),
+    );
+  }
+
+  /** Both draft paths answer alike. adminDecision (the admin's IP, user agent and requester) is admin-only. */
+  private draftResponse(
+    doc: { adminDecision?: unknown },
+    labelOf: StatusLabelResolver,
+    status: number,
+  ): Record<string, unknown> {
+    const { adminDecision: _adminDecision, ...safe } = doc;
+    return { ...safe, currentFormStatusLabel: labelOf(status) };
   }
 
   /**
    * Final-submits the SLB form for a given ULB and year.
    * Supports one-shot submit: creates the record if none exists yet.
    * Runs full validation — all visible required fields must be present and valid.
-   * SLB has no STATE approve/return workflow (see listUlbSlbForms), so submission transitions
-   * status directly to APPROVED_BY_STATE rather than parking it at UNDER_REVIEW_BY_STATE.
+   * SLB has no State review: a submit (first time, or after a Portal Admin return) goes straight to
+   * APPROVED_BY_STATE. The status write and its SUBMITTED log row commit together.
    */
-  async finalSubmit(dto: SaveSlbDto, user: AuthUser): Promise<XviFcApiResponse> {
+  async finalSubmit(dto: SaveSlbDto, user: AuthUser, req?: Request): Promise<XviFcApiResponse> {
     const effectiveUlbId = await this.resolveEffectiveUlbId(user, dto.ulbId);
     await this.assertCanSubmitSlb(user, effectiveUlbId);
 
-    const fields = await this.slbFormJsonConfig.loadFields(dto.yearId);
+    const [fields, labelOf] = await Promise.all([
+      this.slbFormJsonConfig.loadFields(dto.yearId),
+      this.adminWorkflowConfig.getStatusLabelResolver(SLB_FORM_ID, dto.yearId),
+    ]);
     const mainFields = getSlbFieldsByType(fields, 'SLB_MAIN_FORM_FIELDS');
 
     const ulbOid = new Types.ObjectId(effectiveUlbId);
@@ -271,207 +316,119 @@ export class SlbService {
     const sanitizedPayload = validation.sanitizedPayload;
     const toStatus = FORM_STATUS.APPROVED_BY_STATE;
     const now = new Date();
+    const [state, actorName] = await Promise.all([
+      existing ? null : this.resolveUlbState(ulbOid),
+      resolveDeciderName(this.userModel, user._id),
+    ]);
+    const { ipAddress, userAgent } = req ? extractIpAndUserAgent(req) : { ipAddress: null, userAgent: null };
 
-    let result: Record<string, unknown>;
-
-    if (existing) {
-      const updated = await this.model
-        .findOneAndUpdate(
-          { _id: existing._id },
-          {
-            $set: {
+    const result = await runInTransaction(this.model.db, async (session) => {
+      let saved: Record<string, unknown> & { adminDecision?: unknown };
+      if (existing) {
+        const updated = await this.model
+          .findOneAndUpdate(
+            { _id: existing._id, currentFormStatus: fromStatus },
+            {
+              $set: {
+                data: sanitizedPayload,
+                currentFormStatus: toStatus,
+                submittedBy: userOid,
+                submittedAt: now,
+                updatedBy: userOid,
+              },
+            },
+            { new: true, session },
+          )
+          .lean()
+          .exec();
+        if (!updated) throwXviFcConflictError();
+        saved = updated as Record<string, unknown>;
+      } else {
+        const [created] = await this.model.create(
+          [
+            {
+              ulb: ulbOid,
+              state,
+              year: yearOid,
+              formType: SLB_FORM_TYPE,
               data: sanitizedPayload,
               currentFormStatus: toStatus,
               submittedBy: userOid,
               submittedAt: now,
+              createdBy: userOid,
               updatedBy: userOid,
+              isActive: true,
+              isDeleted: false,
             },
+          ],
+          { session },
+        );
+        saved = created.toObject() as unknown as Record<string, unknown>;
+      }
+
+      await this.logModel.create(
+        [
+          {
+            slbFormId: saved['_id'],
+            ulb: ulbOid,
+            designYear: yearOid,
+            action: 'SUBMITTED',
+            actorStage: user.scope === Scope.ADMIN ? 'ADMIN' : 'ULB',
+            fromStatus,
+            fromStatusLabel: labelOf(fromStatus),
+            toStatus,
+            toStatusLabel: labelOf(toStatus),
+            userInfo: { userId: userOid, role: user.role, name: actorName, ipAddress, userAgent },
+            data: sanitizedPayload,
           },
-          { new: true },
-        )
-        .lean()
-        .exec();
+        ],
+        { session },
+      );
+      return saved;
+    }).catch((err: unknown) => {
+      // Two submits (or a submit and an admin return) on the same form at once; a duplicate key means another first
+      // save created the form after it was read.
+      if (isMongoWriteConflict(err) || isMongoDuplicateKeyError(err)) throwXviFcConflictError();
+      throw err;
+    });
 
-      result = (updated ?? {}) as Record<string, unknown>;
-    } else {
-      const created = await this.model.create({
-        ulb: ulbOid,
-        state: await this.resolveUlbState(ulbOid),
-        year: yearOid,
-        formType: SLB_FORM_TYPE,
-        data: sanitizedPayload,
-        currentFormStatus: toStatus,
-        submittedBy: userOid,
-        submittedAt: now,
-        createdBy: userOid,
-        updatedBy: userOid,
-        isActive: true,
-        isDeleted: false,
-      });
-
-      result = created.toObject() as unknown as Record<string, unknown>;
-    }
-
+    const { adminDecision: _adminDecision, ...safe } = result;
     return xviFcSuccess('SLB form submitted successfully.', {
-      ...result,
-      currentFormStatusLabel: getFormStatusLabel(toStatus),
+      ...safe,
+      currentFormStatusLabel: labelOf(toStatus),
     });
   }
 
   // ─── State-scoped ULB submissions list ───────────────────────────────────────
 
   /**
-   * Paginated list of every ULB in the requester's state for a given design year, joined against
-   * that ULB's SLB form status. ULB is the primary collection (left-joined to the SLB doc) so
-   * ULBs that haven't started still appear, reported as NOT_STARTED. Mirrors
-   * BankAccountService.listUlbBankAccounts() exactly — SLB has no bulk decision endpoint (STATE
-   * users can only view, never approve/return an SLB form), so unlike bank-account this is the
-   * only state-scoped SLB endpoint besides the read-only per-ULB getForm().
+   * Paginated list of every ULB in scope (the STATE user's own state, or the admin's filter) for a design year, with
+   * its SLB status; ULBs that haven't started appear as NOT_STARTED. Read-only: the State never decides an SLB, only
+   * the Portal Admin can return one (admin/form-actions reuses this list). The query is `SlbSubmissionsListService`.
    */
-  async listUlbSlbForms(
-    dto: SlbUlbSubmissionsQueryDto,
-    user: AuthUser,
-  ): Promise<
-    XviFcApiResponse<{
-      total: number;
-      page: number;
-      pageSize: number;
-      rows: SlbSubmissionRow[];
-      counts: Record<FormStatusType, number>;
-    }>
-  > {
+  async listUlbSlbForms(dto: SlbSubmissionsListParams, user: AuthUser): Promise<XviFcApiResponse<SlbSubmissionsList>> {
     if (user.scope !== Scope.STATE && user.scope !== Scope.ADMIN) {
       throw new ForbiddenException('Only STATE or ADMIN users may list ULB submissions');
     }
-    const perms = getEffectivePermissions(user);
-    if (!perms.includes(Permission.REVIEW_ULB_SUBMISSIONS)) {
+    if (!getEffectivePermissions(user).includes(Permission.REVIEW_ULB_SUBMISSIONS)) {
       throw new ForbiddenException('You do not have permission to review ULB submissions');
     }
 
-    const stateId = resolveStateScopeFilter(user, dto.stateId);
-    const adcId = resolveAdcScopeFilter(user);
-
-    const ineligibleUlbTypeIds = await this.ulbEligibilityService.getIneligibleUlbTypeIds('XVIFC');
-    const matchStage: Record<string, unknown> = {
-      isActive: true,
-      ...(ineligibleUlbTypeIds.length ? { ulbType: { $nin: ineligibleUlbTypeIds } } : {}),
-    };
-    if (stateId) matchStage.state = stateId;
-    if (adcId) matchStage.adc = adcId;
-    if (dto.search?.trim()) {
-      const regex = new RegExp(escapeRegex(dto.search.trim()), 'i');
-      matchStage.$or = [{ name: regex }, { code: regex }];
-    }
-
-    const sortField = dto.sortField ?? 'ulbName';
-    const sortDirection = dto.sortDirection === 'desc' ? -1 : 1;
-    const sortStage: Record<string, 1 | -1> =
-      sortField === 'formStatus' ? { formStatus: sortDirection } : { name: sortDirection };
-
-    const page = dto.page ?? 1;
-    const pageSize = dto.pageSize ?? 20;
-    const yearObjectId = new Types.ObjectId(dto.designYearId);
-
-    // xvi-fc dynamic year access: resolve exemption for the whole candidate set up front (not just
-    // the current page) so sorting/counts/the status filter below - all computed before $facet -
-    // see a correct formStatus for a ULB that's exempt but has never opened its SLB form (no
-    // document exists yet to carry EXEMPTED_ACKNOWLEDGED). One extra Ulb query reusing this same
-    // matchStage, never one query per ULB. Read-only - see ExemptionResolverService.
-    const yearDoc = await this.yearModel
-      .findById(yearObjectId, { year: 1 })
-      .lean<{ _id: Types.ObjectId; year: string }>()
-      .exec();
-    const candidateUlbs: UlbAccessInput[] = yearDoc
-      ? await this.ulbModel.find(matchStage, { startYear: 1, yearAccess: 1 }).lean().exec()
-      : [];
-    const exemptionByUlbId: Map<string, ExemptionResolution> = yearDoc
-      ? await this.exemptionResolverService.resolveBulk(candidateUlbs, yearDoc, SLB_FORM_ID)
-      : new Map();
-    const exemptUlbIds = candidateUlbs
-      .filter((ulb) => exemptionByUlbId.get(String(ulb._id))?.exempted)
-      .map((ulb) => ulb._id);
-
-    const pipeline: PipelineStage[] = [
-      { $match: matchStage },
-      {
-        $lookup: {
-          from: 'xvifc_slb_forms',
-          let: { ulbId: '$_id' },
-          pipeline: [
-            {
-              $match: {
-                $expr: { $and: [{ $eq: ['$ulb', '$$ulbId'] }, { $eq: ['$year', yearObjectId] }] },
-              },
-            },
-          ],
-          as: 'slbForm',
-        },
-      },
-      { $addFields: { slbForm: { $arrayElemAt: ['$slbForm', 0] } } },
-      {
-        $addFields: {
-          // A joined doc that's a stale exemption stub (admin undid the exemption, nobody has
-          // revisited the form yet) must not be trusted as-is - fall through to the same live
-          // exemptUlbIds check used when no doc exists at all.
-          formStatus: {
-            $cond: [
-              {
-                $and: [
-                  { $ne: [{ $ifNull: ['$slbForm', null] }, null] },
-                  { $ne: ['$slbForm.isExemptionStub', true] },
-                ],
-              },
-              '$slbForm.currentFormStatus',
-              { $cond: [{ $in: ['$_id', exemptUlbIds] }, FORM_STATUS.EXEMPTED_ACKNOWLEDGED, FORM_STATUS.NOT_STARTED] },
-            ],
-          },
-          lastUpdatedAt: { $ifNull: ['$slbForm.updatedAt', null] },
-        },
-      },
-    ];
-
-    const statusMatch: PipelineStage.FacetPipelineStage[] = dto.status?.length
-      ? [{ $match: { formStatus: { $in: dto.status } } }]
-      : [];
-
-    pipeline.push({
-      $facet: {
-        data: [
-          ...statusMatch,
-          { $sort: sortStage },
-          { $skip: (page - 1) * pageSize },
-          { $limit: pageSize },
-          {
-            $project: {
-              _id: 0,
-              ulbId: '$_id',
-              ulbCode: '$code',
-              censusCode: { $ifNull: ['$censusCode', '$sbCode'] },
-              ulbName: '$name',
-              formStatus: 1,
-              lastUpdatedAt: 1,
-              slbFormId: { $ifNull: ['$slbForm._id', null] },
-              adcId: { $ifNull: ['$adc', null] },
-            },
-          },
-        ],
-        totalCount: [...statusMatch, { $count: 'count' }],
-        counts: [{ $group: { _id: '$formStatus', count: { $sum: 1 } } }],
-      },
+    const data = await this.submissionsList.list({
+      designYearId: dto.designYearId,
+      stateId: resolveStateScopeFilter(user, dto.stateId),
+      // An ADC user sees only its own ADC's ULBs.
+      adcId: resolveAdcScopeFilter(user),
+      search: dto.search,
+      status: dto.status,
+      sortField: dto.sortField,
+      sortDirection: dto.sortDirection,
+      page: dto.page ?? 1,
+      pageSize: dto.pageSize ?? 20,
     });
-
-    const [result] = await this.ulbModel.aggregate<SlbSubmissionsFacetResult>(pipeline).exec();
     // SLB has no approve/return step, so no row is ever reviewable.
-    const rows = await attachAdcOwnership(result?.data ?? [], user, this.adcModel, { decidable: false });
-    const total = result?.totalCount?.[0]?.count ?? 0;
-
-    const counts = Object.fromEntries(
-      Object.values(FORM_STATUS)
-        .filter((status): status is FormStatusType => status !== FORM_STATUS.NO_STATUS)
-        .map((status) => [status, result?.counts.find((c) => c._id === status)?.count ?? 0]),
-    ) as Record<FormStatusType, number>;
-
-    return xviFcSuccess('ULB SLB submissions fetched.', { total, page, pageSize, rows, counts });
+    const rows = await attachAdcOwnership(data.rows, user, this.adcModel, { decidable: false });
+    return xviFcSuccess('ULB SLB submissions fetched.', { ...data, rows });
   }
 
   // ─── xvi-fc dynamic year access ────────────────────────────────────────────
@@ -600,6 +557,13 @@ export class SlbService {
 
       return { ...question, value };
     });
+  }
+
+  /** The admin's remark, only while the form sits at RETURNED_BY_STATE; the requester stays in the admin log. */
+  private buildReturnInfo(status: number, decision: SlbAdminDecision | null | undefined): SlbReturnInfo | null {
+    if (status !== FORM_STATUS.RETURNED_BY_STATE || !decision) return null;
+    const returnedAt = decision.decidedAt ? new Date(decision.decidedAt).toISOString() : null;
+    return { remark: decision.note ?? null, returnedAt };
   }
 
   /** Builds the audit-actor timeline and resolves the ULB name from a lean populated form document. */

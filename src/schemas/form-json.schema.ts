@@ -35,6 +35,11 @@ export class FormJson {
   @Prop({ type: Object, default: null })
   claimEligibility?: ClaimEligibilityConfig | null;
 
+  // Portal Admin actions + status label overrides. Loose here like claimEligibility; validated on every read
+  // (common/admin-workflow), since Compass edits skip the DTO.
+  @Prop({ type: Object, default: null })
+  adminWorkflow?: Record<string, unknown> | null;
+
   @Prop({ type: Boolean, default: true })
   isActive!: boolean;
 }
