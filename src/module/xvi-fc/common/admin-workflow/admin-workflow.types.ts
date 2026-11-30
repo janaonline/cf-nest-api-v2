@@ -37,7 +37,8 @@ export type StatusLabelResolver = (status: number) => string;
 export interface AdminFormRecord {
   recordId: Types.ObjectId;
   ulbId: Types.ObjectId;
-  stateId: Types.ObjectId;
+  /** Null on a document saved without its State (before the State backfill); every action refuses it. */
+  stateId: Types.ObjectId | null;
   yearId: Types.ObjectId;
   status: number;
 }

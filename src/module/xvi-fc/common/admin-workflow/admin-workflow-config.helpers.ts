@@ -81,7 +81,8 @@ export function parseActions(raw: unknown, limits?: AdminActionLimits): ParseRes
   entries.forEach((entry, index) => {
     const skip = (reason: string) => issues.push(`actions[${index}] skipped: ${reason}`);
     if (!isObject(entry)) return skip('not an object');
-    const isActive = entry['isActive'] ?? true;
+    // Defaults only when absent: an explicit null is a broken entry, not "on".
+    const isActive = entry['isActive'] === undefined ? true : entry['isActive'];
     if (typeof isActive !== 'boolean') return skip('isActive must be true or false');
 
     const type = entry['action'];
@@ -126,7 +127,7 @@ export function parseActions(raw: unknown, limits?: AdminActionLimits): ParseRes
     const confirmText = rawConfirm == null ? null : cleanText(rawConfirm, CONFIRM_TEXT_MAX_LENGTH);
     if (rawConfirm != null && !confirmText) return skip(`confirmText must be 1-${CONFIRM_TEXT_MAX_LENGTH} characters`);
 
-    const notifyUlb = entry['notifyUlb'] ?? true;
+    const notifyUlb = entry['notifyUlb'] === undefined ? true : entry['notifyUlb'];
     if (typeof notifyUlb !== 'boolean') return skip('notifyUlb must be true or false');
 
     if (!isActive) return;

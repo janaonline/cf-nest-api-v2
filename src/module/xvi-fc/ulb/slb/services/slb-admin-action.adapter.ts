@@ -46,7 +46,7 @@ const HISTORY_LIMIT = 200;
 type SlbRecordDoc = {
   _id: Types.ObjectId;
   ulb: Types.ObjectId;
-  state: Types.ObjectId;
+  state?: Types.ObjectId | null;
   year: Types.ObjectId;
   currentFormStatus?: number;
 };
@@ -125,7 +125,7 @@ export class SlbAdminActionAdapter implements AdminFormActionAdapter {
     return {
       recordId: doc._id,
       ulbId: doc.ulb,
-      stateId: doc.state,
+      stateId: doc.state ?? null,
       yearId: doc.year,
       status: doc.currentFormStatus ?? FORM_STATUS.NOT_STARTED,
     };

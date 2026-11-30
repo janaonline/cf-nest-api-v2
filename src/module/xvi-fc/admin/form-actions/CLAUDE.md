@@ -13,10 +13,11 @@ before changing either side.
   `availableActions`, `blockedActions` with a reason, `history`), `POST :formId/:yearId/ulb/:ulbId` (run one action).
   The ADMIN check is in the service, like the manual-review routes.
 - `admin-form-actions.service.ts` - the generic flow. POST order: validate remark / requested-by against the action's
-  rules (400) -> transaction: re-read the record, check `expectedStatus` and `fromStatuses` (409), `touchClaimUndoGuard`,
-  the adapter's `getBlockReason` (409), the adapter's `applyAction` (409 if its status-pinned write matched nothing) ->
-  after commit, `notifyUlb`. A Mongo write conflict (a ULB submit at the same moment) is also 409. Conflicts are 409,
-  never 403 (a 403 logs the frontend out).
+  rules (400) -> transaction: re-read the record, check `expectedStatus` and `fromStatuses` (409), refuse a record
+  with no State (409: the guard and the claim-letter check both need it; the detail lists the action as blocked),
+  `touchClaimUndoGuard`, the adapter's `getBlockReason` (409), the adapter's `applyAction` (409 if its status-pinned
+  write matched nothing) -> after commit, `notifyUlb`. A Mongo write conflict (a ULB submit at the same moment) is also
+  409. Conflicts are 409, never 403 (a 403 logs the frontend out).
 - `../../common/admin-workflow/` - the config side, shared with any service that shows a form's status label:
   `admin-workflow.types.ts` (action allowlist, adapter interface, `ADMIN_FORM_ACTION_ADAPTERS` token),
   `admin-workflow-config.helpers.ts` (read-time parser; also the formjson DTO's shape check),
