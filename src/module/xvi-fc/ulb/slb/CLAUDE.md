@@ -23,9 +23,10 @@ ULB form with no State review. Scope of this file: the status flow and audit tra
 
 ## Audit trail (`xvifc_slb_form_logs`)
 
-One row per status change, read by the Portal Admin only: ULB submits (`finalSubmit`, same transaction as the status
-write), admin actions (the adapter) and the SO's claim-letter moves (claim-letter form-status writer). Every row
-stores From and To with their labels as shown at the time. Draft saves are not logged (no status change).
+Read by the Portal Admin only. Logged: ULB submits (`finalSubmit`, same transaction as the status write), admin
+actions (the adapter) and the SO's claim-letter moves (claim-letter form-status writer). Every row stores From and To
+with their labels as shown at the time. Draft saves are never logged, including the first one (Not Started to In
+Progress).
 SUBMITTED and RETURNED (admin) rows also keep the form's values in `data`, because each save overwrites the form's
 own `data`: what was submitted, and what stood at the return (the only copy for an SLB submitted before the log).
 The SO's moves don't change the values, so their rows have none. No API returns `data` yet (the timeline skips it).

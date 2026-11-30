@@ -11,7 +11,6 @@ import {
   type AdminActionApplyInput,
   type AdminActionTextRule,
   type AdminFormActionAdapter,
-  type AdminFormRecord,
   type AdminWorkflowAction,
   type StatusLabelResolver,
 } from 'src/module/xvi-fc/common/admin-workflow/admin-workflow.types';
@@ -27,6 +26,7 @@ import type { AdminFormActionDto, AdminFormUlbsQueryDto } from './dto/admin-form
 import type { AdminFormDetail, AdminFormOption, AdminFormActionView } from './admin-form-actions.types';
 
 const FORM_CHANGED_MESSAGE = 'This form changed since you opened it. Please reload the page.';
+const NO_STATE_MESSAGE = "This form has no State recorded, so it can't be changed. Please contact the tech team.";
 
 /**
  * Portal Admin actions on ULB forms, driven by `formjsons.adminWorkflow` and bounded by each form's adapter.
@@ -83,7 +83,11 @@ export class AdminFormActionsService {
     const status = record?.status ?? FORM_STATUS.NOT_STARTED;
     const applicable = record ? actions.filter((a) => a.fromStatuses.includes(status)) : [];
     const [reasons, history] = await Promise.all([
-      Promise.all(applicable.map((a) => adapter.getBlockReason(a.action, record as AdminFormRecord))),
+      Promise.all(
+        applicable.map((a) =>
+          record?.stateId ? adapter.getBlockReason(a.action, record) : Promise.resolve(NO_STATE_MESSAGE),
+        ),
+      ),
       record ? adapter.getHistory(record.recordId) : Promise.resolve([]),
     ]);
 
@@ -128,6 +132,8 @@ export class AdminFormActionsService {
       if (!action.fromStatuses.includes(record.status)) {
         throw new ConflictException(`${action.label} is not allowed while the form is ${labelOf(record.status)}.`);
       }
+      // Fails closed: with no State, neither the claim guard nor the claim-letter lock check could find the ULB.
+      if (!record.stateId) throw new ConflictException(NO_STATE_MESSAGE);
       // Serialises with claim-letter lock inserts for this State + year, so a letter can't take the ULB mid-action.
       await this.claimGuard.touchClaimUndoGuard(record.stateId, record.yearId, session);
       const reason = await adapter.getBlockReason(action.action, record, session);

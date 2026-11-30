@@ -109,6 +109,17 @@ describe('parseActions with an adapter limit', () => {
     expect(issues).toEqual(['actions[0] skipped: isActive must be true or false']);
   });
 
+  it('rejects an explicit null isActive or notifyUlb instead of reading it as true', () => {
+    expect(parseActions({ actions: [returnAction({ isActive: null })] }, SLB_LIMITS)).toEqual({
+      value: [],
+      issues: ['actions[0] skipped: isActive must be true or false'],
+    });
+    expect(parseActions({ actions: [returnAction({ notifyUlb: null })] }, SLB_LIMITS)).toEqual({
+      value: [],
+      issues: ['actions[0] skipped: notifyUlb must be true or false'],
+    });
+  });
+
   it('rejects bad text rules and defaults the remark rule when it is left out', () => {
     expect(
       parseActions({ actions: [returnAction({ remark: { minLength: 0, maxLength: 10 } })] }, SLB_LIMITS).value,

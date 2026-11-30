@@ -4,7 +4,7 @@ import { Model, Types } from 'mongoose';
 import type { AuthUser } from 'src/module/auth/auth-user.interface';
 import { AccessLevel, Permission, Scope } from 'src/module/auth/enum/roles-xvi-fc.enum';
 import { getEffectivePermissions } from 'src/module/auth/permissions.map';
-import { FORM_STATUS, getFormStatusLabel } from 'src/common/constants/form-status.constants';
+import { FORM_STATUS } from 'src/common/constants/form-status.constants';
 import {
   resolveAdcScopeFilter,
   resolveStateScopeFilter,
@@ -45,6 +45,7 @@ import {
 } from 'src/schemas/xvi-fc/ulb/slb-form.schema';
 import { SlbFormLog, type SlbFormLogDocument } from 'src/schemas/xvi-fc/ulb/slb-form-log.schema';
 import { AdminWorkflowConfigService } from 'src/module/xvi-fc/common/admin-workflow/admin-workflow-config.service';
+import type { StatusLabelResolver } from 'src/module/xvi-fc/common/admin-workflow/admin-workflow.types';
 import { runInTransaction } from 'src/module/xvi-fc/common/utils/run-in-transaction';
 import { extractIpAndUserAgent } from 'src/module/xvi-fc/common/utils/xvi-fc-request-meta.util';
 import {
@@ -207,7 +208,10 @@ export class SlbService {
     const effectiveUlbId = await this.resolveEffectiveUlbId(user, dto.ulbId);
     await this.assertCanSubmitSlb(user, effectiveUlbId);
 
-    const fields = await this.slbFormJsonConfig.loadFields(dto.yearId);
+    const [fields, labelOf] = await Promise.all([
+      this.slbFormJsonConfig.loadFields(dto.yearId),
+      this.adminWorkflowConfig.getStatusLabelResolver(SLB_FORM_ID, dto.yearId),
+    ]);
     const mainFields = getSlbFieldsByType(fields, 'SLB_MAIN_FORM_FIELDS');
     const draftFields = this.withoutRequiredTrue(mainFields);
     const result = this.validator.validateDraftAndBuildPayload(draftFields, dto.data as FormData);
@@ -241,10 +245,7 @@ export class SlbService {
         .exec();
       if (!updated) throwXviFcConflictError();
 
-      // adminDecision holds the admin's IP, user agent and requester: admin-only.
-      const { adminDecision: _adminDecision, ...safe } = updated;
-      const labelOf = await this.adminWorkflowConfig.getStatusLabelResolver(SLB_FORM_ID, dto.yearId);
-      return xviFcSuccess('SLB form saved as draft.', { ...safe, currentFormStatusLabel: labelOf(nextStatus) });
+      return xviFcSuccess('SLB form saved as draft.', this.draftResponse(updated, labelOf, nextStatus));
     }
 
     const created = await this.model
@@ -266,10 +267,20 @@ export class SlbService {
         throw err;
       });
 
-    return xviFcSuccess('SLB form saved as draft.', {
-      ...created.toObject(),
-      currentFormStatusLabel: getFormStatusLabel(FORM_STATUS.IN_PROGRESS),
-    });
+    return xviFcSuccess(
+      'SLB form saved as draft.',
+      this.draftResponse(created.toObject(), labelOf, FORM_STATUS.IN_PROGRESS),
+    );
+  }
+
+  /** Both draft paths answer alike. adminDecision (the admin's IP, user agent and requester) is admin-only. */
+  private draftResponse(
+    doc: { adminDecision?: unknown },
+    labelOf: StatusLabelResolver,
+    status: number,
+  ): Record<string, unknown> {
+    const { adminDecision: _adminDecision, ...safe } = doc;
+    return { ...safe, currentFormStatusLabel: labelOf(status) };
   }
 
   /**
