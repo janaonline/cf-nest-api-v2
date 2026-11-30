@@ -58,7 +58,8 @@ Each decision below is cited from several files; read the ADR, not just the loca
   collection. The forms the evidence relied on are also the claim lock guard: if one changed after submit (e.g. a
   State undo of a ULB approval, or a deleted form or row) the whole approval is refused (409). Each form or row
   it moves also gets a row in that form's own history collection, in the same transaction (ADR 0007; Devolution
-  rows and SLB, which is deemed approved, have none).
+  rows have none; SLB's rows also carry the From status and SLB's configured labels for the Portal Admin's timeline,
+  see admin/form-actions).
   `returnFormsForCorrection` is the SO's return (mohua/claim-letters `return`): only what the SO marked goes to 16
   (Returned for Correction), everything else keeps its status. The SO marks each ULB first (its `soDecision` on the
   claim ULB row); the return takes each RETURNED ULB with its own picks and remark, plus the State-wide forms (SFC,

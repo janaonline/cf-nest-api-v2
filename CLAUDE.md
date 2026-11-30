@@ -159,6 +159,11 @@ src/
 │   │                    # claim letter's annexures from its frozen final PDF; GET :omId/pdf; PUT :omId/signed-file (PDF, 5 MB); GET history/:yearId/:installment. The GETs are open to MoHUA, DoE and
 │   │                    # PMU (read-only monitoring) and ADMIN; draft, generate and the signed upload are MoHUA's. The SO's approve copies
 │   │                    # the letter's ULBs into xvifc_om_ulbs; rows A-K come from the claim letter's own document — see mohua/om/CLAUDE.md)
+│   ├── admin/form-actions/ # Portal Admin (ADMIN scope only) actions on ULB forms, driven by `formjsons.adminWorkflow`
+│   │                    # (read + validated by common/admin-workflow) and bounded by a per-form adapter. SLB only today: "Return to ULB"
+│   │                    # moves 8 -> 4 (shown "Returned"), blocked while the ULB is in any claim letter (draft too), logged in
+│   │                    # xvifc_slb_form_logs. GET :yearId/forms, GET :formId/:yearId/ulbs, GET/POST :formId/:yearId/ulb/:ulbId.
+│   │                    # See admin/form-actions/CLAUDE.md and its ADR 0001
 │   ├── side-menu/, cache/, common/ # XviFcCacheService/Interceptor, form-actors, form-status-access helpers,
 │   │                     # YearAccessService (dynamic year access/exemption for new ULBs - see below),
 │   │                     # XviFcUlbOptionsService/Controller (GET xvi-fc/ulb-options?stateId=&yearId= - a

@@ -11,10 +11,13 @@ import { FileTokenService } from 'src/core/file-token/file-token.service';
 import { SlbFormJsonConfigService } from './services/slb-form-json.service';
 import { UlbEligibilityService } from 'src/module/ulb-eligibility/ulb-eligibility.service';
 import { YearAccessService } from 'src/module/xvi-fc/common/services/year-access.service';
-import { ExemptionResolverService } from 'src/module/xvi-fc/common/services/exemption-resolver.service';
+import { SlbSubmissionsListService } from './services/slb-submissions-list.service';
 import type { AuthUser } from 'src/module/auth/auth-user.interface';
 import { AccessLevel, Permission, Scope, UserRole } from 'src/module/auth/enum/roles-xvi-fc.enum';
-import { FORM_STATUS } from 'src/common/constants/form-status.constants';
+import { FORM_STATUS, getFormStatusLabel } from 'src/common/constants/form-status.constants';
+import { SlbFormLog } from 'src/schemas/xvi-fc/ulb/slb-form-log.schema';
+import { User } from 'src/schemas/user/user.schema';
+import { AdminWorkflowConfigService } from 'src/module/xvi-fc/common/admin-workflow/admin-workflow-config.service';
 import type { SaveSlbDto } from './dto/save-slb.dto';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -127,16 +130,31 @@ describe('SlbService', () => {
   let slbFormJsonConfig: Partial<SlbFormJsonConfigService>;
   let validator: Partial<DynamicFormValidationService>;
   let yearAccessService: { isFormExempt: jest.Mock };
-  let exemptionResolverService: { resolveBulk: jest.Mock };
+  let submissionsList: { list: jest.Mock };
+  const listResult = { total: 0, page: 1, pageSize: 20, rows: [], counts: {}, statusLabels: {} };
   let ulbEligibilityService: { assertUlbEligibleForGrantCycle: jest.Mock; getIneligibleUlbTypeIds: jest.Mock };
+  let logModel: { create: jest.Mock };
+  let session: Record<string, jest.Mock>;
+  // The configured SLB label for 4, as `formjsons.adminWorkflow.statusLabels` would give it.
+  const labelOf = (s: number) => (s === FORM_STATUS.RETURNED_BY_STATE ? 'Returned' : getFormStatusLabel(s));
 
   beforeEach(async () => {
+    session = {
+      startTransaction: jest.fn(),
+      commitTransaction: jest.fn().mockResolvedValue(undefined),
+      inTransaction: jest.fn().mockReturnValue(true),
+      abortTransaction: jest.fn().mockResolvedValue(undefined),
+      endSession: jest.fn().mockResolvedValue(undefined),
+    };
     formModel = {
       findOne: jest.fn().mockReturnValue(q(null)), // default: no existing doc
       findOneAndUpdate: jest.fn().mockReturnValue(q(mockFormDoc)),
-      create: jest.fn().mockResolvedValue(mockFormDoc),
+      // create(doc) for a draft; create([doc], { session }) inside the submit transaction.
+      create: jest.fn((docs: unknown) => Promise.resolve(Array.isArray(docs) ? [mockFormDoc] : mockFormDoc)),
       deleteOne: jest.fn().mockResolvedValue({ deletedCount: 1 }),
     };
+    (formModel as unknown as { db: unknown }).db = { startSession: jest.fn().mockResolvedValue(session) };
+    logModel = { create: jest.fn().mockResolvedValue([{}]) };
     ulbModel = {
       findById: jest.fn().mockReturnValue(q({ _id: ulbOid, state: stateOid })),
       find: jest.fn().mockReturnValue(q([])), // default: no candidate ULBs need an exemption lookup
@@ -176,8 +194,17 @@ describe('SlbService', () => {
         { provide: getModelToken(Year.name), useValue: { findById: jest.fn().mockReturnValue(q({ _id: yearOid, year: '2026-27' })) } },
         { provide: YearAccessService, useValue: (yearAccessService = { isFormExempt: jest.fn().mockResolvedValue(false) }) },
         {
-          provide: ExemptionResolverService,
-          useValue: (exemptionResolverService = { resolveBulk: jest.fn().mockResolvedValue(new Map()) }),
+          provide: SlbSubmissionsListService,
+          useValue: (submissionsList = { list: jest.fn().mockResolvedValue(listResult) }),
+        },
+        { provide: getModelToken(SlbFormLog.name), useValue: logModel },
+        { provide: getModelToken(User.name), useValue: { findById: jest.fn().mockReturnValue(q({ name: 'R. Debbarma' })) } },
+        {
+          provide: AdminWorkflowConfigService,
+          useValue: {
+            getStatusLabelResolver: jest.fn().mockResolvedValue(labelOf),
+            getStatusLabels: jest.fn().mockResolvedValue({ [FORM_STATUS.RETURNED_BY_STATE]: 'Returned' }),
+          },
         },
       ],
     }).compile();
@@ -283,6 +310,46 @@ describe('SlbService', () => {
       expect(fileQuestion?.value?.['path']).toBe(storedPath);
     });
 
+    describe('Portal Admin return', () => {
+      const decidedAt = new Date('2026-11-24T10:50:12.000Z');
+      const adminDecision = {
+        status: 'RETURNED',
+        note: 'Water supply coverage entered as 1200. Please enter it as a percentage.',
+        decidedBy: { userId: new Types.ObjectId(), role: 'ADMIN', name: 'A. Kumar', ipAddress: null, userAgent: null },
+        decidedAt,
+        action: 'RETURN_TO_ULB',
+        fromStatus: FORM_STATUS.APPROVED_BY_STATE,
+        toStatus: FORM_STATUS.RETURNED_BY_STATE,
+        requestedBy: 'S. Das, Nodal Officer',
+      };
+
+      it("shows a returned form as 'Returned' with the admin's remark, never the requester", async () => {
+        (slbFormJsonConfig.loadFields as jest.Mock).mockResolvedValue([]);
+        formModel.findOne.mockReturnValue(
+          q({ _id: docOid, currentFormStatus: FORM_STATUS.RETURNED_BY_STATE, data: {}, adminDecision }),
+        );
+
+        const { data } = await service.getForm(ulbOid.toString(), yearOid.toString(), ulbUser(ulbOid));
+
+        expect(data?.currentFormStatusLabel).toBe('Returned');
+        expect(data?.returnInfo).toEqual({ remark: adminDecision.note, returnedAt: decidedAt.toISOString() });
+        expect(JSON.stringify(data?.returnInfo)).not.toContain('S. Das');
+        expect(data?.permissions.canEdit).toBe(true);
+      });
+
+      it('hides the old remark once the ULB has resubmitted (status back at 8)', async () => {
+        (slbFormJsonConfig.loadFields as jest.Mock).mockResolvedValue([]);
+        formModel.findOne.mockReturnValue(
+          q({ _id: docOid, currentFormStatus: FORM_STATUS.APPROVED_BY_STATE, data: {}, adminDecision }),
+        );
+
+        const { data } = await service.getForm(ulbOid.toString(), yearOid.toString(), ulbUser(ulbOid));
+
+        expect(data?.returnInfo).toBeNull();
+        expect(data?.currentFormStatusLabel).toBe('Approved by State');
+      });
+    });
+
     it('resolves designYear to the target year and actualYearLabel to the prior year', async () => {
       (slbFormJsonConfig.loadFields as jest.Mock).mockResolvedValue([]);
       formModel.findOne.mockReturnValue(q(null));
@@ -326,6 +393,17 @@ describe('SlbService', () => {
         expect((result.data as { currentFormStatus: number }).currentFormStatus).toBe(FORM_STATUS.EXEMPTED_ACKNOWLEDGED);
       });
 
+      it('never writes a stub for the Portal Admin, who only views (an exempt ULB shows Not Started)', async () => {
+        (slbFormJsonConfig.loadFields as jest.Mock).mockResolvedValue([]);
+        yearAccessService.isFormExempt.mockResolvedValue(true);
+        formModel.findOne.mockReturnValue(q(null));
+
+        const result = await service.getForm(ulbOid.toString(), yearOid.toString(), adminUser);
+
+        expect(formModel.findOneAndUpdate).not.toHaveBeenCalled();
+        expect((result.data as { currentFormStatus: number }).currentFormStatus).toBe(FORM_STATUS.NOT_STARTED);
+      });
+
       it('never checks exemption when a real record already exists (golden rule)', async () => {
         (slbFormJsonConfig.loadFields as jest.Mock).mockResolvedValue([]);
         formModel.findOne.mockReturnValue(q(mockFormDoc)); // real, in-progress record
@@ -358,6 +436,17 @@ describe('SlbService', () => {
 
           expect(formModel.deleteOne).toHaveBeenCalledWith({ _id: docOid, isExemptionStub: true });
           expect((result.data as { currentFormStatus: number }).currentFormStatus).toBe(FORM_STATUS.NOT_STARTED);
+        });
+
+        it('leaves the stub alone for the Portal Admin, who only views', async () => {
+          (slbFormJsonConfig.loadFields as jest.Mock).mockResolvedValue([]);
+          yearAccessService.isFormExempt.mockResolvedValue(false);
+          formModel.findOne.mockReturnValue(q(stub));
+
+          const { data } = await service.getForm(ulbOid.toString(), yearOid.toString(), adminUser);
+
+          expect(formModel.deleteOne).not.toHaveBeenCalled();
+          expect(data?.currentFormStatus).toBe(FORM_STATUS.EXEMPTED_ACKNOWLEDGED);
         });
 
         it('does not revalidate a real (non-stub) record', async () => {
@@ -419,6 +508,50 @@ describe('SlbService', () => {
       );
     });
 
+    it("keeps a returned form at RETURNED_BY_STATE (shown 'Returned') while the ULB edits, like DUR", async () => {
+      formModel.findOne.mockReturnValue(q({ _id: docOid, currentFormStatus: FORM_STATUS.RETURNED_BY_STATE }));
+
+      const result = await service.saveDraft(validDto, ulbUser(ulbOid));
+
+      const [filter, update] = formModel.findOneAndUpdate.mock.calls[0];
+      expect(filter).toMatchObject({ currentFormStatus: FORM_STATUS.RETURNED_BY_STATE });
+      expect(update.$set.currentFormStatus).toBe(FORM_STATUS.RETURNED_BY_STATE);
+      expect((result.data as { currentFormStatusLabel: string }).currentFormStatusLabel).toBe('Returned');
+    });
+
+    it("never sends the admin's decision (IP, user agent, requester) back to the ULB", async () => {
+      formModel.findOne.mockReturnValue(q({ _id: docOid, currentFormStatus: FORM_STATUS.RETURNED_BY_STATE }));
+      formModel.findOneAndUpdate.mockReturnValue(q({ ...mockFormDoc, adminDecision: { requestedBy: 'S. Das' } }));
+
+      const result = await service.saveDraft(validDto, ulbUser(ulbOid));
+
+      expect(result.data).not.toHaveProperty('adminDecision');
+      expect(result.data).toHaveProperty('currentFormStatusLabel', 'Returned');
+    });
+
+    it('moves an in-progress draft to IN_PROGRESS, pinned on the status it read', async () => {
+      formModel.findOne.mockReturnValue(q({ _id: docOid, currentFormStatus: FORM_STATUS.IN_PROGRESS }));
+
+      await service.saveDraft(validDto, ulbUser(ulbOid));
+
+      const [filter, update] = formModel.findOneAndUpdate.mock.calls[0];
+      expect(filter).toMatchObject({ currentFormStatus: FORM_STATUS.IN_PROGRESS });
+      expect(update.$set.currentFormStatus).toBe(FORM_STATUS.IN_PROGRESS);
+    });
+
+    it('refuses when a submit landed between the read and the write, instead of undoing it', async () => {
+      formModel.findOne.mockReturnValue(q({ _id: docOid, currentFormStatus: FORM_STATUS.IN_PROGRESS }));
+      formModel.findOneAndUpdate.mockReturnValue(q(null));
+
+      await expect(service.saveDraft(validDto, ulbUser(ulbOid))).rejects.toThrow(BadRequestException);
+    });
+
+    it('turns a duplicate key (two first saves at once) into a conflict, not a 500', async () => {
+      formModel.create.mockRejectedValueOnce(Object.assign(new Error('E11000 duplicate key'), { code: 11000 }));
+
+      await expect(service.saveDraft(validDto, ulbUser(ulbOid))).rejects.toThrow(BadRequestException);
+    });
+
     it('strips the requiredTrue validator before validating, so an unchecked confirmation checkbox does not block a draft', async () => {
       await service.saveDraft(validDto, ulbUser(ulbOid));
 
@@ -429,13 +562,87 @@ describe('SlbService', () => {
   });
 
   describe('finalSubmit', () => {
-    it('transitions status to APPROVED_BY_STATE on first submit', async () => {
+    it('transitions status to APPROVED_BY_STATE on first submit and logs NOT_STARTED -> APPROVED_BY_STATE', async () => {
       const result = await service.finalSubmit(validDto, ulbUser(ulbOid));
 
       expect(formModel.create).toHaveBeenCalledWith(
-        expect.objectContaining({ ulb: ulbOid, currentFormStatus: FORM_STATUS.APPROVED_BY_STATE }),
+        [expect.objectContaining({ ulb: ulbOid, state: stateOid, currentFormStatus: FORM_STATUS.APPROVED_BY_STATE })],
+        { session },
       );
+      expect(logModel.create).toHaveBeenCalledWith(
+        [
+          expect.objectContaining({
+            slbFormId: docOid,
+            action: 'SUBMITTED',
+            actorStage: 'ULB',
+            fromStatus: FORM_STATUS.NOT_STARTED,
+            toStatus: FORM_STATUS.APPROVED_BY_STATE,
+            // The submitted (sanitized) values, since the form's own `data` is overwritten by the next save.
+            data: { ind1_actual: 10 },
+          }),
+        ],
+        { session },
+      );
+      expect(session.commitTransaction).toHaveBeenCalled();
       expect(result.success).toBe(true);
+    });
+
+    it('resubmits a returned form straight back to 8 and logs Returned -> Approved by State with the actor', async () => {
+      formModel.findOne.mockReturnValue(q({ _id: docOid, currentFormStatus: FORM_STATUS.RETURNED_BY_STATE }));
+      const req = { headers: { 'x-forwarded-for': '103.1.2.3', 'user-agent': 'jest' }, socket: {} } as never;
+
+      await service.finalSubmit(validDto, ulbUser(ulbOid), req);
+
+      const [filter, update, options] = formModel.findOneAndUpdate.mock.calls[0];
+      expect(filter).toEqual({ _id: docOid, currentFormStatus: FORM_STATUS.RETURNED_BY_STATE });
+      expect(update.$set.currentFormStatus).toBe(FORM_STATUS.APPROVED_BY_STATE);
+      expect(options).toMatchObject({ session });
+      expect(logModel.create.mock.calls[0][0][0]).toMatchObject({
+        action: 'SUBMITTED',
+        fromStatus: FORM_STATUS.RETURNED_BY_STATE,
+        fromStatusLabel: 'Returned',
+        toStatus: FORM_STATUS.APPROVED_BY_STATE,
+        toStatusLabel: 'Approved by State',
+        userInfo: expect.objectContaining({ name: 'R. Debbarma', ipAddress: '103.1.2.3', userAgent: 'jest' }),
+      });
+    });
+
+    it("never sends the admin's decision back to the ULB on a resubmit", async () => {
+      formModel.findOne.mockReturnValue(q({ _id: docOid, currentFormStatus: FORM_STATUS.RETURNED_BY_STATE }));
+      formModel.findOneAndUpdate.mockReturnValue(q({ ...mockFormDoc, adminDecision: { requestedBy: 'S. Das' } }));
+
+      const result = await service.finalSubmit(validDto, ulbUser(ulbOid));
+
+      expect(result.data).not.toHaveProperty('adminDecision');
+    });
+
+    it('turns a Mongo write conflict (two submits, or a submit racing an admin return) into a conflict, not a 500', async () => {
+      formModel.findOne.mockReturnValue(q({ _id: docOid, currentFormStatus: FORM_STATUS.IN_PROGRESS }));
+      const conflict = q(null);
+      conflict['exec'] = jest.fn().mockRejectedValue(Object.assign(new Error('WriteConflict'), { code: 112 }));
+      formModel.findOneAndUpdate.mockReturnValue(conflict);
+
+      await expect(service.finalSubmit(validDto, ulbUser(ulbOid))).rejects.toThrow(BadRequestException);
+      expect(session.abortTransaction).toHaveBeenCalled();
+      expect(logModel.create).not.toHaveBeenCalled();
+    });
+
+    it('turns a duplicate key (two first submits at once) into a conflict, not a 500', async () => {
+      formModel.create.mockRejectedValueOnce(Object.assign(new Error('E11000 duplicate key'), { code: 11000 }));
+
+      await expect(service.finalSubmit(validDto, ulbUser(ulbOid))).rejects.toThrow(BadRequestException);
+      expect(session.abortTransaction).toHaveBeenCalled();
+      expect(logModel.create).not.toHaveBeenCalled();
+    });
+
+    it('writes no log and rolls back when the status moved between the read and the write', async () => {
+      formModel.findOne.mockReturnValue(q({ _id: docOid, currentFormStatus: FORM_STATUS.RETURNED_BY_STATE }));
+      formModel.findOneAndUpdate.mockReturnValue(q(null));
+
+      await expect(service.finalSubmit(validDto, ulbUser(ulbOid))).rejects.toThrow(BadRequestException);
+      expect(logModel.create).not.toHaveBeenCalled();
+      expect(session.abortTransaction).toHaveBeenCalled();
+      expect(session.commitTransaction).not.toHaveBeenCalled();
     });
 
     it('blocks re-submission when status does not allow it', async () => {
@@ -455,140 +662,35 @@ describe('SlbService', () => {
     });
   });
 
+
   describe('listUlbSlbForms', () => {
     const baseDto = { designYearId: yearOid.toString(), page: 1, pageSize: 20 };
 
     it('rejects a ULB-scope caller', async () => {
       await expect(service.listUlbSlbForms(baseDto, ulbUser(ulbOid))).rejects.toThrow(ForbiddenException);
+      expect(submissionsList.list).not.toHaveBeenCalled();
     });
 
-    it('runs the aggregation against the Ulb model and returns rows/counts/total', async () => {
-      const row = {
-        ulbId: ulbOid,
-        ulbCode: 'ULB1',
-        censusCode: '900001',
-        ulbName: 'Test ULB',
-        formStatus: FORM_STATUS.IN_PROGRESS,
-        lastUpdatedAt: null,
-        slbFormId: docOid,
-      };
-      ulbModel.aggregate.mockReturnValue(
-        q([
-          {
-            data: [row],
-            totalCount: [{ count: 1 }],
-            counts: [{ _id: FORM_STATUS.IN_PROGRESS, count: 1 }],
-          },
-        ]),
+    it("scopes a STATE user to their own state, whatever stateId they send", async () => {
+      const other = new Types.ObjectId();
+
+      const result = await service.listUlbSlbForms(
+        { ...baseDto, stateId: other.toString(), sortField: 'formStatus', status: [4, 16] },
+        stateReviewer(stateOid),
       );
 
-      const result = await service.listUlbSlbForms(baseDto, stateReviewer(stateOid));
-
-      expect(ulbModel.aggregate).toHaveBeenCalled();
-      expect(result.data.total).toBe(1);
-      expect(result.data.rows).toEqual([row]);
-      expect(result.data.counts[FORM_STATUS.IN_PROGRESS]).toBe(1);
-      expect(result.data.counts[FORM_STATUS.NOT_STARTED]).toBe(0);
+      expect(submissionsList.list).toHaveBeenCalledWith(
+        expect.objectContaining({ stateId: stateOid, sortField: 'formStatus', status: [4, 16], page: 1, pageSize: 20 }),
+      );
+      expect(result.data).toEqual(listResult);
     });
 
-    it('defaults total/rows/counts to empty when the aggregation returns no facet result', async () => {
-      ulbModel.aggregate.mockReturnValue(q([]));
-
-      const result = await service.listUlbSlbForms(baseDto, stateReviewer(stateOid));
-
-      expect(result.data.total).toBe(0);
-      expect(result.data.rows).toEqual([]);
-      expect(Object.values(result.data.counts).every((count) => count === 0)).toBe(true);
-    });
-
-    it('scopes the $match stage to the caller\'s own state for a STATE user', async () => {
-      await service.listUlbSlbForms(baseDto, stateReviewer(stateOid));
-
-      const pipeline = ulbModel.aggregate.mock.calls[0][0];
-      expect(pipeline[0].$match.state).toEqual(stateOid);
-    });
-
-    it('allows ADMIN without a state filter unless one is passed', async () => {
+    it("lets ADMIN list every state, or the one it filters on", async () => {
       await service.listUlbSlbForms(baseDto, adminReviewer);
+      expect(submissionsList.list.mock.calls[0][0].stateId).toBeNull();
 
-      const pipeline = ulbModel.aggregate.mock.calls[0][0];
-      expect(pipeline[0].$match.state).toBeUndefined();
-    });
-
-    it('excludes XVIFC-ineligible ULB types (e.g. Cantonment Boards) from the $match stage', async () => {
-      const cantonmentTypeId = new Types.ObjectId();
-      ulbEligibilityService.getIneligibleUlbTypeIds.mockResolvedValue([cantonmentTypeId]);
-
-      await service.listUlbSlbForms(baseDto, stateReviewer(stateOid));
-
-      const pipeline = ulbModel.aggregate.mock.calls[0][0];
-      expect(pipeline[0].$match.ulbType).toEqual({ $nin: [cantonmentTypeId] });
-    });
-
-    it('includes an EXEMPTED_ACKNOWLEDGED fallback for a documentless-but-exempt ULB in the aggregation pipeline', async () => {
-      const exemptUlbId = new Types.ObjectId();
-      ulbModel.find.mockReturnValue(q([{ _id: exemptUlbId, startYear: 2026, yearAccess: {} }]));
-      exemptionResolverService.resolveBulk.mockResolvedValue(
-        new Map([[String(exemptUlbId), { exempted: true, source: 'AUTOMATIC' }]]),
-      );
-
-      await service.listUlbSlbForms(baseDto, stateReviewer(stateOid));
-
-      const pipeline = ulbModel.aggregate.mock.calls[0][0];
-      const addFieldsStage = pipeline.find(
-        (stage: Record<string, unknown>) =>
-          typeof stage.$addFields === 'object' && stage.$addFields !== null && 'formStatus' in stage.$addFields,
-      );
-      const exemptIds = addFieldsStage.$addFields.formStatus.$cond[2].$cond[0].$in[1];
-      expect(exemptIds).toEqual([exemptUlbId]);
-    });
-
-    it('does not trust a stale exemption stub\'s stored status - falls through to the live exemption check', async () => {
-      await service.listUlbSlbForms(baseDto, stateReviewer(stateOid));
-
-      const pipeline = ulbModel.aggregate.mock.calls[0][0];
-      const addFieldsStage = pipeline.find(
-        (stage: Record<string, unknown>) =>
-          typeof stage.$addFields === 'object' && stage.$addFields !== null && 'formStatus' in stage.$addFields,
-      );
-      const [condition, trueBranch] = addFieldsStage.$addFields.formStatus.$cond;
-      expect(condition).toEqual({
-        $and: [
-          { $ne: [{ $ifNull: ['$slbForm', null] }, null] },
-          { $ne: ['$slbForm.isExemptionStub', true] },
-        ],
-      });
-      expect(trueBranch).toBe('$slbForm.currentFormStatus');
-    });
-
-    it('skips the exemption lookup entirely when the design year is not found', async () => {
-      const yearModelMock = { findById: jest.fn().mockReturnValue(q(null)) };
-      const module: TestingModule = await Test.createTestingModule({
-        providers: [
-          SlbService,
-          { provide: getModelToken(SlbForm.name), useValue: formModel },
-          { provide: getModelToken(Ulb.name), useValue: ulbModel },
-          { provide: DynamicFormValidationService, useValue: validator },
-          { provide: FileTokenService, useValue: { signFileUrl: jest.fn((u: string) => `signed::${u}`) } },
-          { provide: SlbFormJsonConfigService, useValue: slbFormJsonConfig },
-          {
-            provide: UlbEligibilityService,
-            useValue: {
-              assertUlbEligibleForGrantCycle: jest.fn().mockResolvedValue(undefined),
-              getIneligibleUlbTypeIds: jest.fn().mockResolvedValue([]),
-            },
-          },
-          { provide: getModelToken(Year.name), useValue: yearModelMock },
-          { provide: YearAccessService, useValue: yearAccessService },
-          { provide: ExemptionResolverService, useValue: exemptionResolverService },
-        ],
-      }).compile();
-      const serviceWithMissingYear = module.get<SlbService>(SlbService);
-
-      await serviceWithMissingYear.listUlbSlbForms(baseDto, stateReviewer(stateOid));
-
-      expect(ulbModel.find).not.toHaveBeenCalled();
-      expect(exemptionResolverService.resolveBulk).not.toHaveBeenCalled();
+      await service.listUlbSlbForms({ ...baseDto, stateId: stateOid.toString() }, adminReviewer);
+      expect(submissionsList.list.mock.calls[1][0].stateId).toEqual(stateOid);
     });
   });
 });

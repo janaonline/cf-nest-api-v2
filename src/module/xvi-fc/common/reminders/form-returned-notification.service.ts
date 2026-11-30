@@ -17,6 +17,8 @@ const TEMPLATE_SLUG = 'form-returned-notification';
 const STATE_TEMPLATE_SLUG = 'state-form-returned-notification';
 const CLAIM_LETTER_STATE_TEMPLATE_SLUG = 'claim-letter-returned-state';
 const CLAIM_LETTER_ULB_TEMPLATE_SLUG = 'claim-letter-returned-ulb';
+// Neutral wording (no "by the State"): used when the Portal Admin returns a form on the ULB's request.
+const RETURNED_FOR_CORRECTION_TEMPLATE_SLUG = 'form-returned-for-correction';
 
 /** Shared look of the two claim-letter return emails (the same palette as the form-returned ones). */
 const RETURN_EMAIL_STYLE = `
@@ -309,6 +311,78 @@ const DEFAULT_BODY = `
 </html>
 `.trim();
 
+const RETURNED_FOR_CORRECTION_SUBJECT = 'Action Required: Your XVI-FC {{formName}} Was Returned for Correction';
+
+const RETURNED_FOR_CORRECTION_BODY = `
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Your XVI-FC Submission Was Returned for Correction</title>
+  <style>
+    body { margin: 0; padding: 0; background-color: #f4f6f9; font-family: Arial, sans-serif; }
+    .wrapper { max-width: 600px; margin: 40px auto; background: #ffffff; border-radius: 8px; overflow: hidden; box-shadow: 0 2px 8px rgba(0,0,0,0.08); }
+    .header { background-color: #b3261e; padding: 28px 32px; text-align: center; }
+    .header-title { color: #ffffff; font-size: 18px; font-weight: bold; margin-top: 12px; }
+    .body { padding: 32px; color: #333333; font-size: 15px; line-height: 1.6; }
+    .body h2 { font-size: 20px; color: #b3261e; margin-bottom: 8px; }
+    .info-box { background: #fdecea; border-left: 4px solid #b3261e; border-radius: 4px; padding: 14px 18px; margin: 20px 0; font-size: 14px; }
+    .info-box p { margin: 4px 0; }
+    .info-box strong { color: #b3261e; }
+    .reason-box { background: #fff8e1; border-left: 4px solid #e0a800; border-radius: 4px; padding: 14px 18px; margin: 20px 0; font-size: 14px; }
+    .cta { text-align: center; margin: 28px 0; }
+    .cta a { background-color: #0f4c81; color: #ffffff; text-decoration: none; padding: 13px 32px; border-radius: 6px; font-size: 15px; font-weight: bold; display: inline-block; }
+    .note { font-size: 13px; color: #777777; margin-top: 24px; background: #f4f6f9; border-radius: 4px; padding: 12px 16px; }
+    .footer { background: #f4f6f9; text-align: center; padding: 18px 32px; font-size: 12px; color: #999999; }
+    .divider { border: none; border-top: 1px solid #eeeeee; margin: 24px 0; }
+  </style>
+</head>
+<body>
+  <div class="wrapper">
+    <div class="header">
+      <div class="header-title">XVI Finance Commission - CityFinance Portal</div>
+    </div>
+
+    <div class="body">
+      <h2>Your Submission Was Returned for Correction</h2>
+      <p>Dear Sir / Madam,</p>
+      <p>
+        Your XVI-FC <strong>{{formName}}</strong> submission for <strong>{{ulbName}}</strong> has been
+        <strong>returned for correction</strong> and is open for editing again.
+      </p>
+
+      <div class="info-box">
+        <p><strong>ULB:</strong> {{ulbName}}</p>
+        <p><strong>Form:</strong> {{formName}}</p>
+        <p><strong>Status:</strong> Returned</p>
+      </div>
+
+      {{returnReasonBlock}}
+
+      <p>Please log in to City Finance, make the required changes and submit the form again.</p>
+
+      <div class="cta">
+        <a href="{{loginLink}}" target="_blank">Login &amp; Resubmit</a>
+      </div>
+
+      <p>If you need any help, reply to this email or join the City Finance Support Hour.</p>
+
+      <hr class="divider" />
+
+      <div class="note">
+        <strong>Note:</strong> If you have already corrected and resubmitted this form, please disregard this email.
+      </div>
+    </div>
+
+    <div class="footer">
+      &copy; CityFinance - Ministry of Housing and Urban Affairs, Government of India
+    </div>
+  </div>
+</body>
+</html>
+`.trim();
+
 /**
  * One-off notification (not a dwell-time cron) fired synchronously the moment STATE returns a
  * ULB's Annual Account section or Bank Account form — "your form was returned, please log in and
@@ -355,6 +429,12 @@ export class FormReturnedNotificationService {
         'Claim Letter Returned (ULB)',
         CLAIM_LETTER_ULB_SUBJECT,
         CLAIM_LETTER_ULB_BODY,
+      ),
+      this.seedOne(
+        RETURNED_FOR_CORRECTION_TEMPLATE_SLUG,
+        'Form Returned for Correction (ULB)',
+        RETURNED_FOR_CORRECTION_SUBJECT,
+        RETURNED_FOR_CORRECTION_BODY,
       ),
     ]);
     const created = createdEach.some(Boolean);
@@ -434,9 +514,26 @@ export class FormReturnedNotificationService {
    * the caller's own transaction is never put at risk by this.
    */
   async notifyReturned(params: { ulbId: Types.ObjectId; formName: string; note: string | null }): Promise<void> {
+    await this.sendUlbReturnEmail(TEMPLATE_SLUG, "State's remarks", params);
+  }
+
+  /** Same as notifyReturned but with neutral wording: the Portal Admin returned the form on the ULB's request. */
+  async notifyReturnedForCorrection(params: {
+    ulbId: Types.ObjectId;
+    formName: string;
+    note: string | null;
+  }): Promise<void> {
+    await this.sendUlbReturnEmail(RETURNED_FOR_CORRECTION_TEMPLATE_SLUG, 'Remarks', params);
+  }
+
+  private async sendUlbReturnEmail(
+    slug: string,
+    remarkLabel: string,
+    params: { ulbId: Types.ObjectId; formName: string; note: string | null },
+  ): Promise<void> {
     const { ulbId, formName, note } = params;
     try {
-      const template = await this.emailTemplates.findBySlug(TEMPLATE_SLUG);
+      const template = await this.emailTemplates.findBySlug(slug);
       const recipientEmail = await this.findUlbRecipient(ulbId);
 
       if (!recipientEmail) {
@@ -453,7 +550,7 @@ export class FormReturnedNotificationService {
         ulbName: escapeHtml(ulb?.name ?? 'your ULB'),
         formName,
         returnReasonBlock: note
-          ? `<div class="reason-box"><p><strong>State's remarks:</strong> ${escapeHtml(note)}</p></div>`
+          ? `<div class="reason-box"><p><strong>${remarkLabel}:</strong> ${escapeHtml(note)}</p></div>`
           : '',
         loginLink: loginUrl,
       };
