@@ -63,6 +63,12 @@ npm run seed:xvifc-mohua-om-menu          # Adds an "OM Generation" group (after
                                           # Idempotent; `-- --dry-run` reports, `-- --year <id>` limits to one year. Clear the no-TTL
                                           # side-menu cache afterwards and run it only once the UI routes are deployed.
                                           # `-- --role MOHUA_PMU` adds only "OM Generation History" to the PMU sidebar (read-only)
+npm run seed:xvifc-admin-document-exemptions-menu # Adds "Document Exemptions" (TS-1398) to the end of the ADMIN sidebar for every ADMIN menu year
+                                          # (scripts/seed-xvifc-admin-document-exemptions-menu.ts). Idempotent; `-- --dry-run` reports,
+                                          # `-- --year <id>` limits to one year. Clear the no-TTL side-menu cache afterwards and run it only
+                                          # once the UI route is deployed
+npm run hash:admin-pin -- <6 digits>     # Prints ADMIN_ACTION_PIN_HASH (bcrypt) for the admin security PIN (scripts/hash-admin-pin.ts).
+                                          # Paste it into that server's .env and restart; the PIN itself is never stored
 ```
 
 ## Architecture
@@ -83,6 +89,14 @@ src/
 │                        # an inline error, so changing it means updating both sides together
 ├── module/xvi-fc/       # 16th Finance Commission forms (state/ULB/MoHUA roles)
 │   ├── ulb/             # annual_accounts (OCR via ANNUAL_ACCOUNT_PROCESSING_QUEUE), bank-account, unspent-balance-disclosure
+│   │                    # State-wise document exemptions (TS-1398): a formjson 30/31 `data[]` entry may carry `exemptStateIds`; ULBs of
+│   │                    # those States are not asked for that document that year — it cannot be uploaded (409), is never required to submit
+│   │                    # or approve, and `upload-config?ulbId=` sends it as `exempted: true` (other States' lists never sent). ADMIN sets it via
+│   │                    # GET/PUT xvi-fc/admin/document-exemptions/:yearId/:formId[/:docKey] (positional $set, clears that formjson cache).
+│   │                    # Rule lives in ulb/annual_accounts/annual-account-doc-exemption.util.ts. Each PUT adds/removes ONE State
+│   │                    # ($addToSet/$pull) so concurrent admins never overwrite each other; a raw PATCH form-json/:id keeps
+│   │                    # stored exemptStateIds for entries that omit the field. Copying a formjson to start a new year copies
+│   │                    # its exemptions too — review them on the Document Exemptions page for the new year
 │   │                    # `GET xvi-fc/form-status/:ulbId/:yearId` also returns `stateConditions` — the State-filed SFC answer, Elected
 │   │                    # Body status, FC Unspent balance and ULB-wise allocation for that one ULB (`ulb-state-conditions.service.ts`). Each
 │   │                    # entry is `visible: false` with no value until PMU has approved all 5 State forms (each in `ULB_VISIBLE_STATE_FORM_STATUSES`:
@@ -334,4 +348,5 @@ Required variables (see `.env` for dev defaults):
 | `BANK_ACCOUNT_ENCRYPTION_KEY` / `BANK_ACCOUNT_HASH_SECRET` | `xvi-fc` ULB bank-account encryption/hashing (`module/xvi-fc/ulb/bank-account`)                                                                                                                                                                                                                          |
 | `MANUAL_REVIEW_NOTIFY_EMAIL`                               | Fixed inbox emailed when a ULB requests manual review of a failed OCR validation (`module/xvi-fc/ulb/annual_accounts`)                                                                                                                                                                                   |
 | `XVIFC_REMINDER_CRONS_ENABLED`                             | Master on/off switch for the 3 dwell-time/summary crons in `module/xvi-fc/common/reminders` — must be exactly `'true'` for their scheduled runs to fire; manual triggers bypass this flag regardless of its value. Does not gate `FormReturnedNotificationService`, which is event-triggered, not a cron |
+| `ADMIN_ACTION_PIN_HASH`                                    | bcrypt hash of the shared 6-digit admin security PIN (`npm run hash:admin-pin -- <pin>`). Required to add/remove a State-wise document exemption (`xvi-fc/common/services/admin-action-pin.service.ts`): unset → those changes are refused (503); 5 wrong PINs in 15 min lock that admin out for 15 min (Redis). Wrong PIN is 422, never 403 |
 | `CRON_EMAIL_BCC`                                           | BCC'd only on the weekly state summary cron email (`module/xvi-fc/common/reminders/weekly-state-summary.service.ts`) so the team can monitor what's actually being sent. Not applied to the ULB in-progress reminder, the STATE review digest, or any other email (OTP, manual-review decisions, etc.)   |

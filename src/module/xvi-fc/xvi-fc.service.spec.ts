@@ -24,6 +24,7 @@ import { SideMenuService } from './side-menu/side-menu.service';
 import { ExemptionResolverService } from './common/services/exemption-resolver.service';
 import { FormJsonConfigService } from '../../master/form-json-config/form-json-config.service';
 import { UlbStateConditionsService } from './ulb-state-conditions.service';
+import { AdminActionPinService } from './common/services/admin-action-pin.service';
 import type { AuthUser } from 'src/module/auth/auth-user.interface';
 import { Scope } from 'src/module/auth/enum/roles-xvi-fc.enum';
 
@@ -47,6 +48,7 @@ describe('XviFcService', () => {
   let mockDurModel: { findOne: jest.Mock };
   let mockCacheService: { deleteByPattern: jest.Mock };
   let mockFormJsonService: { clearCache: jest.Mock };
+  let mockAdminActionPin: { assertValid: jest.Mock };
   let mockUlbStateConditions: { resolve: jest.Mock };
   let mockUlbEligibilityService: { getIneligibleUlbTypeIds: jest.Mock };
   let mockSideMenuService: { getSideMenu: jest.Mock; clearCache: jest.Mock };
@@ -77,6 +79,7 @@ describe('XviFcService', () => {
     mockDurModel = { findOne: jest.fn().mockReturnValue(q(null)) };
     mockCacheService = { deleteByPattern: jest.fn().mockResolvedValue(0) };
     mockFormJsonService = { clearCache: jest.fn().mockResolvedValue(0) };
+    mockAdminActionPin = { assertValid: jest.fn().mockResolvedValue(undefined) };
     mockUlbStateConditions = { resolve: jest.fn().mockResolvedValue({ sfcStatus: { visible: false } }) };
     mockUlbEligibilityService = { getIneligibleUlbTypeIds: jest.fn().mockResolvedValue([]) };
     mockSideMenuService = { getSideMenu: jest.fn(), clearCache: jest.fn().mockResolvedValue(0) };
@@ -106,6 +109,7 @@ describe('XviFcService', () => {
         { provide: ExemptionResolverService, useValue: mockExemptionResolverService },
         { provide: FormJsonConfigService, useValue: mockFormJsonConfigService },
         { provide: UlbStateConditionsService, useValue: mockUlbStateConditions },
+        { provide: AdminActionPinService, useValue: mockAdminActionPin },
       ],
     }).compile();
 
@@ -341,9 +345,11 @@ describe('XviFcService', () => {
       expect(mockGrantAllocationModel.aggregate).not.toHaveBeenCalled();
     });
 
-    it('rejects a MoHUA-scoped user — only that state\'s own STATE user (or ADMIN) may view it', async () => {
+    it("rejects a MoHUA-scoped user — only that state's own STATE user (or ADMIN) may view it", async () => {
       const mohuaUser: AuthUser = { ...mockUser, role: 'MoHUA', scope: Scope.MOHUA };
-      await expect(service.getStateWiseData(stateId, mohuaUser)).rejects.toThrow('You can only view your own state data');
+      await expect(service.getStateWiseData(stateId, mohuaUser)).rejects.toThrow(
+        'You can only view your own state data',
+      );
       expect(mockGrantAllocationModel.aggregate).not.toHaveBeenCalled();
     });
 
@@ -575,7 +581,10 @@ describe('XviFcService', () => {
 
         const result = await service.getFormStatus(ulbId, designYearId, mockUser);
 
-        expect(result.xviFcBankAccount).toEqual({ form_status: 'NOT_STARTED', form_status_id: FORM_STATUS.NOT_STARTED });
+        expect(result.xviFcBankAccount).toEqual({
+          form_status: 'NOT_STARTED',
+          form_status_id: FORM_STATUS.NOT_STARTED,
+        });
         expect(mockBankAccountModel.findOne).toHaveBeenCalledTimes(1);
       });
     });
@@ -705,6 +714,86 @@ describe('XviFcService', () => {
       mockCacheService.deleteByPattern.mockResolvedValue(0);
       const result = await service.clearPageCache(adminUser, 'nonexistent');
       expect(result.message).toContain('nothing was cleared');
+    });
+  });
+
+  describe('document exemptions (TS-1398)', () => {
+    const adminUser: AuthUser = { ...mockUser, scope: Scope.ADMIN };
+    const designYearId = new Types.ObjectId().toHexString();
+    const karnataka = new Types.ObjectId().toHexString();
+    const PIN = '482915';
+    let setFieldStateExempt: jest.Mock;
+    let countDocuments: jest.Mock;
+
+    beforeEach(() => {
+      setFieldStateExempt = jest.fn().mockResolvedValue(true);
+      countDocuments = jest.fn().mockResolvedValue(1);
+      Object.assign(mockFormJsonService, {
+        findActiveByDesignYearAndFormId: jest.fn().mockResolvedValue({
+          data: [
+            { key: 'auditors-report', label: "Auditor's Report" },
+            { key: 'cash-flow', label: 'Cash Flow', exemptStateIds: [karnataka] },
+            { key: 'notes-to-accounts', label: 'Notes', required: false },
+          ],
+        }),
+        setFieldStateExempt,
+      });
+      Object.assign(mockStateModel, { countDocuments });
+    });
+
+    it('lists the required documents with their exempt States, leaving optional ones out', async () => {
+      const rows = await service.getDocumentExemptions(adminUser, designYearId, 30);
+
+      expect(rows).toEqual([
+        { key: 'auditors-report', label: "Auditor's Report", required: true, exemptStateIds: [] },
+        { key: 'cash-flow', label: 'Cash Flow', required: true, exemptStateIds: [karnataka] },
+      ]);
+    });
+
+    it('adds one State to one document (never the whole list, so concurrent admins cannot overwrite each other)', async () => {
+      await service.setDocumentExemption(adminUser, designYearId, 30, 'cash-flow', karnataka, true, PIN);
+
+      expect(setFieldStateExempt).toHaveBeenCalledWith(designYearId, 30, 'cash-flow', karnataka, true);
+    });
+
+    it('removes one State without checking that the State exists', async () => {
+      await service.setDocumentExemption(adminUser, designYearId, 31, 'cash-flow', karnataka, false, PIN);
+
+      expect(countDocuments).not.toHaveBeenCalled();
+      expect(setFieldStateExempt).toHaveBeenCalledWith(designYearId, 31, 'cash-flow', karnataka, false);
+    });
+
+    it('refuses an exemption on an optional document', async () => {
+      await expect(
+        service.setDocumentExemption(adminUser, designYearId, 30, 'notes-to-accounts', karnataka, true, PIN),
+      ).rejects.toThrow('is optional');
+      expect(setFieldStateExempt).not.toHaveBeenCalled();
+    });
+
+    it('checks the security PIN before saving, and saves nothing when it is wrong', async () => {
+      mockAdminActionPin.assertValid.mockRejectedValueOnce(new Error('Incorrect security PIN. 4 tries left.'));
+
+      await expect(
+        service.setDocumentExemption(adminUser, designYearId, 30, 'cash-flow', karnataka, true, '111111'),
+      ).rejects.toThrow('Incorrect security PIN');
+      expect(mockAdminActionPin.assertValid).toHaveBeenCalledWith(String(adminUser._id), '111111');
+      expect(setFieldStateExempt).not.toHaveBeenCalled();
+    });
+
+    it('rejects an unknown State, an unknown document, other forms and non-admins', async () => {
+      countDocuments.mockResolvedValueOnce(0);
+      await expect(
+        service.setDocumentExemption(adminUser, designYearId, 30, 'cash-flow', karnataka, true, PIN),
+      ).rejects.toThrow('does not exist');
+
+      await expect(
+        service.setDocumentExemption(adminUser, designYearId, 30, 'nope', karnataka, false, PIN),
+      ).rejects.toThrow('is not in this year');
+
+      await expect(service.getDocumentExemptions(adminUser, designYearId, 36)).rejects.toThrow('only available');
+      await expect(
+        service.getDocumentExemptions({ ...mockUser, scope: Scope.STATE }, designYearId, 30),
+      ).rejects.toThrow('Only admins');
     });
   });
 

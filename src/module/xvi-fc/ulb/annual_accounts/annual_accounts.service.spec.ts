@@ -57,7 +57,11 @@ describe('AnnualAccountsService', () => {
   let mockUlbEligibilityService: { assertUlbEligibleForGrantCycle: jest.Mock; getIneligibleUlbTypeIds: jest.Mock };
   let mockFormReturnedNotification: { notifyReturned: jest.Mock };
   let mockYearModel: { findById: jest.Mock };
-  let mockExemptionResolverService: { resolveBulk: jest.Mock; resolveDiscretionaryBulk: jest.Mock; resolveDiscretionary: jest.Mock };
+  let mockExemptionResolverService: {
+    resolveBulk: jest.Mock;
+    resolveDiscretionaryBulk: jest.Mock;
+    resolveDiscretionary: jest.Mock;
+  };
   let mockYearAccessService: { getExemptFormIds: jest.Mock };
 
   beforeEach(async () => {
@@ -319,7 +323,9 @@ describe('AnnualAccountsService', () => {
       };
 
       beforeEach(() => {
-        mockUlbModel.findById.mockReturnValue(mockQuery({ name: 'Test ULB', code: 'TU1', state: { toString: () => 'state-1' } }));
+        mockUlbModel.findById.mockReturnValue(
+          mockQuery({ name: 'Test ULB', code: 'TU1', state: { toString: () => 'state-1' } }),
+        );
       });
 
       it('rejects an out-of-scope ULB caller before any write, not after materialization', async () => {
@@ -443,7 +449,12 @@ describe('AnnualAccountsService', () => {
           isExemptionStub: false,
           documents: [],
         };
-        const upgradedAnchor = { ...untouchedPlaceholder, form_status: 'EXEMPTED_ACKNOWLEDGED', form_status_id: 12, isExemptionStub: true };
+        const upgradedAnchor = {
+          ...untouchedPlaceholder,
+          form_status: 'EXEMPTED_ACKNOWLEDGED',
+          form_status_id: 12,
+          isExemptionStub: true,
+        };
         mockYearAccessService.getExemptFormIds.mockResolvedValue(new Set([30]));
         mockAnnualAccountModel.findOne
           .mockReturnValueOnce(mockQuery(untouchedPlaceholder)) // findByUlbAndYear's initial anchor fetch
@@ -515,7 +526,12 @@ describe('AnnualAccountsService', () => {
         });
 
         it('deletes only the unaudited sibling when just formId 31 is undone, leaving a real audited doc alone', async () => {
-          const realAnchor = { ...exemptedAnchor, form_status: 'IN_PROGRESS', form_status_id: 2, isExemptionStub: false };
+          const realAnchor = {
+            ...exemptedAnchor,
+            form_status: 'IN_PROGRESS',
+            form_status_id: 2,
+            isExemptionStub: false,
+          };
           mockYearAccessService.getExemptFormIds.mockResolvedValue(new Set()); // 31 no longer exempt
           mockAnnualAccountModel.findOne
             .mockReturnValueOnce(mockQuery(realAnchor)) // initial anchor fetch - real, not a stub
@@ -531,8 +547,18 @@ describe('AnnualAccountsService', () => {
         });
 
         it('resets the anchor in place (does not delete it) when formId 30 is undone but the sibling still exists', async () => {
-          const realSibling = { ...unauditedStub, form_status: 'IN_PROGRESS', form_status_id: 2, isExemptionStub: false };
-          const resetAnchor = { ...exemptedAnchor, form_status: 'NOT_STARTED', form_status_id: 1, isExemptionStub: false };
+          const realSibling = {
+            ...unauditedStub,
+            form_status: 'IN_PROGRESS',
+            form_status_id: 2,
+            isExemptionStub: false,
+          };
+          const resetAnchor = {
+            ...exemptedAnchor,
+            form_status: 'NOT_STARTED',
+            form_status_id: 1,
+            isExemptionStub: false,
+          };
           mockYearAccessService.getExemptFormIds.mockResolvedValue(new Set()); // 30 no longer exempt
           mockAnnualAccountModel.findOne
             .mockReturnValueOnce(mockQuery(exemptedAnchor)) // initial anchor fetch - stub
@@ -583,8 +609,14 @@ describe('AnnualAccountsService', () => {
 
           const result = await service.findByUlbAndYear(ULB_ID, YEAR_ID, 'auditedData', user);
 
-          expect(mockAnnualAccountModel.deleteOne).toHaveBeenNthCalledWith(1, { _id: UNAUDITED_ID, isExemptionStub: true });
-          expect(mockAnnualAccountModel.deleteOne).toHaveBeenNthCalledWith(2, { _id: ACCOUNT_ID, isExemptionStub: true });
+          expect(mockAnnualAccountModel.deleteOne).toHaveBeenNthCalledWith(1, {
+            _id: UNAUDITED_ID,
+            isExemptionStub: true,
+          });
+          expect(mockAnnualAccountModel.deleteOne).toHaveBeenNthCalledWith(2, {
+            _id: ACCOUNT_ID,
+            isExemptionStub: true,
+          });
           expect(result).toBeNull();
         });
 
@@ -593,8 +625,18 @@ describe('AnnualAccountsService', () => {
           // default), but since this anchor is real, settled progress - not NOT_STARTED, not a
           // stub - it makes no writes; revalidate's own fast path then avoids a second exemption
           // check entirely, since neither document is a stub.
-          const realAnchor = { ...exemptedAnchor, form_status: 'IN_PROGRESS', form_status_id: 2, isExemptionStub: false };
-          const realSibling = { ...unauditedStub, form_status: 'IN_PROGRESS', form_status_id: 2, isExemptionStub: false };
+          const realAnchor = {
+            ...exemptedAnchor,
+            form_status: 'IN_PROGRESS',
+            form_status_id: 2,
+            isExemptionStub: false,
+          };
+          const realSibling = {
+            ...unauditedStub,
+            form_status: 'IN_PROGRESS',
+            form_status_id: 2,
+            isExemptionStub: false,
+          };
           mockAnnualAccountModel.findOne
             .mockReturnValueOnce(mockQuery(realAnchor))
             .mockReturnValueOnce(mockQuery(realSibling))
@@ -670,6 +712,21 @@ describe('AnnualAccountsService', () => {
 
       expect(result.processingStatus).toBe('PROCESSING');
       expect(mockOcrQueue.add).toHaveBeenCalled();
+    });
+
+    it('refuses (409) an exempt document before touching S3 or the upload history', async () => {
+      mockFormJsonService.findActiveByDesignYearAndFormId.mockResolvedValue({
+        data: [{ key: 'cash-flow', required: true, exemptStateIds: [STATE_ID] }],
+      });
+      const dto = {
+        ...baseDto,
+        docId: 'cash-flow',
+        s3Key: `xvi-fc/annual-accounts/${ULB_ID}/${YEAR_ID}/auditedData/cash-flow/upload-1.pdf`,
+      };
+
+      await expect(service.confirmUpload(dto as any, baseUser)).rejects.toBeInstanceOf(ConflictException);
+      expect(mockS3Service.headObject).not.toHaveBeenCalled();
+      expect(mockUploadHistoryModel.create as jest.Mock).not.toHaveBeenCalled();
     });
 
     it("rejects a 1-page Auditor's Report before writing any history or enqueuing OCR", async () => {
@@ -784,6 +841,48 @@ describe('AnnualAccountsService', () => {
       expect(result.section).toBe('auditedData');
     });
 
+    describe('State-wise document exemption (TS-1398)', () => {
+      const KARNATAKA = '507f1f77bcf86cd799439021';
+      const OTHER_STATE = '507f1f77bcf86cd799439022';
+      const sectionWith = (state: string) =>
+        mockQuery({
+          _id: ACCOUNT_ID,
+          ulb: '507f1f77bcf86cd799439011',
+          state,
+          design_year: YEAR_ID,
+          sectionType: 'audited',
+          form_status_id: 2,
+          documents: [
+            { docId: 'auditors-report', processingStatus: 'PASSED', stateDecision: null },
+            // Uploaded before the exemption was set: it must not block Karnataka.
+            { docId: 'cash-flow', processingStatus: 'FAILED', stateDecision: null },
+          ],
+        });
+
+      beforeEach(() => {
+        mockFormJsonService.findActiveByDesignYearAndFormId.mockResolvedValue({
+          data: [
+            { key: 'auditors-report', required: true },
+            { key: 'cash-flow', required: true, exemptStateIds: [KARNATAKA] },
+          ],
+        });
+      });
+
+      it('submits a Karnataka section without a passed cash flow statement', async () => {
+        mockAnnualAccountModel.findById.mockReturnValue(sectionWith(KARNATAKA));
+
+        const result = await service.submitSection(ACCOUNT_ID, 'auditedData', baseUser);
+
+        expect(result.section).toBe('auditedData');
+      });
+
+      it('still requires the cash flow statement from ULBs of other States', async () => {
+        mockAnnualAccountModel.findById.mockReturnValue(sectionWith(OTHER_STATE));
+
+        await expect(service.submitSection(ACCOUNT_ID, 'auditedData', baseUser)).rejects.toThrow();
+      });
+    });
+
     it('blocks submission while a discretionary exemption request is pending MoHUA review', async () => {
       mockAnnualAccountModel.findById.mockReturnValue(
         mockQuery({
@@ -853,7 +952,7 @@ describe('AnnualAccountsService', () => {
       expect(mockAnnualAccountModel.updateOne).not.toHaveBeenCalled();
     });
 
-    it('does not block removal once the discretionary request has been rejected - the section\'s real status governs again', async () => {
+    it("does not block removal once the discretionary request has been rejected - the section's real status governs again", async () => {
       mockAnnualAccountModel.findById.mockReturnValue(mockQuery(sectionDoc));
       mockAnnualAccountModel.updateOne.mockResolvedValue({ modifiedCount: 1 });
       mockExemptionResolverService.resolveDiscretionary.mockResolvedValue({
@@ -980,6 +1079,29 @@ describe('AnnualAccountsService', () => {
         service.undoDocumentDecision(ACCOUNT_ID, 'auditedData', 'auditors-report', adminUser),
       ).rejects.toThrow(/cannot be decided/i);
     });
+
+    it('refuses (409) to undo a decision on a document the State is exempt from', async () => {
+      const KARNATAKA = '507f1f77bcf86cd799439021';
+      mockAnnualAccountModel.findById.mockReturnValue(
+        mockQuery({
+          _id: ACCOUNT_ID,
+          ulb: '507f1f77bcf86cd799439011',
+          state: KARNATAKA,
+          design_year: '507f1f77bcf86cd799439013',
+          sectionType: 'audited',
+          form_status: 'UNDER_REVIEW_BY_STATE',
+          documents: [{ docId: 'cash-flow', processingStatus: 'PASSED', stateDecision: null }],
+        }),
+      );
+      mockFormJsonService.findActiveByDesignYearAndFormId.mockResolvedValue({
+        data: [{ key: 'cash-flow', required: true, exemptStateIds: [KARNATAKA] }],
+      });
+
+      await expect(
+        service.undoDocumentDecision(ACCOUNT_ID, 'auditedData', 'cash-flow', adminUser),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(mockAnnualAccountModel.updateOne).not.toHaveBeenCalled();
+    });
   });
 
   describe('getUploadConfig — folds action gates into the formjson response', () => {
@@ -1008,6 +1130,77 @@ describe('AnnualAccountsService', () => {
       expect(result.actionGates).toEqual(gateDocs.map((g) => ({ ...g })));
     });
 
+    it('for a ULB, marks the documents its State is exempt from and never sends the State list', async () => {
+      const KARNATAKA = '507f1f77bcf86cd799439021';
+      mockActionGateModel.find.mockReturnValue(mockQuery([]));
+      mockFormJsonService.findActiveByDesignYearAndFormId.mockResolvedValue({
+        meta: {},
+        data: [
+          { key: 'auditors-report', label: 'Auditor Report', required: true },
+          { key: 'cash-flow', label: 'Cash Flow', required: true, exemptStateIds: [KARNATAKA] },
+        ],
+      });
+      mockUlbModel.findById.mockReturnValue(mockQuery({ state: { toString: () => KARNATAKA } }));
+
+      const result = await service.getUploadConfig('audited', 'year-1', '507f1f77bcf86cd799439011');
+
+      expect(result.data).toEqual([
+        { key: 'auditors-report', label: 'Auditor Report', required: true },
+        { key: 'cash-flow', label: 'Cash Flow', required: false, exempted: true },
+      ]);
+    });
+
+    it('for a ULB of another State, keeps the document required and still hides the State list', async () => {
+      mockActionGateModel.find.mockReturnValue(mockQuery([]));
+      mockFormJsonService.findActiveByDesignYearAndFormId.mockResolvedValue({
+        meta: {},
+        data: [{ key: 'cash-flow', label: 'Cash Flow', required: true, exemptStateIds: ['507f1f77bcf86cd799439021'] }],
+      });
+      mockUlbModel.findById.mockReturnValue(mockQuery({ state: { toString: () => '507f1f77bcf86cd799439022' } }));
+
+      const result = await service.getUploadConfig('audited', 'year-1', '507f1f77bcf86cd799439011');
+
+      expect(result.data).toEqual([{ key: 'cash-flow', label: 'Cash Flow', required: true }]);
+    });
+
+    it('never sends the exempt State lists, even without a ULB', async () => {
+      mockActionGateModel.find.mockReturnValue(mockQuery([]));
+      mockFormJsonService.findActiveByDesignYearAndFormId.mockResolvedValue({
+        meta: {},
+        data: [{ key: 'cash-flow', label: 'Cash Flow', required: true, exemptStateIds: ['507f1f77bcf86cd799439021'] }],
+      });
+
+      const result = await service.getUploadConfig('audited', 'year-1');
+
+      expect(result.data).toEqual([{ key: 'cash-flow', label: 'Cash Flow', required: true }]);
+    });
+
+    it('lets a ULB user read only its own ULB config, and a State user only its own State', async () => {
+      mockActionGateModel.find.mockReturnValue(mockQuery([]));
+      mockFormJsonService.findActiveByDesignYearAndFormId.mockResolvedValue({ meta: {}, data: [] });
+      mockUlbModel.findById.mockReturnValue(mockQuery({ state: { toString: () => '507f1f77bcf86cd799439021' } }));
+      const ULB_ID = '507f1f77bcf86cd799439011';
+
+      await expect(
+        service.getUploadConfig('audited', 'year-1', ULB_ID, {
+          scope: 'ULB',
+          ulb: '507f1f77bcf86cd799439012',
+        } as AuthUser),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(
+        service.getUploadConfig('audited', 'year-1', ULB_ID, {
+          scope: 'STATE',
+          state: '507f1f77bcf86cd799439022',
+        } as AuthUser),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(
+        service.getUploadConfig('audited', 'year-1', ULB_ID, { scope: 'ULB', ulb: ULB_ID } as AuthUser),
+      ).resolves.toBeDefined();
+      await expect(
+        service.getUploadConfig('audited', 'year-1', ULB_ID, { scope: 'MOHUA' } as AuthUser),
+      ).resolves.toBeDefined();
+    });
+
     it('returns an empty actionGates array when no gates are configured', async () => {
       mockActionGateModel.find.mockReturnValue(mockQuery([]));
 
@@ -1024,7 +1217,12 @@ describe('AnnualAccountsService', () => {
 
   describe('listUlbSubmissions', () => {
     const adminUser: AuthUser = { _id: 'user-1', role: 'ADMIN', scope: 'ADMIN' } as AuthUser;
-    const baseDto = { section: 'auditedData' as const, designYearId: '507f1f77bcf86cd799439013', page: 1, pageSize: 20 };
+    const baseDto = {
+      section: 'auditedData' as const,
+      designYearId: '507f1f77bcf86cd799439013',
+      page: 1,
+      pageSize: 20,
+    };
 
     beforeEach(() => {
       mockYearModel.findById.mockReturnValue(mockQuery({ _id: 'year-1', year: '2026-27' }));
@@ -1074,11 +1272,7 @@ describe('AnnualAccountsService', () => {
     it('resolves the automatic-exemption candidate set with the section formId (30 for auditedData)', async () => {
       await service.listUlbSubmissions(baseDto, adminUser);
 
-      expect(mockExemptionResolverService.resolveBulk).toHaveBeenCalledWith(
-        [],
-        { _id: 'year-1', year: '2026-27' },
-        30,
-      );
+      expect(mockExemptionResolverService.resolveBulk).toHaveBeenCalledWith([], { _id: 'year-1', year: '2026-27' }, 30);
     });
 
     it('resolves the section formId as 31 for unauditedData', async () => {
@@ -1109,7 +1303,7 @@ describe('AnnualAccountsService', () => {
       expect(fallbackStage.$addFields.formStatus.$cond[2].$cond[1]).toBe('EXEMPTED_ACKNOWLEDGED');
     });
 
-    it('does not trust a stale exemption stub\'s stored status - falls through to the live exemption check', async () => {
+    it("does not trust a stale exemption stub's stored status - falls through to the live exemption check", async () => {
       await service.listUlbSubmissions(baseDto, adminUser);
 
       const pipeline = mockUlbModel.aggregate.mock.calls[0][0];
@@ -1131,7 +1325,7 @@ describe('AnnualAccountsService', () => {
       expect(formStatusIdCond[1]).toBe('$sectionAccount.form_status_id');
     });
 
-    it('does not trust an untouched NOT_STARTED anchor placeholder\'s stored status either - the same live fallback applies', async () => {
+    it("does not trust an untouched NOT_STARTED anchor placeholder's stored status either - the same live fallback applies", async () => {
       const exemptUlbId = new Types.ObjectId();
       mockUlbModel.find.mockReturnValue(mockQuery([{ _id: exemptUlbId, startYear: 2026, yearAccess: {} }]));
       mockExemptionResolverService.resolveBulk.mockResolvedValue(
@@ -1161,16 +1355,27 @@ describe('AnnualAccountsService', () => {
       );
       mockExemptionResolverService.resolveDiscretionaryBulk.mockResolvedValue(
         new Map([
-          [String(pendingId), { currentFormStatus: 5, requestId: new Types.ObjectId(), decidedAt: null, mohuaRemarks: null }],
-          [String(rejectedId), { currentFormStatus: 6, requestId: new Types.ObjectId(), decidedAt: new Date(), mohuaRemarks: 'No' }],
-          [String(approvedId), { currentFormStatus: 7, requestId: new Types.ObjectId(), decidedAt: new Date(), mohuaRemarks: null }],
+          [
+            String(pendingId),
+            { currentFormStatus: 5, requestId: new Types.ObjectId(), decidedAt: null, mohuaRemarks: null },
+          ],
+          [
+            String(rejectedId),
+            { currentFormStatus: 6, requestId: new Types.ObjectId(), decidedAt: new Date(), mohuaRemarks: 'No' },
+          ],
+          [
+            String(approvedId),
+            { currentFormStatus: 7, requestId: new Types.ObjectId(), decidedAt: new Date(), mohuaRemarks: null },
+          ],
         ]),
       );
 
       await service.listUlbSubmissions(baseDto, adminUser);
 
       const pipeline = mockUlbModel.aggregate.mock.calls[0][0];
-      const overlayStage = pipeline.find((stage: Record<string, any>) => stage.$addFields?.formStatus?.$switch !== undefined);
+      const overlayStage = pipeline.find(
+        (stage: Record<string, any>) => stage.$addFields?.formStatus?.$switch !== undefined,
+      );
       const branches = overlayStage.$addFields.formStatus.$switch.branches;
 
       expect(branches[0].case.$in[1]).toEqual([pendingId]);
@@ -1195,7 +1400,11 @@ describe('AnnualAccountsService', () => {
       expect(mockExemptionResolverService.resolveBulk).not.toHaveBeenCalled();
       // Discretionary lookup still runs even with an empty candidate set - resolveDiscretionaryBulk
       // itself short-circuits to an empty map when given no ULB ids (see its own implementation).
-      expect(mockExemptionResolverService.resolveDiscretionaryBulk).toHaveBeenCalledWith([], expect.any(Types.ObjectId), 30);
+      expect(mockExemptionResolverService.resolveDiscretionaryBulk).toHaveBeenCalledWith(
+        [],
+        expect.any(Types.ObjectId),
+        30,
+      );
     });
 
     it('rejects a caller without REVIEW_ULB_SUBMISSIONS permission', async () => {

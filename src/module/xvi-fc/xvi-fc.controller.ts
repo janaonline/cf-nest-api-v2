@@ -1,4 +1,4 @@
-import { Controller, Delete, Get, Param, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, ParseIntPipe, Put, Query, UseGuards } from '@nestjs/common';
 import { ApiQuery } from '@nestjs/swagger';
 
 import { XviFcService } from './xvi-fc.service';
@@ -12,6 +12,7 @@ import { PermissionGuard } from 'src/module/auth/permission.guard';
 import { Permission } from 'src/module/auth/enum/roles-xvi-fc.enum';
 import { CurrentUser } from 'src/module/auth/decorators/current-user.decorator';
 import type { AuthUser } from 'src/module/auth/auth-user.interface';
+import { SetDocumentExemptionDto, type DocumentExemptionRow } from './dto/document-exemption.dto';
 
 @ApiTags('XVI-FC')
 @Controller('xvi-fc')
@@ -145,5 +146,33 @@ export class XviFcController {
     @Query('yearId') yearId?: string,
   ): Promise<{ message: string }> {
     return this.xviFcService.clearSideMenuCache(user, role, yearId);
+  }
+
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'List Audited / Provisional documents with the States exempt from each (Admin only)' })
+  @Get('admin/document-exemptions/:yearId/:formId')
+  @UseGuards(PermissionGuard)
+  getDocumentExemptions(
+    @CurrentUser() user: AuthUser,
+    @Param('yearId', ParseObjectIdPipe) yearId: string,
+    @Param('formId', ParseIntPipe) formId: number,
+  ): Promise<DocumentExemptionRow[]> {
+    return this.xviFcService.getDocumentExemptions(user, yearId, formId);
+  }
+
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Exempt one State from one Audited / Provisional document in a year, or end it (Admin only, needs the security PIN)',
+  })
+  @Put('admin/document-exemptions/:yearId/:formId/:docKey')
+  @UseGuards(PermissionGuard)
+  setDocumentExemption(
+    @CurrentUser() user: AuthUser,
+    @Param('yearId', ParseObjectIdPipe) yearId: string,
+    @Param('formId', ParseIntPipe) formId: number,
+    @Param('docKey') docKey: string,
+    @Body() dto: SetDocumentExemptionDto,
+  ): Promise<DocumentExemptionRow[]> {
+    return this.xviFcService.setDocumentExemption(user, yearId, formId, docKey, dto.stateId, dto.exempt, dto.pin);
   }
 }

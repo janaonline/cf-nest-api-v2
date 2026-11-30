@@ -27,7 +27,9 @@
     "migrate:xvifc-rejection-remarks": "ts-node -r tsconfig-paths/register scripts/migrate-xvifc-rejection-remarks.ts",
     "migrate:pmu-role-rename": "ts-node -r tsconfig-paths/register scripts/migrate-pmu-role-rename.ts",
     "seed:xvifc-mohua-claims-menu": "ts-node -r tsconfig-paths/register scripts/seed-xvifc-mohua-claims-menu.ts",
-    "seed:xvifc-mohua-om-menu": "ts-node -r tsconfig-paths/register scripts/seed-xvifc-mohua-om-menu.ts"
+    "seed:xvifc-mohua-om-menu": "ts-node -r tsconfig-paths/register scripts/seed-xvifc-mohua-om-menu.ts",
+    "seed:xvifc-admin-document-exemptions-menu": "ts-node -r tsconfig-paths/register scripts/seed-xvifc-admin-document-exemptions-menu.ts",
+    "hash:admin-pin": "ts-node -r tsconfig-paths/register scripts/hash-admin-pin.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.896.0",

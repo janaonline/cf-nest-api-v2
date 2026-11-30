@@ -1,11 +1,13 @@
 ﻿/* eslint-disable prettier/prettier */
-import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 
 import { FORM_STATUS, getFormStatusKey, type FormStatusType } from 'src/common/constants/form-status.constants';
 import { AuthUser } from 'src/module/auth/auth-user.interface';
 import { Scope } from 'src/module/auth/enum/roles-xvi-fc.enum';
+import { assertExemptableForm, type DocumentExemptionRow } from './dto/document-exemption.dto';
+import { AdminActionPinService } from './common/services/admin-action-pin.service';
 import { toObjectIdString } from 'src/common/utils/objectid.util';
 import { GrantAllocation, GrantAllocationDocument } from '../../schemas/xvi-fc/grant-allocation.schema';
 import {
@@ -18,10 +20,7 @@ import {
   XviFcUnspentBalanceDisclosure,
   XviFcUnspentBalanceDisclosureDocument,
 } from '../../schemas/xvi-fc/unspent-balance-disclosure.schema';
-import {
-  XviFcBankAccount,
-  XviFcBankAccountDocument,
-} from '../../schemas/xvi-fc/ulb/xvi-fc-bank-account.schema';
+import { XviFcBankAccount, XviFcBankAccountDocument } from '../../schemas/xvi-fc/ulb/xvi-fc-bank-account.schema';
 import { SlbForm, SlbFormDocument, SLB_FORM_TYPE, SLB_FORM_ID } from '../../schemas/xvi-fc/ulb/slb-form.schema';
 import { XviFcDur, XviFcDurDocument } from '../../schemas/xvi-fc/dur.schema';
 import { StateWiseResponseDto } from './dto/state-wise-response.dto';
@@ -70,6 +69,7 @@ export class XviFcService {
     private readonly exemptionResolverService: ExemptionResolverService,
     private readonly formJsonConfigService: FormJsonConfigService,
     private readonly ulbStateConditionsService: UlbStateConditionsService,
+    private readonly adminActionPin: AdminActionPinService,
   ) {}
 
   async getStateWiseData(stateId: string, requester: AuthUser): Promise<StateWiseResponseDto> {
@@ -131,6 +131,63 @@ export class XviFcService {
     };
   }
 
+  // ─── State-wise document exemptions (TS-1398) ─────────────────────────────────
+
+  /**
+   * Admin view: the required documents of Audited (30) / Provisional (31) for a design year, with the States exempt
+   * from each. Optional documents are left out: they never block a ULB, so there is nothing to exempt.
+   */
+  async getDocumentExemptions(user: AuthUser, designYearId: string, formId: number): Promise<DocumentExemptionRow[]> {
+    this.assertAdmin(user);
+    assertExemptableForm(formId);
+    const formJson = await this.formJsonService.findActiveByDesignYearAndFormId(designYearId, formId);
+    return (formJson.data ?? [])
+      .filter((f) => f.required !== false)
+      .map((f) => ({
+        key: f.key,
+        label: f.label,
+        required: true,
+        exemptStateIds: (f.exemptStateIds ?? []).map(String),
+      }));
+  }
+
+  /**
+   * Admin: exempts one State from one Annual Accounts document in a design year (`exempt`), or ends that exemption.
+   * One State per call, applied atomically, so concurrent changes by two admins never overwrite each other. The
+   * State must exist (when adding) and the document must be a required one in that year's formjson. Needs the
+   * 6-digit admin security PIN (AdminActionPinService), checked before anything is read or written.
+   */
+  async setDocumentExemption(
+    user: AuthUser,
+    designYearId: string,
+    formId: number,
+    docKey: string,
+    stateId: string,
+    exempt: boolean,
+    pin: string,
+  ): Promise<DocumentExemptionRow[]> {
+    this.assertAdmin(user);
+    assertExemptableForm(formId);
+    await this.adminActionPin.assertValid(String(user._id), pin);
+    const field = (await this.formJsonService.findActiveByDesignYearAndFormId(designYearId, formId)).data?.find(
+      (f) => f.key === docKey,
+    );
+    if (!field) throw new NotFoundException(`Document "${docKey}" is not in this year's form ${formId}.`);
+    if (field.required === false) {
+      throw new BadRequestException(`"${field.label}" is optional, so there is nothing to exempt.`);
+    }
+    if (exempt && !(await this.stateModel.countDocuments({ _id: new Types.ObjectId(stateId) }))) {
+      throw new BadRequestException('This State does not exist.');
+    }
+    const updated = await this.formJsonService.setFieldStateExempt(designYearId, formId, docKey, stateId, exempt);
+    if (!updated) throw new NotFoundException(`Document "${docKey}" is not in this year's form ${formId}.`);
+    return this.getDocumentExemptions(user, designYearId, formId);
+  }
+
+  private assertAdmin(user: AuthUser): void {
+    if (user.scope !== Scope.ADMIN) throw new ForbiddenException('Only admins can manage document exemptions.');
+  }
+
   async clearFormJsonCache(user: AuthUser, designYearId?: string, formId?: number): Promise<{ message: string }> {
     if (user.scope !== Scope.ADMIN) throw new ForbiddenException('Only admins can clear the cache.');
     const deletedCount = await this.formJsonService.clearCache(designYearId, formId);
@@ -190,8 +247,7 @@ export class XviFcService {
           _id: r._id.toString(),
           year: r.year,
           isEnabled:
-            hasDesignYearStarted(r.year) &&
-            (ulb.startYear == null || ulb.yearAccess?.[r.year]?.yearEnabled === true),
+            hasDesignYearStarted(r.year) && (ulb.startYear == null || ulb.yearAccess?.[r.year]?.yearEnabled === true),
         }));
       }
     }
@@ -235,23 +291,25 @@ export class XviFcService {
     const ulb = new Types.ObjectId(ulbId);
     const designYear = new Types.ObjectId(designYearId);
 
-    const [annualAccounts, disclosure, bankAccountByYear, slbForm, bankFormConfig, durForm, ulbDoc] = await Promise.all([
-      this.annualAccountModel
-        .find({ ulb, design_year: designYear })
-        .select('sectionType form_status form_status_id')
-        .lean()
-        .exec(),
-      this.disclosureModel.findOne({ ulb, designYear }).select('formStatus').lean().exec(),
-      this.bankAccountModel.findOne({ ulb, designYear }).select('currentFormStatus').lean().exec(),
-      this.slbFormModel
-        .findOne({ ulb, year: designYear, formType: SLB_FORM_TYPE, isDeleted: false })
-        .select('currentFormStatus isExemptionStub')
-        .lean()
-        .exec(),
-      this.formJsonConfigService.findByFormId(BANK_ACCOUNT_FORM_ID),
-      this.durModel.findOne({ ulb, design_year: designYear }).select('currentFormStatus').lean().exec(),
-      this.ulbModel.findById(ulb).select('state').lean().exec(),
-    ]);
+    const [annualAccounts, disclosure, bankAccountByYear, slbForm, bankFormConfig, durForm, ulbDoc] = await Promise.all(
+      [
+        this.annualAccountModel
+          .find({ ulb, design_year: designYear })
+          .select('sectionType form_status form_status_id')
+          .lean()
+          .exec(),
+        this.disclosureModel.findOne({ ulb, designYear }).select('formStatus').lean().exec(),
+        this.bankAccountModel.findOne({ ulb, designYear }).select('currentFormStatus').lean().exec(),
+        this.slbFormModel
+          .findOne({ ulb, year: designYear, formType: SLB_FORM_TYPE, isDeleted: false })
+          .select('currentFormStatus isExemptionStub')
+          .lean()
+          .exec(),
+        this.formJsonConfigService.findByFormId(BANK_ACCOUNT_FORM_ID),
+        this.durModel.findOne({ ulb, design_year: designYear }).select('currentFormStatus').lean().exec(),
+        this.ulbModel.findById(ulb).select('state').lean().exec(),
+      ],
+    );
 
     // Likewise a State user may only read the ULBs of its own State (a null on either side never matches).
     if (user.scope === Scope.STATE) {

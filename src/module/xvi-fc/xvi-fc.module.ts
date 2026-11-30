@@ -17,6 +17,7 @@ import { XviFcCacheService } from './cache/xvi-fc-cache.service';
 import { XviFcCacheInterceptor } from './cache/xvi-fc-cache.interceptor';
 import { SideMenuModule } from './side-menu/side-menu.module';
 import { FormJsonModule } from '../../master/form-json/form-json.module';
+import { AdminActionPinService } from './common/services/admin-action-pin.service';
 import { FormJsonConfigModule } from '../../master/form-json-config/form-json-config.module';
 import { UnspentBalanceDisclosureModule } from './ulb/unspent-balance-disclosure/unspent-balance-disclosure.module';
 import { BankAccountModule } from './ulb/bank-account/bank-account.module';
@@ -136,7 +137,7 @@ import { StateFormHistoryModule } from './common/form-history/state-form-history
     StateFormHistoryModule,
   ],
   controllers: [XviFcController],
-  providers: [XviFcService, UlbStateConditionsService, XviFcCacheService, XviFcCacheInterceptor],
+  providers: [XviFcService, UlbStateConditionsService, XviFcCacheService, XviFcCacheInterceptor, AdminActionPinService],
   exports: [XviFcService, XviFcCacheService, XviFcCacheInterceptor],
 })
 export class XviFcModule {}
