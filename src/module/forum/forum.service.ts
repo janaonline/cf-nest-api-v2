@@ -28,6 +28,7 @@ import {
   FORUM_MOHUA_NAME,
   FORUM_STATE_ROLES,
   FORUM_ULB_ROLES,
+  forumStateDisplayName,
   resolveForumDisplayName,
 } from '../../common/utils/forum-display-name.util';
 import { Role } from '../auth/enum/role.enum';
@@ -539,66 +540,98 @@ export class ForumService implements OnModuleInit {
     if (!(await model.exists(targetFilter))) {
       throw new NotFoundException(targetType === 'thread' ? 'Thread not found.' : 'Comment not found.');
     }
-    const key = { userId: new Types.ObjectId(userId), targetType, targetId };
-    const delta = await this.applyMembership(this.likeModel as Model<unknown>, key, active);
-    const count = await this.incrementCounter(model, { _id: targetId }, 'counts.likes', delta, () =>
-      this.likeModel.countDocuments({ targetType, targetId }),
-    );
-    if (count === null) {
-      throw new NotFoundException(targetType === 'thread' ? 'Thread not found.' : 'Comment not found.');
-    }
-    return count;
+    return this.changeMembership({
+      membership: this.likeModel as Model<unknown>,
+      key: { userId: new Types.ObjectId(userId), targetType, targetId },
+      active,
+      counterModel: model,
+      counterId: targetId,
+      path: 'counts.likes',
+      recountFilter: { targetType, targetId },
+      notFound: targetType === 'thread' ? 'Thread not found.' : 'Comment not found.',
+    });
   }
 
   private async setBookmark(userId: string, threadId: Types.ObjectId, active: boolean): Promise<number> {
-    const key = { userId: new Types.ObjectId(userId), threadId };
-    const delta = await this.applyMembership(this.bookmarkModel as Model<unknown>, key, active);
-    const count = await this.incrementCounter(this.threadModel, { _id: threadId }, 'counts.bookmarks', delta, () =>
-      this.bookmarkModel.countDocuments({ threadId }),
-    );
-    if (count === null) throw new NotFoundException('Thread not found.');
-    return count;
+    return this.changeMembership({
+      membership: this.bookmarkModel as Model<unknown>,
+      key: { userId: new Types.ObjectId(userId), threadId },
+      active,
+      counterModel: this.threadModel,
+      counterId: threadId,
+      path: 'counts.bookmarks',
+      recountFilter: { threadId },
+      notFound: 'Thread not found.',
+    });
   }
 
   /**
-   * Adds or removes one like / bookmark membership and returns exactly what changed: +1 inserted,
-   * -1 removed, 0 when it was already in that state (including a concurrent duplicate insert).
+   * Adds or removes one like / bookmark and moves its counter by exactly that change, in ONE
+   * transaction, and returns the new count:
+   * - The membership and the counter commit together or not at all. If the counter write fails, the
+   *   membership is rolled back too, so a retry inserts it again and counts it (an inserted
+   *   membership can never be left uncounted).
+   * - A repeated request changes nothing (+0), so it stays idempotent.
+   * - Overlapping requests on the same post write the same counter document; the transaction rolls
+   *   one back and `withTransaction` retries it, so no change is lost or applied twice.
+   * - No clamp at 0 (it would discard real decrements). A negative count can only be old drift; it
+   *   is repaired by recounting the memberships inside the same transaction, so a like that commits
+   *   during the recount conflicts with the repair write instead of being overwritten by it.
    */
-  private async applyMembership(model: Model<unknown>, key: object, active: boolean): Promise<number> {
-    if (!active) return -(await model.deleteOne(key)).deletedCount;
-    try {
-      const result = await model.updateOne(key, { $setOnInsert: { createdAt: new Date() } }, { upsert: true });
-      return result.upsertedCount;
-    } catch (error) {
-      if (!isDuplicateKey(error)) throw error; // a concurrent request by the same user inserted it first
-      return 0;
+  private async changeMembership<T>(op: {
+    membership: Model<unknown>;
+    key: object;
+    active: boolean;
+    counterModel: Model<T>;
+    counterId: Types.ObjectId;
+    path: 'counts.likes' | 'counts.bookmarks';
+    recountFilter: object;
+    notFound: string;
+  }): Promise<number> {
+    const field = op.path.split('.')[1];
+    const filter = { _id: op.counterId } as FilterQuery<T>;
+    // A same-user duplicate insert can surface as E11000 rather than a retryable write conflict;
+    // retrying then finds the existing membership and records +0.
+    for (let attempt = 1; ; attempt += 1) {
+      const session = await this.threadModel.db.startSession();
+      try {
+        let count = 0;
+        await session.withTransaction(async () => {
+          let delta: number;
+          if (op.active) {
+            const inserted = await op.membership.updateOne(
+              op.key,
+              { $setOnInsert: { createdAt: new Date() } },
+              { upsert: true, session },
+            );
+            delta = inserted.upsertedCount;
+          } else {
+            delta = -(await op.membership.deleteOne(op.key, { session })).deletedCount;
+          }
+          const updated = await op.counterModel
+            .findOneAndUpdate(filter, { $inc: { [op.path]: delta } } as never, {
+              new: true,
+              projection: { counts: 1 },
+              session,
+            })
+            .lean()
+            .exec();
+          // Target gone: throwing aborts the transaction, so the membership change is undone.
+          if (!updated) throw new NotFoundException(op.notFound);
+          count = (updated as { counts?: Record<string, number> }).counts?.[field] ?? 0;
+          if (count < 0) {
+            count = await op.membership.countDocuments(op.recountFilter).session(session);
+            await op.counterModel.updateOne(filter, { $set: { [op.path]: count } } as never, { session });
+          }
+        });
+        return count;
+      } catch (error) {
+        if (isDuplicateKey(error) && attempt < 3) continue;
+        throw error;
+      } finally {
+        await session.endSession();
+      }
     }
-  }
-
-  /**
-   * Applies a membership change to its counter in one atomic `$inc`, so every successful change is
-   * counted exactly once however requests overlap, and returns the new value (null if the target is
-   * gone). No clamp: it would discard real decrements. A negative result can only come from drift
-   * in old data, and is repaired by recounting the memberships.
-   */
-  private async incrementCounter<T>(
-    model: Model<T>,
-    filter: FilterQuery<T>,
-    path: 'counts.likes' | 'counts.bookmarks',
-    delta: number,
-    recount: () => Promise<number>,
-  ): Promise<number | null> {
-    const updated = await model
-      .findOneAndUpdate(filter, { $inc: { [path]: delta } } as never, { new: true, projection: { counts: 1 } })
-      .lean()
-      .exec();
-    if (!updated) return null;
-    const counts = (updated as { counts?: Record<string, number> }).counts ?? {};
-    const value = counts[path.split('.')[1]] ?? 0;
-    if (value >= 0) return value;
-    const actual = await recount();
-    await model.updateOne(filter, { $set: { [path]: actual } } as never);
-    return actual;
   }
 
   private async recordUniqueView(threadId: Types.ObjectId, userId: Types.ObjectId): Promise<number> {
@@ -691,11 +724,14 @@ export class ForumService implements OnModuleInit {
    *   post is known, so the caller matches that instead.
    */
   private async authorsMatching(pattern: RegExp): Promise<{ live: Types.ObjectId[]; orphaned: Types.ObjectId[] }> {
-    const [ulbIds, stateIds, storedNameAuthors] = await Promise.all([
+    const [ulbIds, states, storedNameAuthors] = await Promise.all([
       this.ulbModel.find({ name: pattern }).distinct('_id'),
-      this.stateModel.find({ name: pattern }).distinct('_id'),
+      // Match against the whole shown name, "State DMA, <State>", so searches such as "DMA" or
+      // "DMA, Guj" find State authors too. There are only a few dozen States, so filter in memory.
+      this.stateModel.find().select('name').lean().exec(),
       this.threadModel.distinct('user.userId', { 'user.name': pattern, ...VISIBLE_THREAD }),
     ]);
+    const stateIds = states.filter((s) => s.name && pattern.test(forumStateDisplayName(s.name))).map((s) => s._id);
     // Anyone who could carry a matching display name; each is then checked with the real rule.
     const candidates = await this.userModel
       .find({

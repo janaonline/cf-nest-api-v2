@@ -28,13 +28,18 @@ export interface ForumDisplayNameInput {
   stateName?: string | null;
 }
 
+/** How a State account is shown: "State DMA, <State>". */
+export function forumStateDisplayName(stateName: string): string {
+  return `State DMA, ${stateName.trim()}`;
+}
+
 export function resolveForumDisplayName(input: ForumDisplayNameInput): string {
   const role = input.role ?? '';
   const ulbName = input.ulbName?.trim();
   const stateName = input.stateName?.trim();
   let name: string | undefined;
   if (ULB_ROLES.has(role) && ulbName) name = ulbName;
-  else if (STATE_ROLES.has(role) && stateName) name = `State DMA, ${stateName}`;
+  else if (STATE_ROLES.has(role) && stateName) name = forumStateDisplayName(stateName);
   else if (role === 'MoHUA') name = FORUM_MOHUA_NAME;
   name ||= input.accountName?.trim() || input.email?.trim() || 'Unknown user';
   return name.slice(0, FORUM_DISPLAY_NAME_MAX);
