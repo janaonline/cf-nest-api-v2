@@ -117,7 +117,7 @@ export const MOHUA_ULB_ELIGIBILITY_NOT_IN_LETTER = 'NONE';
 
 /** The failed-condition key for a ULB with no devolution allocation (the others are criterion types). */
 export const MOHUA_ULB_ELIGIBILITY_NO_ALLOCATION = 'NO_ALLOCATION';
-export const MOHUA_ULB_ELIGIBILITY_NO_ALLOCATION_LABEL = 'No devolution allocation';
+export const MOHUA_ULB_ELIGIBILITY_NO_ALLOCATION_LABEL = 'No ULB-wise allocation';
 
 /** Statuses of a letter that holds ULB locks: draft (2), under SO review (15), under MoHUA review (5), acknowledged (7). */
 export const MOHUA_ULB_ELIGIBILITY_LETTER_STATUSES: number[] = [
