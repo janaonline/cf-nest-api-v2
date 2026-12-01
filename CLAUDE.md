@@ -217,8 +217,10 @@ src/
 │                        # forum_db data is read in place. The 3 canonical categories are inserted on boot only
 │                        # when missing, so ADMIN edits to them persist. A comment soft-delete stamps one
 │                        # `deletionBatch` on everything it removes; restore undoes only that batch, so a reply
-│                        # deleted on its own stays deleted. Like / bookmark counters change by `$inc` of the
-│                        # exact membership change (no read-then-write), so concurrent clicks cannot drift them.
+│                        # deleted on its own stays deleted. A like / bookmark and its counter change in ONE
+│                        # transaction (`ForumService.changeMembership`): the membership write and an `$inc` of
+│                        # exactly what it changed commit together or not at all, so overlapping clicks or a
+│                        # failed counter write cannot drift the count (needs the replica set Mongo already has).
 │                        # Authors show as a forum display name, not the account name: the ULB name, "State DMA,
 │                        # <State>" or "MoHUA" (`common/utils/forum-display-name.util.ts` — the one rule, also
 │                        # returned as `forumDisplayName` in the login/refresh user payload). It is resolved live
