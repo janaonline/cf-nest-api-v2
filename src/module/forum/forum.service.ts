@@ -545,7 +545,7 @@ export class ForumService implements OnModuleInit {
       key: { userId: new Types.ObjectId(userId), targetType, targetId },
       active,
       counterModel: model,
-      counterId: targetId,
+      counterFilter: targetFilter as FilterQuery<ForumThread | ForumComment>,
       path: 'counts.likes',
       recountFilter: { targetType, targetId },
       notFound: targetType === 'thread' ? 'Thread not found.' : 'Comment not found.',
@@ -558,7 +558,7 @@ export class ForumService implements OnModuleInit {
       key: { userId: new Types.ObjectId(userId), threadId },
       active,
       counterModel: this.threadModel,
-      counterId: threadId,
+      counterFilter: { _id: threadId, ...VISIBLE_THREAD },
       path: 'counts.bookmarks',
       recountFilter: { threadId },
       notFound: 'Thread not found.',
@@ -574,22 +574,27 @@ export class ForumService implements OnModuleInit {
    * - A repeated request changes nothing (+0), so it stays idempotent.
    * - Overlapping requests on the same post write the same counter document; the transaction rolls
    *   one back and `withTransaction` retries it, so no change is lost or applied twice.
-   * - No clamp at 0 (it would discard real decrements). A negative count can only be old drift; it
-   *   is repaired by recounting the memberships inside the same transaction, so a like that commits
-   *   during the recount conflicts with the repair write instead of being overwritten by it.
+   * - The counter update matches the target only while it is still visible (`counterFilter`), so a
+   *   post unpublished / deleted after the caller's precheck aborts the transaction (404) and the
+   *   membership change is undone.
+   * - No clamp at 0 (it would discard real decrements). A negative count, before or after this
+   *   change, can only be old drift; it is repaired by recounting the memberships inside the same
+   *   transaction, so a like that commits during the recount conflicts with the repair write instead
+   *   of being overwritten by it.
    */
   private async changeMembership<T>(op: {
     membership: Model<unknown>;
     key: object;
     active: boolean;
     counterModel: Model<T>;
-    counterId: Types.ObjectId;
+    /** The target, matched only while it may still take likes / bookmarks. */
+    counterFilter: FilterQuery<T>;
     path: 'counts.likes' | 'counts.bookmarks';
     recountFilter: object;
     notFound: string;
   }): Promise<number> {
     const field = op.path.split('.')[1];
-    const filter = { _id: op.counterId } as FilterQuery<T>;
+    const filter = op.counterFilter;
     // A same-user duplicate insert can surface as E11000 rather than a retryable write conflict;
     // retrying then finds the existing membership and records +0.
     for (let attempt = 1; ; attempt += 1) {
@@ -616,10 +621,12 @@ export class ForumService implements OnModuleInit {
             })
             .lean()
             .exec();
-          // Target gone: throwing aborts the transaction, so the membership change is undone.
+          // Target gone or no longer visible: throwing aborts the transaction, undoing the membership.
           if (!updated) throw new NotFoundException(op.notFound);
           count = (updated as { counts?: Record<string, number> }).counts?.[field] ?? 0;
-          if (count < 0) {
+          // Drift shows as a negative count either after this change or before it (e.g. -1 + 1 = 0
+          // would otherwise hide a legacy -1 for good).
+          if (count < 0 || count - delta < 0) {
             count = await op.membership.countDocuments(op.recountFilter).session(session);
             await op.counterModel.updateOne(filter, { $set: { [op.path]: count } } as never, { session });
           }
