@@ -32,7 +32,7 @@ sequenceDiagram
     F-->>W: job_id
     W->>DB: save job_id
     F->>S3: read PDF, write Excel
-    loop every 5 s, up to 20 min
+    loop every 5 s, up to 30 min
         W->>F: GET /jobs/{id}/status
     end
     W->>F: GET /jobs/{id}/result
@@ -80,7 +80,7 @@ Rules worth knowing:
   present and does not make a file consolidated. A file whose only content is unknown is a mismatch.
 - `data[]` (the old flow's parsed Excel rows) is **not** written. The extraction is read from FastAPI by job id.
 - The page shows a derived status: `not-digitized`, `queued`, `processing`, `digitized`, `failed`. A file is legacy when it is
-  `digitized`, has no `detectedDocTypes` and `ulbFile.createdAt` is before 1 September 2026 (`LEGACY_CUTOFF`): it shows as `digitized` with `digitization.isLegacy: true` and its old Excel link,
+  `digitized`, has no `detectedDocTypes` and `ulbFile.createdAt` is before 1 November 2026 (`LEGACY_CUTOFF`): it shows as `digitized` with `digitization.isLegacy: true` and its old Excel link,
   but is left out of the consolidated / mismatch filters (contents unknown). Queueing and the `afs_metrics` counters use
   the raw v3 status, so a legacy file can still be queued again.
 
@@ -231,7 +231,7 @@ Nest `.env`:
 | `AFS_DIGITIZATION_V3_URL`              | FastAPI base, without `/afs-digitization` (e.g. `https://dev.cityfinance.in/api/v3`, or `http://localhost:8000` locally). Required |
 | `AFS_DIGITIZATION_V3_TIMEOUT_MS`       | Per-request timeout, default 120000                                                                                                |
 | `AFS_DIGITIZATION_V3_POLL_INTERVAL_MS` | Status poll interval, default 5000                                                                                                 |
-| `AFS_DIGITIZATION_V3_MAX_WAIT_MS`      | Give up waiting for one job after this, default 1200000 (20 min)                                                                   |
+| `AFS_DIGITIZATION_V3_MAX_WAIT_MS`      | Give up waiting for one job after this, default 1800000 (30 min)                                                                   |
 | `REDIS_URL`, `BULL_QUEUE_PREFIX`       | Redis connection and key prefix                                                                                                    |
 | `AWS_BUCKET_NAME`                      | Bucket Nest signs files from; must equal FastAPI's `S3_BUCKET_CF`                                                                  |
 

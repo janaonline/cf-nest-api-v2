@@ -102,7 +102,7 @@ interface FastApiJobResult {
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
 const DEFAULT_POLL_INTERVAL_MS = 5_000;
-const DEFAULT_MAX_WAIT_MS = 20 * 60_000;
+const DEFAULT_MAX_WAIT_MS = 30 * 60_000;
 
 /**
  * Sends one PDF to FastAPI v3 `/afs-digitization/jobs`, waits for it, and stores a summary of the result
