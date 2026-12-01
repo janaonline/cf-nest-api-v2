@@ -24,7 +24,13 @@ import { ForumReport, ForumReportReason, ForumReportTargetType } from '../../sch
 import { State } from '../../schemas/state.schema';
 import { Ulb } from '../../schemas/ulb.schema';
 import { User } from '../../schemas/user/user.schema';
-import { resolveForumDisplayName } from '../../common/utils/forum-display-name.util';
+import {
+  FORUM_MOHUA_NAME,
+  FORUM_STATE_ROLES,
+  FORUM_ULB_ROLES,
+  forumStateDisplayName,
+  resolveForumDisplayName,
+} from '../../common/utils/forum-display-name.util';
 import { Role } from '../auth/enum/role.enum';
 import { CreateCommentDto, CreateThreadDto, UpdateThreadDto } from './dto/forum.dto';
 import { FORUM_CATEGORIES, FORUM_CATEGORY_SLUGS, FORUM_THREAD_LIST_LIMIT } from './forum.constants';
@@ -66,7 +72,10 @@ export class ForumService implements OnModuleInit {
     @InjectModel(State.name) private readonly stateModel: Model<State>,
   ) {}
 
-  /** Idempotently seeds the canonical categories; existing rows keep their `_id` and `createdAt`. */
+  /**
+   * Inserts any missing canonical category. An existing one is left exactly as it is, so an ADMIN's
+   * edits to its name or description survive restarts.
+   */
   async onModuleInit(): Promise<void> {
     const now = new Date();
     try {
@@ -74,7 +83,7 @@ export class ForumService implements OnModuleInit {
         FORUM_CATEGORIES.map((c) =>
           this.categoryModel.updateOne(
             { slug: c.slug },
-            { $set: { name: c.name, description: c.description }, $setOnInsert: { createdAt: now } },
+            { $setOnInsert: { name: c.name, description: c.description, createdAt: now } },
             { upsert: true },
           ),
         ),
@@ -104,12 +113,16 @@ export class ForumService implements OnModuleInit {
     const search = query?.trim();
     if (search) {
       const pattern = new RegExp(escapeRegex(search), 'i');
-      const commentThreadIds = await this.commentModel.distinct('threadId', { body: pattern, deletedAt: null });
+      const [commentThreadIds, authors] = await Promise.all([
+        this.commentModel.distinct('threadId', { body: pattern, deletedAt: null }),
+        this.authorsMatching(pattern),
+      ]);
       filter.$or = [
         { title: pattern },
         { body: pattern },
         { categorySlug: pattern },
-        { 'user.name': pattern },
+        { 'user.userId': { $in: authors.live } },
+        { 'user.userId': { $in: authors.orphaned }, 'user.name': pattern },
         { _id: { $in: commentThreadIds } },
       ];
     }
@@ -362,7 +375,10 @@ export class ForumService implements OnModuleInit {
     meta: ForumRequestMetadata,
   ): Promise<ForumCommentView> {
     const id = this.toObjectId(threadId, 'Thread not found.');
-    if (!(await this.threadModel.exists({ _id: id }))) throw new NotFoundException('Thread not found.');
+    // Unpublished or deleted threads take no replies (nor counter / activity updates).
+    if (!(await this.threadModel.exists({ _id: id, ...VISIBLE_THREAD }))) {
+      throw new NotFoundException('Thread not found.');
+    }
     let parentId: Types.ObjectId | undefined;
     if (dto.parentId) {
       parentId = new Types.ObjectId(dto.parentId);
@@ -402,20 +418,43 @@ export class ForumService implements OnModuleInit {
     await this.softDeleteComment(comment._id, comment.threadId, user._id);
   }
 
+  /**
+   * Soft-deletes the comment and its still-visible replies as one batch (one `deletionBatch` id).
+   * Replies that were already deleted keep their own batch.
+   */
   async softDeleteComment(id: Types.ObjectId, threadId: Types.ObjectId, deletedBy: string): Promise<void> {
-    const ids = await this.commentTreeIds(id, { $eq: null });
+    const ids = await this.commentTreeIds(id);
+    const now = new Date();
     const result = await this.commentModel.updateMany(
       { _id: { $in: ids }, deletedAt: null },
-      { $set: { deletedAt: new Date(), deletedBy: new Types.ObjectId(deletedBy), updatedAt: new Date() } },
+      {
+        $set: {
+          deletedAt: now,
+          deletedBy: new Types.ObjectId(deletedBy),
+          deletionBatch: new Types.ObjectId(),
+          updatedAt: now,
+        },
+      },
     );
     if (result.modifiedCount) await this.adjustReplies(threadId, -result.modifiedCount);
   }
 
+  /**
+   * Undoes the soft-delete that removed this comment: restores the comment and only the replies
+   * removed in the same batch. A reply deleted on its own (before or after) stays deleted.
+   */
   async restoreComment(id: Types.ObjectId, threadId: Types.ObjectId): Promise<void> {
-    const ids = await this.commentTreeIds(id, { $ne: null });
+    const target = await this.commentModel.findById(id).select('deletedAt deletionBatch').lean().exec();
+    if (!target?.deletedAt) return;
+    const ids = await this.commentTreeIds(id);
+    // Comments deleted before `deletionBatch` existed: one delete wrote one `deletedAt` to its whole
+    // batch, so that timestamp identifies the batch.
+    const sameBatch: FilterQuery<ForumComment> = target.deletionBatch
+      ? { deletionBatch: target.deletionBatch }
+      : { deletionBatch: null, deletedAt: target.deletedAt };
     const result = await this.commentModel.updateMany(
-      { _id: { $in: ids }, deletedAt: { $ne: null } },
-      { $set: { deletedAt: null, deletedBy: null, updatedAt: new Date() } },
+      { _id: { $in: ids }, ...sameBatch },
+      { $set: { deletedAt: null, deletedBy: null, deletionBatch: null, updatedAt: new Date() } },
     );
     if (result.modifiedCount) await this.adjustReplies(threadId, result.modifiedCount);
   }
@@ -438,11 +477,11 @@ export class ForumService implements OnModuleInit {
     return thread;
   }
 
-  /** The comment plus its children and grandchildren whose `deletedAt` matches `deleted`. */
-  private async commentTreeIds(id: Types.ObjectId, deleted: { $eq: null } | { $ne: null }): Promise<Types.ObjectId[]> {
-    const children = await this.commentModel.find({ parentId: id, deletedAt: deleted }).distinct('_id');
+  /** The comment plus all its children and grandchildren, deleted or not (callers filter by state). */
+  private async commentTreeIds(id: Types.ObjectId): Promise<Types.ObjectId[]> {
+    const children = await this.commentModel.find({ parentId: id }).distinct('_id');
     const grandchildren = children.length
-      ? await this.commentModel.find({ parentId: { $in: children }, deletedAt: deleted }).distinct('_id')
+      ? await this.commentModel.find({ parentId: { $in: children } }).distinct('_id')
       : [];
     return [id, ...children, ...grandchildren] as Types.ObjectId[];
   }
@@ -501,41 +540,98 @@ export class ForumService implements OnModuleInit {
     if (!(await model.exists(targetFilter))) {
       throw new NotFoundException(targetType === 'thread' ? 'Thread not found.' : 'Comment not found.');
     }
-    const key = { userId: new Types.ObjectId(userId), targetType, targetId };
-    let delta = 0;
-    if (active) {
-      try {
-        const result = await this.likeModel.updateOne(
-          key,
-          { $setOnInsert: { createdAt: new Date() } },
-          { upsert: true },
-        );
-        delta = result.upsertedCount;
-      } catch (error) {
-        if (!isDuplicateKey(error)) throw error; // concurrent like by the same user: already counted
-      }
-    } else {
-      delta = -(await this.likeModel.deleteOne(key)).deletedCount;
-    }
-    const updated = await model
-      .findOneAndUpdate(
-        targetFilter,
-        [{ $set: { 'counts.likes': { $max: [0, { $add: [{ $ifNull: ['$counts.likes', 0] }, delta] }] } } }],
-        { new: true, projection: { counts: 1 } },
-      )
-      .lean()
-      .exec();
-    if (!updated) throw new NotFoundException(targetType === 'thread' ? 'Thread not found.' : 'Comment not found.');
-    return (updated as { counts?: { likes?: number } }).counts?.likes ?? 0;
+    return this.changeMembership({
+      membership: this.likeModel as Model<unknown>,
+      key: { userId: new Types.ObjectId(userId), targetType, targetId },
+      active,
+      counterModel: model,
+      counterId: targetId,
+      path: 'counts.likes',
+      recountFilter: { targetType, targetId },
+      notFound: targetType === 'thread' ? 'Thread not found.' : 'Comment not found.',
+    });
   }
 
   private async setBookmark(userId: string, threadId: Types.ObjectId, active: boolean): Promise<number> {
-    const key = { userId: new Types.ObjectId(userId), threadId };
-    if (active) await this.bookmarkModel.updateOne(key, { $setOnInsert: { createdAt: new Date() } }, { upsert: true });
-    else await this.bookmarkModel.deleteOne(key);
-    const bookmarkCount = await this.bookmarkModel.countDocuments({ threadId });
-    await this.threadModel.updateOne({ _id: threadId }, { $set: { 'counts.bookmarks': bookmarkCount } });
-    return bookmarkCount;
+    return this.changeMembership({
+      membership: this.bookmarkModel as Model<unknown>,
+      key: { userId: new Types.ObjectId(userId), threadId },
+      active,
+      counterModel: this.threadModel,
+      counterId: threadId,
+      path: 'counts.bookmarks',
+      recountFilter: { threadId },
+      notFound: 'Thread not found.',
+    });
+  }
+
+  /**
+   * Adds or removes one like / bookmark and moves its counter by exactly that change, in ONE
+   * transaction, and returns the new count:
+   * - The membership and the counter commit together or not at all. If the counter write fails, the
+   *   membership is rolled back too, so a retry inserts it again and counts it (an inserted
+   *   membership can never be left uncounted).
+   * - A repeated request changes nothing (+0), so it stays idempotent.
+   * - Overlapping requests on the same post write the same counter document; the transaction rolls
+   *   one back and `withTransaction` retries it, so no change is lost or applied twice.
+   * - No clamp at 0 (it would discard real decrements). A negative count can only be old drift; it
+   *   is repaired by recounting the memberships inside the same transaction, so a like that commits
+   *   during the recount conflicts with the repair write instead of being overwritten by it.
+   */
+  private async changeMembership<T>(op: {
+    membership: Model<unknown>;
+    key: object;
+    active: boolean;
+    counterModel: Model<T>;
+    counterId: Types.ObjectId;
+    path: 'counts.likes' | 'counts.bookmarks';
+    recountFilter: object;
+    notFound: string;
+  }): Promise<number> {
+    const field = op.path.split('.')[1];
+    const filter = { _id: op.counterId } as FilterQuery<T>;
+    // A same-user duplicate insert can surface as E11000 rather than a retryable write conflict;
+    // retrying then finds the existing membership and records +0.
+    for (let attempt = 1; ; attempt += 1) {
+      const session = await this.threadModel.db.startSession();
+      try {
+        let count = 0;
+        await session.withTransaction(async () => {
+          let delta: number;
+          if (op.active) {
+            const inserted = await op.membership.updateOne(
+              op.key,
+              { $setOnInsert: { createdAt: new Date() } },
+              { upsert: true, session },
+            );
+            delta = inserted.upsertedCount;
+          } else {
+            delta = -(await op.membership.deleteOne(op.key, { session })).deletedCount;
+          }
+          const updated = await op.counterModel
+            .findOneAndUpdate(filter, { $inc: { [op.path]: delta } } as never, {
+              new: true,
+              projection: { counts: 1 },
+              session,
+            })
+            .lean()
+            .exec();
+          // Target gone: throwing aborts the transaction, so the membership change is undone.
+          if (!updated) throw new NotFoundException(op.notFound);
+          count = (updated as { counts?: Record<string, number> }).counts?.[field] ?? 0;
+          if (count < 0) {
+            count = await op.membership.countDocuments(op.recountFilter).session(session);
+            await op.counterModel.updateOne(filter, { $set: { [op.path]: count } } as never, { session });
+          }
+        });
+        return count;
+      } catch (error) {
+        if (isDuplicateKey(error) && attempt < 3) continue;
+        throw error;
+      } finally {
+        await session.endSession();
+      }
+    }
   }
 
   private async recordUniqueView(threadId: Types.ObjectId, userId: Types.ObjectId): Promise<number> {
@@ -618,6 +714,43 @@ export class ForumService implements OnModuleInit {
       user: rename(i.user),
       ...(i.lastReply ? { lastReply: rename(i.lastReply) } : {}),
     }));
+  }
+
+  /**
+   * Authors whose name, as the forum shows it, matches a search:
+   * - `live`: existing users whose current display name matches (the ULB name, "State DMA, <State>",
+   *   "MoHUA", or the account name / email for other roles).
+   * - `orphaned`: authors whose user account no longer exists; for them only the name stored on the
+   *   post is known, so the caller matches that instead.
+   */
+  private async authorsMatching(pattern: RegExp): Promise<{ live: Types.ObjectId[]; orphaned: Types.ObjectId[] }> {
+    const [ulbIds, states, storedNameAuthors] = await Promise.all([
+      this.ulbModel.find({ name: pattern }).distinct('_id'),
+      // Match against the whole shown name, "State DMA, <State>", so searches such as "DMA" or
+      // "DMA, Guj" find State authors too. There are only a few dozen States, so filter in memory.
+      this.stateModel.find().select('name').lean().exec(),
+      this.threadModel.distinct('user.userId', { 'user.name': pattern, ...VISIBLE_THREAD }),
+    ]);
+    const stateIds = states.filter((s) => s.name && pattern.test(forumStateDisplayName(s.name))).map((s) => s._id);
+    // Anyone who could carry a matching display name; each is then checked with the real rule.
+    const candidates = await this.userModel
+      .find({
+        $or: [
+          { role: { $in: FORUM_ULB_ROLES }, ulb: { $in: ulbIds } },
+          { role: { $in: FORUM_STATE_ROLES }, state: { $in: stateIds } },
+          ...(pattern.test(FORUM_MOHUA_NAME) ? [{ role: 'MoHUA' }] : []),
+          { name: pattern },
+          { email: pattern },
+        ],
+      })
+      .distinct('_id');
+    const names = await this.displayNames(candidates.map(String));
+    const live = [...names].filter(([, name]) => pattern.test(name)).map(([id]) => new Types.ObjectId(id));
+    const existing = new Set(
+      (await this.userModel.find({ _id: { $in: storedNameAuthors } }).distinct('_id')).map(String),
+    );
+    const orphaned = storedNameAuthors.filter((id) => !existing.has(String(id)));
+    return { live, orphaned };
   }
 
   /** userId → forum display name, in 3 queries (users, then their ULBs and States) whatever the count. */
