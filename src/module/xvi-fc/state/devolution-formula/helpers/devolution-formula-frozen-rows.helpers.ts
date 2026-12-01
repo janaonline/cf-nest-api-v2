@@ -57,8 +57,8 @@ export async function assertNoClaimLockedUlbs(
         code: 'ulbsInClaimLetters',
         message:
           `${locked} ULB${locked > 1 ? 's' : ''} of this installment ${locked > 1 ? 'are' : 'is'} in claim letters, so the ` +
-          "Devolution file can't be replaced. Edit the returned rows one by one, or discard the draft letters that hold " +
-          'these ULBs.',
+          "ULB-wise Allocation file can't be replaced. Edit the returned rows one by one, or discard the draft " +
+          'letters that hold these ULBs.',
       },
     ],
   });
