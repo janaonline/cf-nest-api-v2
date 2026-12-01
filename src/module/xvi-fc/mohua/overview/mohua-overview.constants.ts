@@ -104,7 +104,7 @@ export const MOHUA_OVERVIEW_STAGE = {
 export const MOHUA_OVERVIEW_FORMS = [
   { key: 'SFC_STATUS', label: 'SFC Status' },
   { key: 'ELECTED_BODIES', label: 'Elected Bodies' },
-  { key: 'DEVOLUTION', label: 'Devolution' },
+  { key: 'DEVOLUTION', label: 'ULB-wise Allocation' },
   { key: 'FC_UNSPENT', label: 'FC Unspent Disclosure' },
   { key: 'GTC', label: 'Grant Transfer Certificate' },
 ] as const;
