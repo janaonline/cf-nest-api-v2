@@ -122,6 +122,8 @@ describe('ForumService review fixes', () => {
   describe('like / bookmark counters (membership + counter in one transaction)', () => {
     const threadId = new Types.ObjectId().toString();
     const threadObjectId = new Types.ObjectId(threadId);
+    /** The counter update matches the thread only while it is still visible. */
+    const visibleThread = { _id: threadObjectId, isPublished: { $ne: false }, deletedAt: null };
 
     /**
      * A transaction stand-in: runs the callback and "commits" only if it finishes, as Mongo does.
@@ -176,39 +178,126 @@ describe('ForumService review fixes', () => {
         expect.objectContaining({ upsert: true, session }),
       );
       expect(thread.findOneAndUpdate).toHaveBeenCalledWith(
-        { _id: threadObjectId },
+        visibleThread,
         { $inc: { 'counts.bookmarks': 1 } },
         expect.objectContaining({ session }),
       );
     });
 
     it('rolls the bookmark back when the counter write fails, so a retry counts it again', async () => {
-      const { db, sessions } = transactions();
+      // A tiny transactional store: writes made inside a transaction stay pending until it commits,
+      // and are dropped if it aborts, so the test sees what actually persisted.
+      const persisted = { bookmarks: new Set<string>(), counter: 0 };
+      type Pending = { bookmarks: string[]; inc: number };
+      const pendingOf = new Map<unknown, Pending>();
+      const db = {
+        startSession: jest.fn().mockImplementation(() => {
+          const pending: Pending = { bookmarks: [], inc: 0 };
+          const session = {
+            withTransaction: async (fn: () => Promise<void>) => {
+              await fn(); // throws -> nothing below runs, so the pending writes are discarded
+              pending.bookmarks.forEach((key) => persisted.bookmarks.add(key));
+              persisted.counter += pending.inc;
+            },
+            endSession: jest.fn().mockResolvedValue(undefined),
+          };
+          pendingOf.set(session, pending);
+          return Promise.resolve(session);
+        }),
+      };
+      let failCounterWrite = true;
       const thread = {
         db,
         exists: jest.fn().mockResolvedValue({ _id: threadId }),
         findOneAndUpdate: jest
           .fn()
-          .mockReturnValueOnce({
-            lean: () => ({ exec: () => Promise.reject(new Error('counter write failed')) }),
-          })
-          .mockReturnValueOnce(query({ counts: { bookmarks: 1 } })),
+          .mockImplementation(
+            (_filter: unknown, update: { $inc: Record<string, number> }, opts: { session: unknown }) => ({
+              lean: () => ({
+                exec: () => {
+                  if (failCounterWrite) return Promise.reject(new Error('counter write failed'));
+                  const pending = pendingOf.get(opts.session)!;
+                  pending.inc += update.$inc['counts.bookmarks'];
+                  return Promise.resolve({ counts: { bookmarks: persisted.counter + pending.inc } });
+                },
+              }),
+            }),
+          ),
       };
-      // The insert is part of the aborted transaction, so the retry inserts (and counts) it again.
-      const bookmark = { updateOne: jest.fn().mockResolvedValue({ upsertedCount: 1 }) };
+      const bookmark = {
+        updateOne: jest.fn().mockImplementation((key: { userId: unknown }, _u: unknown, opts: { session: unknown }) => {
+          const id = String(key.userId);
+          if (persisted.bookmarks.has(id)) return Promise.resolve({ upsertedCount: 0 });
+          pendingOf.get(opts.session)!.bookmarks.push(id);
+          return Promise.resolve({ upsertedCount: 1 });
+        }),
+      };
       const service = build({ thread, bookmark });
 
       await expect(service.reactToThread(threadId, 'bookmark', true, user)).rejects.toThrow('counter write failed');
-      expect(sessions[0].committed).toBe(false);
+      expect(persisted.bookmarks.size).toBe(0); // the bookmark was rolled back with the counter
+      expect(persisted.counter).toBe(0);
 
+      failCounterWrite = false;
       const retry = await service.reactToThread(threadId, 'bookmark', true, user);
-      expect(sessions[1].committed).toBe(true);
-      expect(thread.findOneAndUpdate).toHaveBeenLastCalledWith(
-        { _id: threadObjectId },
-        { $inc: { 'counts.bookmarks': 1 } },
+      expect(persisted.bookmarks.size).toBe(1); // inserted again on retry...
+      expect(persisted.counter).toBe(1); // ...and counted exactly once
+      expect(retry.bookmarkCount).toBe(1);
+    });
+
+    it('recounts when a change hides a negative legacy count (-1 + one like = 0)', async () => {
+      const { db, sessions } = transactions();
+      const thread = {
+        db,
+        exists: jest.fn().mockResolvedValue({ _id: threadId }),
+        findOneAndUpdate: jest.fn().mockReturnValue(query({ counts: { likes: 0 } })), // was -1
+        updateOne: jest.fn().mockResolvedValue({}),
+      };
+      const recount = countIn(1); // the one real like
+      const like = { updateOne: jest.fn().mockResolvedValue({ upsertedCount: 1 }), countDocuments: recount.fn };
+      const result = await build({ thread, like }).reactToThread(threadId, 'like', true, user);
+      expect(recount.seen).toEqual([sessions[0]]);
+      expect(thread.updateOne).toHaveBeenCalledWith(
+        visibleThread,
+        { $set: { 'counts.likes': 1 } },
+        { session: sessions[0] },
+      );
+      expect(result.likeCount).toBe(1);
+    });
+
+    it('takes the normal path on a clean counter (first like: 0 -> 1, no recount)', async () => {
+      const { db } = transactions();
+      const thread = {
+        db,
+        exists: jest.fn().mockResolvedValue({ _id: threadId }),
+        findOneAndUpdate: jest.fn().mockReturnValue(query({ counts: { likes: 1 } })),
+        updateOne: jest.fn(),
+      };
+      const like = { updateOne: jest.fn().mockResolvedValue({ upsertedCount: 1 }), countDocuments: jest.fn() };
+      const result = await build({ thread, like }).reactToThread(threadId, 'like', true, user);
+      expect(like.countDocuments).not.toHaveBeenCalled();
+      expect(thread.updateOne).not.toHaveBeenCalled();
+      expect(result.likeCount).toBe(1);
+    });
+
+    it('a comment like re-checks inside the transaction that the comment is not deleted', async () => {
+      const { db, sessions } = transactions();
+      const commentId = new Types.ObjectId();
+      const comment = {
+        exists: jest.fn().mockResolvedValue({ _id: commentId }),
+        findOneAndUpdate: jest.fn().mockReturnValue(query(null)), // deleted after the precheck
+      };
+      const thread = { db };
+      const like = { updateOne: jest.fn().mockResolvedValue({ upsertedCount: 1 }) };
+      await expect(build({ thread, comment, like }).likeComment(String(commentId), true, user)).rejects.toThrow(
+        NotFoundException,
+      );
+      expect(comment.findOneAndUpdate).toHaveBeenCalledWith(
+        { _id: commentId, deletedAt: null },
+        { $inc: { 'counts.likes': 1 } },
         expect.anything(),
       );
-      expect(retry.bookmarkCount).toBe(1);
+      expect(sessions[0].committed).toBe(false); // the like insert is undone with the transaction
     });
 
     it('repairs a negative (drifted) count by recounting inside the same transaction', async () => {
@@ -227,18 +316,14 @@ describe('ForumService review fixes', () => {
       const result = await build({ thread, like }).reactToThread(threadId, 'like', false, user);
       const [session] = sessions;
       expect(thread.findOneAndUpdate).toHaveBeenCalledWith(
-        { _id: threadObjectId },
+        visibleThread,
         { $inc: { 'counts.likes': -1 } },
         expect.objectContaining({ session }),
       );
       // The recount and the repair write run in the transaction that also wrote the counter: a like
       // committed meanwhile conflicts with this write (and is retried) rather than being overwritten.
       expect(recount.seen).toEqual([session]);
-      expect(thread.updateOne).toHaveBeenCalledWith(
-        { _id: threadObjectId },
-        { $set: { 'counts.likes': 0 } },
-        { session },
-      );
+      expect(thread.updateOne).toHaveBeenCalledWith(visibleThread, { $set: { 'counts.likes': 0 } }, { session });
       expect(result.likeCount).toBe(0);
     });
 
@@ -258,14 +343,14 @@ describe('ForumService review fixes', () => {
       const result = await build({ thread, like }).reactToThread(threadId, 'like', true, user);
       expect(thread.findOneAndUpdate).toHaveBeenCalledTimes(1);
       expect(thread.findOneAndUpdate).toHaveBeenCalledWith(
-        { _id: threadObjectId },
+        visibleThread,
         { $inc: { 'counts.likes': 0 } },
         expect.anything(),
       );
       expect(result.likeCount).toBe(4);
     });
 
-    it('a target removed meanwhile aborts the transaction, undoing the membership change', async () => {
+    it('a thread unpublished / deleted after the precheck aborts the transaction, undoing the bookmark', async () => {
       const { db, sessions } = transactions();
       const thread = {
         db,
@@ -276,6 +361,8 @@ describe('ForumService review fixes', () => {
       await expect(build({ thread, bookmark }).reactToThread(threadId, 'bookmark', true, user)).rejects.toThrow(
         NotFoundException,
       );
+      // The transactional update only matches a still-visible thread.
+      expect(thread.findOneAndUpdate).toHaveBeenCalledWith(visibleThread, expect.anything(), expect.anything());
       expect(sessions[0].committed).toBe(false);
     });
   });
@@ -309,24 +396,38 @@ describe('ForumService review fixes', () => {
 
   it('search matches the displayed author name, and stored names only for deleted accounts', async () => {
     const ulbId = new Types.ObjectId();
+    const jaipurId = new Types.ObjectId();
     const ulbAuthor = new Types.ObjectId();
     const goneAuthor = new Types.ObjectId();
-    const thread = { distinct: jest.fn().mockResolvedValue([goneAuthor]) };
+    // An existing account whose own (and stored) name contains "Kaithoon", but whose shown name is
+    // its ULB, "Jaipur Municipality": the search must not find it either way.
+    const renamedAuthor = new Types.ObjectId();
+    const thread = { distinct: jest.fn().mockResolvedValue([goneAuthor, renamedAuthor]) };
     const ulb = {
-      find: jest.fn().mockReturnValue(query([ulbId])),
+      find: jest
+        .fn()
+        .mockReturnValueOnce(query([ulbId])) // ULBs whose name matches
+        .mockReturnValueOnce(
+          query([
+            { _id: ulbId, name: 'Kaithoon Municipality' },
+            { _id: jaipurId, name: 'Jaipur Municipality' },
+          ]),
+        ), // displayNames
     };
     const state = { find: jest.fn().mockReturnValue(query([])) };
     const userModel = {
       find: jest
         .fn()
         // 1) candidate authors, 2) displayNames lookup, 3) which stored-name authors still exist
-        .mockReturnValueOnce(query([ulbAuthor]))
-        .mockReturnValueOnce(query([{ _id: ulbAuthor, name: 'Rakesh Sharma', role: 'ULB', ulb: ulbId }]))
-        .mockReturnValueOnce(query([])),
+        .mockReturnValueOnce(query([ulbAuthor, renamedAuthor]))
+        .mockReturnValueOnce(
+          query([
+            { _id: ulbAuthor, name: 'Rakesh Sharma', role: 'ULB', ulb: ulbId },
+            { _id: renamedAuthor, name: 'Kaithoon Office', role: 'ULB', ulb: jaipurId },
+          ]),
+        )
+        .mockReturnValueOnce(query([renamedAuthor])), // goneAuthor's account no longer exists
     };
-    ulb.find
-      .mockReturnValueOnce(query([ulbId])) // ULBs whose name matches
-      .mockReturnValueOnce(query([{ _id: ulbId, name: 'Kaithoon Municipality' }])); // displayNames
     const service = build({ thread, ulb, state, user: userModel });
     const result = await (
       service as unknown as {
@@ -335,5 +436,6 @@ describe('ForumService review fixes', () => {
     ).authorsMatching(/kaithoon/i);
     expect(result.live.map(String)).toEqual([String(ulbAuthor)]);
     expect(result.orphaned.map(String)).toEqual([String(goneAuthor)]);
+    expect([...result.live, ...result.orphaned].map(String)).not.toContain(String(renamedAuthor));
   });
 });
