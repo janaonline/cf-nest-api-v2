@@ -1049,7 +1049,7 @@ export class DevolutionFormulaExcelService {
     // Backend-generated file: bypasses the client DTO/normalizer entirely, owns both timestamps.
     const now = new Date();
     const fileRef: FileInfo = {
-      originalName: `devolution-formula-errors-${String(formId)}.xlsx`,
+      originalName: `ulb-wise-allocation-errors-${String(formId)}.xlsx`,
       name: '',
       path: s3Key,
       mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
