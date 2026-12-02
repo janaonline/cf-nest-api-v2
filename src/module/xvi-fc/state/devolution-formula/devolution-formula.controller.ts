@@ -189,7 +189,7 @@ export class DevolutionFormulaController {
     const inst = this.parseInstallment(installment);
     const [buffer, fileName] = await Promise.all([
       this.dfRowService.getErrorSheet(stateId, yearId, inst, user),
-      this.buildDownloadFileName(stateId, yearId, 'devolution-formula-error-sheet', 'xlsx'),
+      this.buildDownloadFileName(stateId, yearId, 'ulb-wise-allocation-error-sheet', 'xlsx'),
     ]);
     return new StreamableFile(buffer as unknown as Uint8Array, {
       type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
