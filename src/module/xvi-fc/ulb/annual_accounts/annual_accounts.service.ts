@@ -1784,7 +1784,7 @@ export class AnnualAccountsService implements OnModuleInit {
         designYearId,
         SECTION_FORM_IDS[section],
       );
-      fields = (formJson.data ?? []) as ExemptableDocField[];
+      fields = (formJson?.data ?? []) as ExemptableDocField[];
     } catch (err) {
       if (err instanceof NotFoundException) return false;
       throw err;
