@@ -198,7 +198,7 @@ describe('FormJsonService', () => {
       expect(model.create).toHaveBeenCalledWith(expect.objectContaining({ claimEligibility }));
     });
 
-    it('invalidates that design year\'s claimEligibilitySources cache entry', async () => {
+    it("invalidates that design year's claimEligibilitySources cache entry", async () => {
       model.create.mockResolvedValue({ toObject: () => ({ _id: 'new', design_year: designYearId }) });
 
       await service.create({ design_year: designYearId } as any);
@@ -223,6 +223,36 @@ describe('FormJsonService', () => {
 
       const [, updateArg] = model.findByIdAndUpdate.mock.calls[0] as [string, { $set: Record<string, unknown> }];
       expect(updateArg.$set).toEqual({ type: 'updated' });
+    });
+
+    it('never lets a raw data replace change exemptStateIds: stored ones are kept, sent ones ignored (TS-1398)', async () => {
+      model.findById.mockReturnValue(
+        q({
+          _id: 'x',
+          formId: 30,
+          design_year: designYearId,
+          data: [
+            { key: 'cash-flow', label: 'Cash Flow', exemptStateIds: ['ka'] },
+            { key: 'balance-sheet', label: 'Balance Sheet', exemptStateIds: ['tr'] },
+          ],
+        }),
+      );
+      model.findByIdAndUpdate.mockReturnValue(q({ _id: 'x', formId: 30, design_year: designYearId }));
+
+      await service.update('x', {
+        data: [
+          { key: 'cash-flow', label: 'Cash Flow Statement' },
+          { key: 'balance-sheet', label: 'Balance Sheet', exemptStateIds: [] },
+          { key: 'cash-flow-2', label: 'New field', exemptStateIds: ['kl'] },
+        ],
+      } as any);
+
+      const [, updateArg] = model.findByIdAndUpdate.mock.calls[0] as [string, { $set: Record<string, unknown> }];
+      expect(updateArg.$set['data']).toEqual([
+        { key: 'cash-flow', label: 'Cash Flow Statement', exemptStateIds: ['ka'] },
+        { key: 'balance-sheet', label: 'Balance Sheet', exemptStateIds: ['tr'] },
+        { key: 'cash-flow-2', label: 'New field' },
+      ]);
     });
 
     it('deletes both old and new cache keys when the formId changes', async () => {
@@ -315,6 +345,41 @@ describe('FormJsonService', () => {
         `formJson:test:${designYearId}:claimEligibilitySources`,
         JSON.stringify(docs),
       );
+    });
+  });
+
+  describe('setFieldStateExempt', () => {
+    const stateId = new Types.ObjectId().toString();
+    const filter = {
+      design_year: new Types.ObjectId(designYearId),
+      formId: 30,
+      isActive: true,
+      'data.key': 'cash-flow',
+    };
+    let updateOne: jest.Mock;
+
+    beforeEach(() => {
+      updateOne = jest.fn().mockReturnValue({ exec: jest.fn().mockResolvedValue({ matchedCount: 1 }) });
+      Object.assign(model, { updateOne });
+    });
+
+    it('adds one State with a positional $addToSet and clears that form cache', async () => {
+      await expect(service.setFieldStateExempt(designYearId, 30, 'cash-flow', stateId, true)).resolves.toBe(true);
+
+      expect(updateOne).toHaveBeenCalledWith(filter, { $addToSet: { 'data.$.exemptStateIds': stateId } });
+      expect(redis.del).toHaveBeenCalledWith(`formJson:test:${designYearId}:30`);
+    });
+
+    it('removes one State with a positional $pull', async () => {
+      await service.setFieldStateExempt(designYearId, 30, 'cash-flow', stateId, false);
+
+      expect(updateOne).toHaveBeenCalledWith(filter, { $pull: { 'data.$.exemptStateIds': stateId } });
+    });
+
+    it('returns false when no active formjson has that document', async () => {
+      updateOne.mockReturnValue({ exec: jest.fn().mockResolvedValue({ matchedCount: 0 }) });
+
+      await expect(service.setFieldStateExempt(designYearId, 30, 'nope', stateId, true)).resolves.toBe(false);
     });
   });
 

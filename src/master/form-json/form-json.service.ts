@@ -10,6 +10,25 @@ import { NamespacedCacheService } from 'src/core/services/redis/namespaced-cache
 
 const CACHE_NAMESPACE = 'formJson';
 
+/**
+ * A raw `data` replace (PATCH form-json/:id) never changes State-wise document exemptions (TS-1398): each entry keeps
+ * the `exemptStateIds` stored for its key, and any `exemptStateIds` the request sends is ignored. Exemptions are only
+ * changed through xvi-fc/admin/document-exemptions, which needs the admin security PIN; this route does not.
+ */
+function keepExemptStates<T extends { key?: string; exemptStateIds?: string[] }>(
+  next: T[],
+  previous: T[] | undefined,
+): T[] {
+  const stored = new Map(
+    (previous ?? []).filter((f) => f.exemptStateIds?.length).map((f) => [f.key, f.exemptStateIds]),
+  );
+  return next.map((field) => {
+    const rest = { ...field };
+    delete rest.exemptStateIds;
+    return stored.has(field.key) ? { ...rest, exemptStateIds: stored.get(field.key) } : rest;
+  });
+}
+
 @Injectable()
 export class FormJsonService {
   constructor(
@@ -50,6 +69,30 @@ export class FormJsonService {
 
     await this.cache.set(key, doc);
     return doc;
+  }
+
+  /**
+   * Adds (`exempt`) or removes one State from one document entry's `exemptStateIds` (State-wise document exemption,
+   * TS-1398) on the active formjson of this year and form. A positional $addToSet / $pull on the matching `data`
+   * entry: the rest of `data` is never rewritten, and two admins changing the same document at once each keep their
+   * change (neither replaces the other's list). Clears that form's cache. Returns false when no active formjson has
+   * a document with this key.
+   */
+  async setFieldStateExempt(
+    designYearId: string,
+    formId: number,
+    key: string,
+    stateId: string,
+    exempt: boolean,
+  ): Promise<boolean> {
+    const result = await this.model
+      .updateOne(
+        { design_year: new Types.ObjectId(designYearId), formId, isActive: true, 'data.key': key },
+        exempt ? { $addToSet: { 'data.$.exemptStateIds': stateId } } : { $pull: { 'data.$.exemptStateIds': stateId } },
+      )
+      .exec();
+    await this.cache.del(this.getFormJsonCacheKey(designYearId, formId));
+    return result.matchedCount > 0;
   }
 
   /** Returns all documents matching the provided filters. O(n). */
@@ -137,6 +180,7 @@ export class FormJsonService {
    */
   async update(id: string, dto: UpdateFormJsonDto): Promise<IFormJson> {
     const existing = (await this.model.findById(id).lean().exec()) as unknown as IFormJson | null;
+    if (dto.data !== undefined) dto = { ...dto, data: keepExemptStates(dto.data, existing?.data) };
 
     const patch: Record<string, unknown> = {};
     if (dto.design_year !== undefined) patch['design_year'] = new Types.ObjectId(dto.design_year);
