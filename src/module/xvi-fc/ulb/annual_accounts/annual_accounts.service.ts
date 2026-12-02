@@ -36,6 +36,11 @@ import {
   XviFcAnnualAccountFormLogDocument,
 } from '../../../../schemas/xvi-fc/annual-account-form-log.schema';
 import { Ulb, UlbDocument } from '../../../../schemas/ulb.schema';
+import {
+  EXEMPT_DOC_CONFLICT_MESSAGE,
+  type ExemptableDocField,
+  isDocExemptForState,
+} from './annual-account-doc-exemption.util';
 import { Year } from '../../../../schemas/year.schema';
 import { User, UserDocument } from '../../../../schemas/user/user.schema';
 import {
@@ -455,6 +460,16 @@ export class AnnualAccountsService implements OnModuleInit {
 
     const expectedDocType = DOC_TYPE_MAP[historyDoc.docId];
     if (!expectedDocType) throw new BadRequestException(`Unknown docId: ${historyDoc.docId}`);
+    if (
+      await this.isDocExemptFor(
+        anchor.design_year?.toString(),
+        historyDoc.section as AnnualAccountSectionKey,
+        historyDoc.docId,
+        anchor.state,
+      )
+    ) {
+      throw new ConflictException(EXEMPT_DOC_CONFLICT_MESSAGE);
+    }
 
     const sectionDoc = await this.lookupSectionDoc(anchor, historyDoc.section as AnnualAccountSectionKey);
     if (!sectionDoc) throw new NotFoundException('Section not found');
@@ -1342,7 +1357,7 @@ export class AnnualAccountsService implements OnModuleInit {
     // Resolve which docIds are currently required by the active upload config.
     // This means documents that were previously uploaded but are now hidden in the
     // config (e.g. receipts-payments while temporarily hidden) are not blocking.
-    const requiredDocIds = await this.resolveRequiredDocIds(anchor.design_year?.toString(), section);
+    const requiredDocIds = await this.resolveRequiredDocIds(anchor.design_year?.toString(), section, anchor.state);
 
     const docsToCheck = requiredDocIds
       ? sectionDoc.documents.filter((d: any) => requiredDocIds.includes(d.docId))
@@ -1425,7 +1440,10 @@ export class AnnualAccountsService implements OnModuleInit {
     const docSlot = (sectionDoc.documents ?? []).find((d: any) => d.docId === docId);
     if (!docSlot) throw new NotFoundException('Document not found in this section');
 
-    const requiredDocIds = await this.resolveRequiredDocIds(anchor.design_year?.toString(), dto.section);
+    if (await this.isDocExemptFor(anchor.design_year?.toString(), dto.section, docId, anchor.state)) {
+      throw new ConflictException(EXEMPT_DOC_CONFLICT_MESSAGE);
+    }
+    const requiredDocIds = await this.resolveRequiredDocIds(anchor.design_year?.toString(), dto.section, anchor.state);
     if (requiredDocIds && !requiredDocIds.includes(docId)) {
       throw new BadRequestException('This document is optional and cannot be approved or returned.');
     }
@@ -1464,6 +1482,10 @@ export class AnnualAccountsService implements OnModuleInit {
 
     const docSlot = (sectionDoc.documents ?? []).find((d: any) => d.docId === docId);
     if (!docSlot) throw new NotFoundException('Document not found in this section');
+    // An exempt document (TS-1398) has no decision to undo: it is not reviewed at all.
+    if (await this.isDocExemptFor(anchor.design_year?.toString(), section, docId, anchor.state)) {
+      throw new ConflictException(EXEMPT_DOC_CONFLICT_MESSAGE);
+    }
 
     await this.annualAccountModel.updateOne(
       { _id: sectionDoc._id, 'documents.docId': docId },
@@ -1505,7 +1527,7 @@ export class AnnualAccountsService implements OnModuleInit {
 
     // Optional documents (e.g. notes-to-accounts) are never approved/returned — individually
     // or via this section-wide sweep — so exclude them from every check below.
-    const requiredDocIds = await this.resolveRequiredDocIds(anchor.design_year?.toString(), dto.section);
+    const requiredDocIds = await this.resolveRequiredDocIds(anchor.design_year?.toString(), dto.section, anchor.state);
     const isRequired = (docId: string) => !requiredDocIds || requiredDocIds.includes(docId);
 
     const documents: any[] = (sectionDoc.documents ?? []).filter((d: any) => isRequired(d.docId as string));
@@ -1719,19 +1741,44 @@ export class AnnualAccountsService implements OnModuleInit {
   private async resolveRequiredDocIds(
     designYearId: string | undefined,
     section: AnnualAccountSectionKey,
+    stateId?: Types.ObjectId | string | null,
   ): Promise<string[] | null> {
+    const fields = await this.loadSectionFields(designYearId, section);
+    if (!fields) return null;
+    // A document the ULB's State is exempt from (TS-1398) is never required, even if a slot was uploaded earlier.
+    return fields.filter((f) => f.required !== false && !isDocExemptForState(f, stateId)).map((f) => f.key);
+  }
+
+  /** The section's formjson document entries, or null when the formjson cannot be read. */
+  private async loadSectionFields(
+    designYearId: string | undefined,
+    section: AnnualAccountSectionKey,
+  ): Promise<ExemptableDocField[] | null> {
     if (!designYearId) return null;
     try {
       const formJson = await this.formJsonService.findActiveByDesignYearAndFormId(
         designYearId,
         SECTION_FORM_IDS[section],
       );
-      return ((formJson.data ?? []) as Array<{ key: string; required?: boolean }>)
-        .filter((f) => f.required !== false)
-        .map((f) => f.key);
+      return (formJson.data ?? []) as ExemptableDocField[];
     } catch {
       return null;
     }
+  }
+
+  /** True when ULBs of `stateId` are exempt from `docId` in this section and design year (formjson exemptStateIds). */
+  private async isDocExemptFor(
+    designYearId: string | undefined,
+    section: AnnualAccountSectionKey,
+    docId: string,
+    stateId: Types.ObjectId | string | null | undefined,
+  ): Promise<boolean> {
+    if (!stateId) return false;
+    const fields = await this.loadSectionFields(designYearId, section);
+    return isDocExemptForState(
+      fields?.find((f) => f.key === docId),
+      stateId,
+    );
   }
 
   /**
@@ -2145,6 +2192,12 @@ export class AnnualAccountsService implements OnModuleInit {
     const ulbOid = new Types.ObjectId(ulbId);
     const designYearOid = new Types.ObjectId(designYearId);
 
+    // An exempt document (TS-1398) is never uploaded: 409 so the UI shows the message instead of logging out.
+    const ulb = await this.ulbModel.findById(ulbOid, { state: 1 }).lean().exec();
+    if (await this.isDocExemptFor(designYearId, section, docId, ulb?.state)) {
+      throw new ConflictException(EXEMPT_DOC_CONFLICT_MESSAGE);
+    }
+
     // Checked even when no sectionDoc exists yet (early-return below) - a pending discretionary
     // exemption blocks the ULB before they've ever started this section, not just afterward.
     await this.assertNotBlockedByPendingExemption(ulbOid, designYearOid, section);
@@ -2284,15 +2337,43 @@ export class AnnualAccountsService implements OnModuleInit {
     };
   }
 
-  async getUploadConfig(type: 'audited' | 'provisional', yearId: string) {
+  /**
+   * The Audited / Provisional document list for a design year. `exemptStateIds` is never sent. With `ulbId`, the
+   * documents that ULB's State is exempt from come back as `exempted: true, required: false` (TS-1398); a ULB user
+   * may only ask about its own ULB and a State user about its own State's ULBs.
+   */
+  async getUploadConfig(type: 'audited' | 'provisional', yearId: string, ulbId?: string, user?: AuthUser) {
     const FORM_IDS: Record<string, number> = { audited: 30, provisional: 31 };
     const formId = FORM_IDS[type];
     if (!formId) throw new NotFoundException(`Unknown upload config type: ${type}`);
-    const [formJson, actionGates] = await Promise.all([
+    const [formJson, actionGates, ulb] = await Promise.all([
       this.formJsonService.findActiveByDesignYearAndFormId(yearId, formId),
       this.getActionGates(formId),
+      ulbId && Types.ObjectId.isValid(ulbId)
+        ? this.ulbModel.findById(new Types.ObjectId(ulbId), { state: 1 }).lean().exec()
+        : Promise.resolve(null),
     ]);
-    return { meta: formJson.meta ?? {}, data: formJson.data ?? [], actionGates };
+    if (ulbId && user) this.assertCanReadUlbConfig(user, ulbId, ulb?.state);
+
+    // Which States are exempt is admin data: only "is this ULB exempt" is ever sent (TS-1398).
+    const data = (formJson.data ?? []).map(({ exemptStateIds, ...field }) =>
+      ulbId && isDocExemptForState({ exemptStateIds }, ulb?.state) ? { ...field, required: false, exempted: true } : field,
+    );
+    return { meta: formJson.meta ?? {}, data, actionGates };
+  }
+
+  /** A ULB user may read only its own ULB's config, a State user only its own State's ULBs; national roles any. */
+  private assertCanReadUlbConfig(
+    user: AuthUser,
+    ulbId: string,
+    ulbState: Types.ObjectId | string | null | undefined,
+  ): void {
+    if (user.scope === Scope.ULB && String(user.ulb ?? '') !== ulbId) {
+      throw new ForbiddenException('You can only view your own ULB.');
+    }
+    if (user.scope === Scope.STATE && String(user.state ?? '') !== String(ulbState ?? '')) {
+      throw new ForbiddenException('You can only view ULBs of your own State.');
+    }
   }
 
   /**
