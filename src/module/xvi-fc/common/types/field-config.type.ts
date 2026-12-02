@@ -191,6 +191,9 @@ export interface FieldConfig {
   /** Cosmetic flag consumed by section/grid renderers to show a required asterisk next to the label.
    *  Independent of `validations` — a 'required' validator is what's actually enforced. */
   required?: boolean;
+  /** Annual Accounts documents (formId 30 / 31) only: States whose ULBs are exempt from this document in this
+   *  design year (TS-1398, set by an ADMIN). See ulb/annual_accounts/annual-account-doc-exemption.util.ts. */
+  exemptStateIds?: string[];
   /** Default or current field value; hydrated from saved data on GET responses */
   value?: unknown;
   /** false → field is never rendered by the frontend */

@@ -716,6 +716,21 @@ describe('AnnualAccountsService', () => {
       expect(mockOcrQueue.add).toHaveBeenCalled();
     });
 
+    it('refuses (409) an exempt document before touching S3 or the upload history', async () => {
+      mockFormJsonService.findActiveByDesignYearAndFormId.mockResolvedValue({
+        data: [{ key: 'cash-flow', required: true, exemptStateIds: [STATE_ID] }],
+      });
+      const dto = {
+        ...baseDto,
+        docId: 'cash-flow',
+        s3Key: `xvi-fc/annual-accounts/${ULB_ID}/${YEAR_ID}/auditedData/cash-flow/upload-1.pdf`,
+      };
+
+      await expect(service.confirmUpload(dto as any, baseUser)).rejects.toBeInstanceOf(ConflictException);
+      expect(mockS3Service.headObject).not.toHaveBeenCalled();
+      expect(mockUploadHistoryModel.create as jest.Mock).not.toHaveBeenCalled();
+    });
+
     it("rejects a 1-page Auditor's Report before writing any history or enqueuing OCR", async () => {
       mockS3Service.getPdfPageCountFromBuffer.mockResolvedValueOnce(1);
       const dto = {
@@ -826,6 +841,48 @@ describe('AnnualAccountsService', () => {
       const result = await service.submitSection(ACCOUNT_ID, 'auditedData', baseUser);
 
       expect(result.section).toBe('auditedData');
+    });
+
+    describe('State-wise document exemption (TS-1398)', () => {
+      const KARNATAKA = '507f1f77bcf86cd799439021';
+      const OTHER_STATE = '507f1f77bcf86cd799439022';
+      const sectionWith = (state: string) =>
+        mockQuery({
+          _id: ACCOUNT_ID,
+          ulb: '507f1f77bcf86cd799439011',
+          state,
+          design_year: YEAR_ID,
+          sectionType: 'audited',
+          form_status_id: 2,
+          documents: [
+            { docId: 'auditors-report', processingStatus: 'PASSED', stateDecision: null },
+            // Uploaded before the exemption was set: it must not block Karnataka.
+            { docId: 'cash-flow', processingStatus: 'FAILED', stateDecision: null },
+          ],
+        });
+
+      beforeEach(() => {
+        mockFormJsonService.findActiveByDesignYearAndFormId.mockResolvedValue({
+          data: [
+            { key: 'auditors-report', required: true },
+            { key: 'cash-flow', required: true, exemptStateIds: [KARNATAKA] },
+          ],
+        });
+      });
+
+      it('submits a Karnataka section without a passed cash flow statement', async () => {
+        mockAnnualAccountModel.findById.mockReturnValue(sectionWith(KARNATAKA));
+
+        const result = await service.submitSection(ACCOUNT_ID, 'auditedData', baseUser);
+
+        expect(result.section).toBe('auditedData');
+      });
+
+      it('still requires the cash flow statement from ULBs of other States', async () => {
+        mockAnnualAccountModel.findById.mockReturnValue(sectionWith(OTHER_STATE));
+
+        await expect(service.submitSection(ACCOUNT_ID, 'auditedData', baseUser)).rejects.toThrow();
+      });
     });
 
     it('blocks submission while a discretionary exemption request is pending MoHUA review', async () => {
@@ -1077,6 +1134,29 @@ describe('AnnualAccountsService', () => {
         service.undoDocumentDecision(ACCOUNT_ID, 'auditedData', 'auditors-report', adminUser),
       ).rejects.toThrow(/cannot be decided/i);
     });
+
+    it('refuses (409) to undo a decision on a document the State is exempt from', async () => {
+      const KARNATAKA = '507f1f77bcf86cd799439021';
+      mockAnnualAccountModel.findById.mockReturnValue(
+        mockQuery({
+          _id: ACCOUNT_ID,
+          ulb: '507f1f77bcf86cd799439011',
+          state: KARNATAKA,
+          design_year: '507f1f77bcf86cd799439013',
+          sectionType: 'audited',
+          form_status: 'UNDER_REVIEW_BY_STATE',
+          documents: [{ docId: 'cash-flow', processingStatus: 'PASSED', stateDecision: null }],
+        }),
+      );
+      mockFormJsonService.findActiveByDesignYearAndFormId.mockResolvedValue({
+        data: [{ key: 'cash-flow', required: true, exemptStateIds: [KARNATAKA] }],
+      });
+
+      await expect(
+        service.undoDocumentDecision(ACCOUNT_ID, 'auditedData', 'cash-flow', adminUser),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(mockAnnualAccountModel.updateOne).not.toHaveBeenCalled();
+    });
   });
 
   describe('getUploadConfig — folds action gates into the formjson response', () => {
@@ -1103,6 +1183,77 @@ describe('AnnualAccountsService', () => {
       });
       expect(result.data).toEqual([{ key: 'auditors-report', label: 'Auditor Report' }]);
       expect(result.actionGates).toEqual(gateDocs.map((g) => ({ ...g })));
+    });
+
+    it('for a ULB, marks the documents its State is exempt from and never sends the State list', async () => {
+      const KARNATAKA = '507f1f77bcf86cd799439021';
+      mockActionGateModel.find.mockReturnValue(mockQuery([]));
+      mockFormJsonService.findActiveByDesignYearAndFormId.mockResolvedValue({
+        meta: {},
+        data: [
+          { key: 'auditors-report', label: 'Auditor Report', required: true },
+          { key: 'cash-flow', label: 'Cash Flow', required: true, exemptStateIds: [KARNATAKA] },
+        ],
+      });
+      mockUlbModel.findById.mockReturnValue(mockQuery({ state: { toString: () => KARNATAKA } }));
+
+      const result = await service.getUploadConfig('audited', 'year-1', '507f1f77bcf86cd799439011');
+
+      expect(result.data).toEqual([
+        { key: 'auditors-report', label: 'Auditor Report', required: true },
+        { key: 'cash-flow', label: 'Cash Flow', required: false, exempted: true },
+      ]);
+    });
+
+    it('for a ULB of another State, keeps the document required and still hides the State list', async () => {
+      mockActionGateModel.find.mockReturnValue(mockQuery([]));
+      mockFormJsonService.findActiveByDesignYearAndFormId.mockResolvedValue({
+        meta: {},
+        data: [{ key: 'cash-flow', label: 'Cash Flow', required: true, exemptStateIds: ['507f1f77bcf86cd799439021'] }],
+      });
+      mockUlbModel.findById.mockReturnValue(mockQuery({ state: { toString: () => '507f1f77bcf86cd799439022' } }));
+
+      const result = await service.getUploadConfig('audited', 'year-1', '507f1f77bcf86cd799439011');
+
+      expect(result.data).toEqual([{ key: 'cash-flow', label: 'Cash Flow', required: true }]);
+    });
+
+    it('never sends the exempt State lists, even without a ULB', async () => {
+      mockActionGateModel.find.mockReturnValue(mockQuery([]));
+      mockFormJsonService.findActiveByDesignYearAndFormId.mockResolvedValue({
+        meta: {},
+        data: [{ key: 'cash-flow', label: 'Cash Flow', required: true, exemptStateIds: ['507f1f77bcf86cd799439021'] }],
+      });
+
+      const result = await service.getUploadConfig('audited', 'year-1');
+
+      expect(result.data).toEqual([{ key: 'cash-flow', label: 'Cash Flow', required: true }]);
+    });
+
+    it('lets a ULB user read only its own ULB config, and a State user only its own State', async () => {
+      mockActionGateModel.find.mockReturnValue(mockQuery([]));
+      mockFormJsonService.findActiveByDesignYearAndFormId.mockResolvedValue({ meta: {}, data: [] });
+      mockUlbModel.findById.mockReturnValue(mockQuery({ state: { toString: () => '507f1f77bcf86cd799439021' } }));
+      const ULB_ID = '507f1f77bcf86cd799439011';
+
+      await expect(
+        service.getUploadConfig('audited', 'year-1', ULB_ID, {
+          scope: 'ULB',
+          ulb: '507f1f77bcf86cd799439012',
+        } as AuthUser),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(
+        service.getUploadConfig('audited', 'year-1', ULB_ID, {
+          scope: 'STATE',
+          state: '507f1f77bcf86cd799439022',
+        } as AuthUser),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(
+        service.getUploadConfig('audited', 'year-1', ULB_ID, { scope: 'ULB', ulb: ULB_ID } as AuthUser),
+      ).resolves.toBeDefined();
+      await expect(
+        service.getUploadConfig('audited', 'year-1', ULB_ID, { scope: 'MOHUA' } as AuthUser),
+      ).resolves.toBeDefined();
     });
 
     it('returns an empty actionGates array when no gates are configured', async () => {
