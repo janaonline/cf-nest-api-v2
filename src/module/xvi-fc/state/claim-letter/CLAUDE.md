@@ -133,6 +133,9 @@ two can never disagree; the frontend renders the backend's text verbatim.
   (`mohua/claim-letters/mohua-ulb-eligibility.helpers.ts`).
 - Dates the State picks are stored as UTC-midnight ISO strings and printed "07 Oct 2026" with UTC
   getters (fixed month names, no locale); the as-on stamp is IST ("07 Oct 2026, 14:30").
+- Each copy prints its own as-on stamp twice: the page 1 note (Row J and the ineligible list) and the annexure's
+  `note` above the first list (both lists). The preview's stamp is its cached build, the .docx's its download; the
+  MoHUA OM copies only the lists and prints its own footnote.
 - Names: each one names the State, FY, installment and batch. `fileBaseName` is
   `CF_TR_2026-27_1-1`, the printed Ref No `CL/TR/2026-27/1-1`, and the .docx, the final PDF download
   and its stored `originalName` `CF_Tripura_Claim-letter-1-1_2026-27`. A letter built in a slot a returned
