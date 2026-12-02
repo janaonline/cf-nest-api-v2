@@ -1766,17 +1766,31 @@ export class AnnualAccountsService implements OnModuleInit {
     }
   }
 
-  /** True when ULBs of `stateId` are exempt from `docId` in this section and design year (formjson exemptStateIds). */
+  /**
+   * True when ULBs of `stateId` are exempt from `docId` in this section and design year (formjson exemptStateIds).
+   * Guards a write, so it fails closed: a failure to read the configuration (Redis / MongoDB) is thrown, never read as
+   * "not exempt". Only a year that has no formjson for this form at all (404) means there are no exemptions.
+   */
   private async isDocExemptFor(
     designYearId: string | undefined,
     section: AnnualAccountSectionKey,
     docId: string,
     stateId: Types.ObjectId | string | null | undefined,
   ): Promise<boolean> {
-    if (!stateId) return false;
-    const fields = await this.loadSectionFields(designYearId, section);
+    if (!stateId || !designYearId) return false;
+    let fields: ExemptableDocField[];
+    try {
+      const formJson = await this.formJsonService.findActiveByDesignYearAndFormId(
+        designYearId,
+        SECTION_FORM_IDS[section],
+      );
+      fields = (formJson?.data ?? []) as ExemptableDocField[];
+    } catch (err) {
+      if (err instanceof NotFoundException) return false;
+      throw err;
+    }
     return isDocExemptForState(
-      fields?.find((f) => f.key === docId),
+      fields.find((f) => f.key === docId),
       stateId,
     );
   }
