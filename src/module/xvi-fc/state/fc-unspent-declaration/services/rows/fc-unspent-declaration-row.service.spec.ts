@@ -351,6 +351,16 @@ describe('FcUnspentDeclarationRowService', () => {
       expect(result.rows[0].eligibility).toBe(false);
     });
 
+    it('saves a zero previous FC balance on final submit, and the row stays ineligible', async () => {
+      const result = await service.resolveAndValidateRows(stateOid, [row(5, 0)], null, {
+        requireAtLeastOne: true,
+        requireCompleteRows: true,
+        policy: INDEPENDENT_POLICY,
+      });
+      expect(Object.keys(result.errors)).toHaveLength(0);
+      expect(result.rows[0]).toMatchObject({ unspentAmount: 5, previousFcUnspentBalance: 0, eligibility: false });
+    });
+
     it('still validates the ULB itself (unknown or inactive ULB) and the unspent amount', async () => {
       ulbModel['find'] = jest.fn().mockReturnValue(q([]));
       const unknownUlb = await service.resolveAndValidateRows(stateOid, [row(5, 3)], null, {

@@ -72,7 +72,7 @@ export class FcUnspentUlbRowSnapshot {
   @Prop({ type: Number, default: null })
   unspentAmount!: number | null;
 
-  // Whole Rupees only — same @IsInt()/@Min(1) enforcement as unspentAmount on
+  // Whole Rupees only — @IsInt()/@Min(0) (0 allowed, unlike unspentAmount) on
   // FcUnspentUlbRowInputDto. It never participates in allocationPerc; under the NO_UNSPENT_ALLOWED
   // eligibility rule (14th FC years) any balance here also makes the ULB ineligible.
   @Prop({ type: Number, default: null })
