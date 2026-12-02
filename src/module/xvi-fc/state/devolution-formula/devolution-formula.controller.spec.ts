@@ -202,7 +202,7 @@ describe('DevolutionFormulaController', () => {
   it('getErrorSheet resolves state/year via XviFcService and builds the CF_ filename', async () => {
     const result = await controller.getErrorSheet(stateId, yearId, '1', user);
     expect(result.getHeaders().disposition).toBe(
-      'attachment; filename="CF_Andhra-Pradesh_Devolution-formula-error-sheet_2026-27.xlsx"',
+      'attachment; filename="CF_Andhra-Pradesh_Ulb-wise-allocation-error-sheet_2026-27.xlsx"',
     );
   });
 
