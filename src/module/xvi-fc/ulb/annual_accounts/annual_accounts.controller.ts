@@ -58,9 +58,17 @@ export class AnnualAccountsController {
   }
 
   @Get('upload-config/:type')
-  @ApiOperation({ summary: 'Get document upload config (audited or provisional) for a given design year' })
-  getUploadConfig(@Param('type') type: string, @Query('yearId') yearId: string) {
-    return this.annualAccountsService.getUploadConfig(type as 'audited' | 'provisional', yearId);
+  @ApiOperation({
+    summary:
+      'Get document upload config (audited or provisional) for a design year; with ulbId, marks the documents its State is exempt from',
+  })
+  getUploadConfig(
+    @Param('type') type: string,
+    @Query('yearId') yearId: string,
+    @CurrentUser() user: AuthUser,
+    @Query('ulbId') ulbId?: string,
+  ) {
+    return this.annualAccountsService.getUploadConfig(type as 'audited' | 'provisional', yearId, ulbId, user);
   }
 
   @Get('by-ulb/:ulbId/:designYearId')
@@ -91,7 +99,9 @@ export class AnnualAccountsController {
   }
 
   @Get('manual-review-history')
-  @ApiOperation({ summary: "ADMIN's paginated audit trail of all manual-review requests (any status), across all ULBs" })
+  @ApiOperation({
+    summary: "ADMIN's paginated audit trail of all manual-review requests (any status), across all ULBs",
+  })
   listManualReviewRequestHistory(@Query() dto: ManualReviewHistoryQueryDto, @CurrentUser() user: AuthUser) {
     return this.manualReviewService.listManualReviewRequestHistory(dto, user);
   }
@@ -103,7 +113,9 @@ export class AnnualAccountsController {
   }
 
   @Get('manual-review-history/dump')
-  @ApiOperation({ summary: "ADMIN's Excel export of the manual-review history, respecting the same filters as the list" })
+  @ApiOperation({
+    summary: "ADMIN's Excel export of the manual-review history, respecting the same filters as the list",
+  })
   async dumpManualReviewHistory(
     @Query() dto: ManualReviewHistoryQueryDto,
     @CurrentUser() user: AuthUser,
