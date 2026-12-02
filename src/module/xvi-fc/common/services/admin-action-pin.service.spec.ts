@@ -66,6 +66,13 @@ describe('AdminActionPinService', () => {
     await expect(service.assertValid(USER, PIN)).rejects.toThrow('Try again in 15 minutes');
   });
 
+  it('refuses a correct PIN when the lockout started while it was being checked', async () => {
+    redis.ttl.mockResolvedValueOnce(-2).mockResolvedValueOnce(ADMIN_PIN_LOCK_SECONDS);
+
+    await expect(service.assertValid(USER, PIN)).rejects.toThrow('Too many incorrect PINs');
+    expect(redis.del).not.toHaveBeenCalled();
+  });
+
   it('keeps each admin’s wrong tries separate', async () => {
     await expect(service.assertValid(USER, '999999')).rejects.toThrow('4 tries left');
 
