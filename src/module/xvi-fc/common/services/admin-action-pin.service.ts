@@ -42,6 +42,9 @@ export class AdminActionPinService {
 
     const value = (pin ?? '').trim();
     if (PIN_FORMAT.test(value) && (await bcrypt.compare(value, hash))) {
+      // Another request may have hit the lockout while bcrypt ran: the lock wins over a late correct PIN.
+      const lockedNow = await this.redis.ttl(lockKey);
+      if (lockedNow > 0) throw this.lockedError(lockedNow);
       await this.redis.del(failKey);
       return;
     }

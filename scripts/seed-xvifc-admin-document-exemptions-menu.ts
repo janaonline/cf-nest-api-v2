@@ -31,8 +31,10 @@ async function main() {
   await mongoose.connect(uri, { dbName: process.env.MONGO_DB_NAME });
   const menu = mongoose.connection.db!.collection(COLLECTION);
 
+  // Compared as ObjectIds: an id typed in upper case is still the same year.
+  const onlyYear = yearArg ? new mongoose.Types.ObjectId(yearArg) : null;
   const years = (await menu.distinct('year', SCOPE)).filter(
-    (year) => !yearArg || String(year) === yearArg,
+    (year) => !onlyYear || onlyYear.equals(year as mongoose.Types.ObjectId),
   ) as mongoose.Types.ObjectId[];
   console.log(`${years.length} ADMIN menu year(s)${yearArg ? ` (limited to ${yearArg})` : ''}`);
 

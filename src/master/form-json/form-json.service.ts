@@ -11,9 +11,9 @@ import { NamespacedCacheService } from 'src/core/services/redis/namespaced-cache
 const CACHE_NAMESPACE = 'formJson';
 
 /**
- * A raw `data` replace (PATCH form-json/:id) carries each entry's `exemptStateIds` over from the stored entry with
- * the same key when the new entry doesn't mention the field, so editing a form's fields never silently drops the
- * State-wise document exemptions an ADMIN set (TS-1398). An entry that does send `exemptStateIds` keeps its own.
+ * A raw `data` replace (PATCH form-json/:id) never changes State-wise document exemptions (TS-1398): each entry keeps
+ * the `exemptStateIds` stored for its key, and any `exemptStateIds` the request sends is ignored. Exemptions are only
+ * changed through xvi-fc/admin/document-exemptions, which needs the admin security PIN; this route does not.
  */
 function keepExemptStates<T extends { key?: string; exemptStateIds?: string[] }>(
   next: T[],
@@ -22,9 +22,11 @@ function keepExemptStates<T extends { key?: string; exemptStateIds?: string[] }>
   const stored = new Map(
     (previous ?? []).filter((f) => f.exemptStateIds?.length).map((f) => [f.key, f.exemptStateIds]),
   );
-  return next.map((field) =>
-    'exemptStateIds' in field || !stored.has(field.key) ? field : { ...field, exemptStateIds: stored.get(field.key) },
-  );
+  return next.map((field) => {
+    const rest = { ...field };
+    delete rest.exemptStateIds;
+    return stored.has(field.key) ? { ...rest, exemptStateIds: stored.get(field.key) } : rest;
+  });
 }
 
 @Injectable()

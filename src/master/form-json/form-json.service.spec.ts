@@ -225,7 +225,7 @@ describe('FormJsonService', () => {
       expect(updateArg.$set).toEqual({ type: 'updated' });
     });
 
-    it('keeps the stored exemptStateIds of entries a raw data replace does not mention (TS-1398)', async () => {
+    it('never lets a raw data replace change exemptStateIds: stored ones are kept, sent ones ignored (TS-1398)', async () => {
       model.findById.mockReturnValue(
         q({
           _id: 'x',
@@ -243,13 +243,15 @@ describe('FormJsonService', () => {
         data: [
           { key: 'cash-flow', label: 'Cash Flow Statement' },
           { key: 'balance-sheet', label: 'Balance Sheet', exemptStateIds: [] },
+          { key: 'cash-flow-2', label: 'New field', exemptStateIds: ['kl'] },
         ],
       } as any);
 
       const [, updateArg] = model.findByIdAndUpdate.mock.calls[0] as [string, { $set: Record<string, unknown> }];
       expect(updateArg.$set['data']).toEqual([
         { key: 'cash-flow', label: 'Cash Flow Statement', exemptStateIds: ['ka'] },
-        { key: 'balance-sheet', label: 'Balance Sheet', exemptStateIds: [] },
+        { key: 'balance-sheet', label: 'Balance Sheet', exemptStateIds: ['tr'] },
+        { key: 'cash-flow-2', label: 'New field' },
       ]);
     });
 

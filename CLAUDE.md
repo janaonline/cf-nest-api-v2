@@ -67,8 +67,9 @@ npm run seed:xvifc-admin-document-exemptions-menu # Adds "Document Exemptions" (
                                           # (scripts/seed-xvifc-admin-document-exemptions-menu.ts). Idempotent; `-- --dry-run` reports,
                                           # `-- --year <id>` limits to one year. Clear the no-TTL side-menu cache afterwards and run it only
                                           # once the UI route is deployed
-npm run hash:admin-pin -- <6 digits>     # Prints ADMIN_ACTION_PIN_HASH (bcrypt) for the admin security PIN (scripts/hash-admin-pin.ts).
-                                          # Paste it into that server's .env and restart; the PIN itself is never stored
+npm run hash:admin-pin                    # Prints ADMIN_ACTION_PIN_HASH (bcrypt) for the admin security PIN (scripts/hash-admin-pin.ts). The PIN
+                                          # is typed at a hidden prompt (or piped in), never passed as an argument, so it stays out of shell
+                                          # history. Paste the hash into that server's .env and restart; the PIN itself is never stored
 ```
 
 ## Architecture
@@ -348,5 +349,5 @@ Required variables (see `.env` for dev defaults):
 | `BANK_ACCOUNT_ENCRYPTION_KEY` / `BANK_ACCOUNT_HASH_SECRET` | `xvi-fc` ULB bank-account encryption/hashing (`module/xvi-fc/ulb/bank-account`)                                                                                                                                                                                                                          |
 | `MANUAL_REVIEW_NOTIFY_EMAIL`                               | Fixed inbox emailed when a ULB requests manual review of a failed OCR validation (`module/xvi-fc/ulb/annual_accounts`)                                                                                                                                                                                   |
 | `XVIFC_REMINDER_CRONS_ENABLED`                             | Master on/off switch for the 3 dwell-time/summary crons in `module/xvi-fc/common/reminders` — must be exactly `'true'` for their scheduled runs to fire; manual triggers bypass this flag regardless of its value. Does not gate `FormReturnedNotificationService`, which is event-triggered, not a cron |
-| `ADMIN_ACTION_PIN_HASH`                                    | bcrypt hash of the shared 6-digit admin security PIN (`npm run hash:admin-pin -- <pin>`). Required to add/remove a State-wise document exemption (`xvi-fc/common/services/admin-action-pin.service.ts`): unset → those changes are refused (503); 5 wrong PINs in 15 min lock that admin out for 15 min (Redis). Wrong PIN is 422, never 403 |
+| `ADMIN_ACTION_PIN_HASH`                                    | bcrypt hash of the shared 6-digit admin security PIN (`npm run hash:admin-pin`, hidden prompt). Required to add/remove a State-wise document exemption (`xvi-fc/common/services/admin-action-pin.service.ts`): unset → those changes are refused (503); 5 wrong PINs in 15 min lock that admin out for 15 min (Redis). Wrong PIN is 422, never 403 |
 | `CRON_EMAIL_BCC`                                           | BCC'd only on the weekly state summary cron email (`module/xvi-fc/common/reminders/weekly-state-summary.service.ts`) so the team can monitor what's actually being sent. Not applied to the ULB in-progress reminder, the STATE review digest, or any other email (OTP, manual-review decisions, etc.)   |
