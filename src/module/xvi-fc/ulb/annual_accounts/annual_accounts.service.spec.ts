@@ -716,6 +716,18 @@ describe('AnnualAccountsService', () => {
       expect(mockOcrQueue.add).toHaveBeenCalled();
     });
 
+    it('fails closed: a config-read failure refuses the upload instead of treating the document as not exempt', async () => {
+      mockFormJsonService.findActiveByDesignYearAndFormId.mockRejectedValue(new Error('Redis unavailable'));
+      const dto = {
+        ...baseDto,
+        docId: 'cash-flow',
+        s3Key: `xvi-fc/annual-accounts/${ULB_ID}/${YEAR_ID}/auditedData/cash-flow/upload-1.pdf`,
+      };
+
+      await expect(service.confirmUpload(dto as any, baseUser)).rejects.toThrow('Redis unavailable');
+      expect(mockUploadHistoryModel.create as jest.Mock).not.toHaveBeenCalled();
+    });
+
     it('refuses (409) an exempt document before touching S3 or the upload history', async () => {
       mockFormJsonService.findActiveByDesignYearAndFormId.mockResolvedValue({
         data: [{ key: 'cash-flow', required: true, exemptStateIds: [STATE_ID] }],
