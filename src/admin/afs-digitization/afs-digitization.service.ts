@@ -26,7 +26,22 @@ import { ResourcesSectionExcelReportDto } from './dto/resources-section-excel-re
 import { SubmitARDecisionDto } from './dto/submit-ar-decision.dto';
 import { AfsMetricsDataPipeline } from './queries/afs-metrics-data.query';
 import { buildAfsMetricsByYearDocTypePipeline } from './queries/afs-metrics-by-year-doctype.query';
-import { buildProgressResponse, foldByYearDocType, ProgressAggregateRow } from './afs-progress.util';
+import {
+  AfsMetricsByAuditTypePipeline,
+  buildAfsMetricsByAuditYearDocTypePipeline,
+} from './queries/afs-metrics-by-audit-type.query';
+import {
+  AuditTypeAggregateRow,
+  AuditTypeMetricsMap,
+  AuditYearDocTypeMetrics,
+  buildProgressResponse,
+  foldAuditTypeMetrics,
+  foldAuditYearDocTypeMetrics,
+  foldByYearDocType,
+  ProgressAggregateRow,
+  UNIQUENESS_DOC_TYPE,
+  UniquenessRow,
+} from './afs-progress.util';
 import {
   afsCountQuery,
   afsQuery,
@@ -658,13 +673,24 @@ export class AfsDigitizationService {
     };
   }
   async getMetricsAfs(docType: string = 'all') {
-    const [result, byYearRows] = await Promise.all([
+    const [result, byYearRows, auditTypeRows, auditYearDocTypeRows, uniqueness] = await Promise.all([
       this.afsExcelFileModel.aggregate(AfsMetricsDataPipeline).exec(),
       this.afsExcelFileModel
         .aggregate<ProgressAggregateRow>(buildAfsMetricsByYearDocTypePipeline(this.yearModel.collection.name))
         .exec(),
+      this.afsExcelFileModel.aggregate<AuditTypeAggregateRow>(AfsMetricsByAuditTypePipeline).exec(),
+      this.afsExcelFileModel
+        .aggregate<AuditTypeAggregateRow>(buildAfsMetricsByAuditYearDocTypePipeline(this.yearModel.collection.name))
+        .exec(),
+      // Unique-file baseline written by the v3 uniqueness rebuild; total / unique stay null until it exists
+      this.afsMetricModel
+        .findOne({ docType: UNIQUENESS_DOC_TYPE }, { byAuditType: 1, breakdown: 1 })
+        .lean<UniquenessRow>()
+        .exec(),
     ]);
     const byYearDocType = foldByYearDocType(byYearRows ?? []);
+    const auditTypeMetrics = foldAuditTypeMetrics(auditTypeRows ?? [], uniqueness);
+    const auditYearDocTypeMetrics = foldAuditYearDocTypeMetrics(auditYearDocTypeRows ?? [], uniqueness);
 
     const finalMetrics = {
       digitizedFiles: result[0]?.filesDigitized ?? 0,
@@ -679,7 +705,7 @@ export class AfsDigitizationService {
 
     await this.afsMetricModel.updateOne(
       { docType },
-      { $set: { ...finalMetrics, byYearDocType } },
+      { $set: { ...finalMetrics, byYearDocType, auditTypeMetrics, auditYearDocTypeMetrics } },
       { runValidators: true, upsert: true },
     );
 
@@ -688,8 +714,15 @@ export class AfsDigitizationService {
 
   /** Digitized files per year x document type, from the breakdown stored on afs_metrics by getMetricsAfs. */
   async getMetricsProgress(docType: string = 'all') {
-    const metric = await this.afsMetricModel.findOne({ docType }, { byYearDocType: 1, updatedAt: 1 }).lean();
-    return buildProgressResponse(metric?.byYearDocType, (metric as { updatedAt?: Date } | null)?.updatedAt ?? null);
+    const metric = await this.afsMetricModel
+      .findOne({ docType }, { byYearDocType: 1, auditTypeMetrics: 1, auditYearDocTypeMetrics: 1, updatedAt: 1 })
+      .lean();
+    return buildProgressResponse(
+      metric?.byYearDocType,
+      (metric as { updatedAt?: Date } | null)?.updatedAt ?? null,
+      metric?.auditTypeMetrics as AuditTypeMetricsMap | undefined,
+      metric?.auditYearDocTypeMetrics as AuditYearDocTypeMetrics[] | undefined,
+    );
   }
   async getMetrics(docType: string = 'all') {
     const result = await this.afsMetricModel.findOne({ docType }).lean();
