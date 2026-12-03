@@ -4,8 +4,9 @@
  *
  * The same index is declared on UserSchema, so Mongoose autoIndex also tries to build it on startup, but a
  * failure there is only an index event and the app boots without it. Run this once per environment so a
- * failure is visible. Registration also takes a short per-email Redis lock, so it stays safe even while the
- * index is missing; the index is the database-level backstop.
+ * failure is visible. Registration also takes a per-email Redis lock, but that lock lasts 30 seconds
+ * (REGISTER_LOCK_MS) and only covers saves that finish within it; without this index a slower save can still
+ * end in two practitioners sharing an email.
  *
  * Prints the MongoDB version and any existing indexes on `email` first. Before MongoDB 5.0 a second index
  * on `{ email: 1 }` (e.g. a plain `email_1` created by the older app) is refused with IndexOptionsConflict;
@@ -77,7 +78,9 @@ async function main() {
     if (e.codeName === 'IndexOptionsConflict' || e.codeName === 'IndexKeySpecsConflict') {
       console.error(
         'Another index on { email: 1 } already exists and this MongoDB version allows only one. ' +
-          'Registration still stays safe through its Redis lock; decide separately whether to replace that index.',
+          "Until this index exists, registration's per-email Redis lock only protects saves that finish " +
+          'within 30 seconds (REGISTER_LOCK_MS): a slower save can let a second registration for the same ' +
+          'email in, so duplicate practitioner records are possible. Decide whether to replace the other index.',
       );
     }
     process.exitCode = 1;

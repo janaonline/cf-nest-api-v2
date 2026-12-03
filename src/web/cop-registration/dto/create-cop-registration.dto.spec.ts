@@ -15,6 +15,7 @@ const valid = () => ({
   mobile: '98765 43210',
   email: '  Asha@Example.COM ',
   consent: true,
+  consentVersion: '2026-12-02',
   mobileVerificationToken: 'a'.repeat(48),
   emailVerificationToken: 'b'.repeat(48),
 });
@@ -79,6 +80,19 @@ describe('CreateCopRegistrationDto', () => {
     expect(await errorsFor({ ...valid(), yearsOfExperience: 0 })).toEqual([]);
     expect(await errorsFor({ ...valid(), yearsOfExperience: 61 })).toEqual(['yearsOfExperience']);
     expect(await errorsFor({ ...valid(), yearsOfExperience: 2.5 })).toEqual(['yearsOfExperience']);
+  });
+
+  it('accepts a numeric string but not a blank string or a boolean for years of experience', async () => {
+    expect(await errorsFor({ ...valid(), yearsOfExperience: '0' })).toEqual([]);
+    expect(await errorsFor({ ...valid(), yearsOfExperience: '60' })).toEqual([]);
+    expect(await errorsFor({ ...valid(), yearsOfExperience: '' })).toEqual(['yearsOfExperience']);
+    expect(await errorsFor({ ...valid(), yearsOfExperience: '  ' })).toEqual(['yearsOfExperience']);
+    expect(await errorsFor({ ...valid(), yearsOfExperience: false })).toEqual(['yearsOfExperience']);
+    expect(await errorsFor({ ...valid(), yearsOfExperience: true })).toEqual(['yearsOfExperience']);
+  });
+
+  it('requires the consent version the person saw', async () => {
+    expect(await errorsFor({ ...valid(), consentVersion: undefined })).toEqual(['consentVersion']);
   });
 
   it('requires a mobile number that starts with 6 to 9', async () => {

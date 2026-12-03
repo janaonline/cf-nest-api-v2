@@ -96,6 +96,15 @@ export class CopRegistrationService {
   async register(dto: CreateCopRegistrationDto): Promise<{ message: string; status: 'PENDING'; email: string }> {
     const { mobile, email } = dto;
 
+    // The person must have agreed to the current consent wording, so the saved version is the one they saw.
+    if (dto.consentVersion !== COP_CONSENT_VERSION) {
+      throw new BadRequestException({
+        message: COP_MESSAGES.consentChanged,
+        code: COP_ERROR_CODES.CONSENT_CHANGED,
+        data: { fields: ['consent'] },
+      });
+    }
+
     // Cheap check first, so a wrong State does not use up the OTP passes.
     const stateExists = await this.stateModel.exists({ _id: dto.stateId, isActive: { $ne: false } });
     if (!stateExists) {
@@ -173,7 +182,11 @@ export class CopRegistrationService {
           passes.flatMap((p, i) => {
             if (!fields.includes(p.field)) return [];
             const exp = expiresAt[i];
-            return [this.redisService.restoreIfAbsent(p.key, p.token, exp === null ? -1 : exp - Date.now())];
+            // -1 means "no expiry" to restoreIfAbsent, so use it only for a pass that never expired; an
+            // expiring pass whose time has run out is not restored at all.
+            if (exp === null) return [this.redisService.restoreIfAbsent(p.key, p.token, -1)];
+            const remainingMs = exp - Date.now();
+            return remainingMs > 0 ? [this.redisService.restoreIfAbsent(p.key, p.token, remainingMs)] : [];
           }),
         );
       } catch (err) {
@@ -197,7 +210,8 @@ export class CopRegistrationService {
       yearsOfExperience: dto.yearsOfExperience,
       ulbsWorkedWith: dto.ulbsWorkedWith,
       workDescription: dto.workDescription,
-      consent: { accepted: true, version: COP_CONSENT_VERSION, at: new Date() },
+      // Checked in register() to equal COP_CONSENT_VERSION: the version of the wording the person agreed to.
+      consent: { accepted: true, version: dto.consentVersion, at: new Date() },
     };
 
     try {
