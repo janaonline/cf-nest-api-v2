@@ -60,7 +60,8 @@ pin alone is not enough: a second return keeps a "signed letter removed" notice 
 letter sections with that reason (`blockedReason`) and shows one banner (`stateFormNotice`): the notice, followed by
 the block reason when another State form fails too, or the block reason alone when there is no notice.
 
-**No ULB is stranded (the last-draft rule).** Once open letters fill every place under the cap, a ULB in no letter
+**No ULB is stranded (the last-draft rule).** Made switchable by ADR 0010 (formjson 26
+`meta.lastLetterNeedsAllUlbs`); this paragraph describes it switched on. Once open letters fill every place under the cap, a ULB in no letter
 can only go into a draft. So the last draft (every place taken, no other draft open) is not submitted while some
 expected ULB is in no letter (`ClaimLetterSubmitService.assertNoUlbLeftOut`; the detail's `isLastPlace`, read with
 `remainingUlbCount` so the page never pairs a fresh flag with an old count). Other drafts

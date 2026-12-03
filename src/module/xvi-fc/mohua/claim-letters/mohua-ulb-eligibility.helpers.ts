@@ -5,7 +5,11 @@ import {
   discretionaryExemptionText,
   FC_UNSPENT_CRITERION_TYPE,
 } from 'src/module/xvi-fc/state/claim-letter/helpers/claim-letter-letter.helpers';
-import { MOHUA_ULB_ELIGIBILITY_NOT_IN_LETTER } from './mohua-claim-letters.constants';
+import {
+  MOHUA_ULB_ELIGIBILITY_EXEMPTION_STATUSES,
+  MOHUA_ULB_ELIGIBILITY_NOT_IN_LETTER,
+  type MohuaUlbEligibilityBucket,
+} from './mohua-claim-letters.constants';
 import type { GetMohuaUlbEligibilityQueryDto } from './mohua-claim-letters-query.dto';
 import type { MohuaUlbEligibilityBatch, MohuaUlbEligibilityBuildRow } from './mohua-claim-letters.types';
 
@@ -29,28 +33,63 @@ export interface LiveConditionCell {
   amount: number | null;
 }
 
+const EXEMPTION_RETURNED = 'Exemption returned';
+
+/** The criterion's request status for this ULB, if it counts on this page: a returned request counts only while the
+ *  condition still fails (as the State's claim letter notes it); once the data passes it is history. */
+function liveExemptionStatus(criterion: ClaimLetterCriterionDetail, ulbId: string): number | undefined {
+  const status = criterion.discretionaryExemptions.get(ulbId);
+  if (status === FORM_STATUS.RETURNED_BY_MOHUA && criterion.buckets.get(ulbId) !== 'INELIGIBLE') return undefined;
+  return status;
+}
+
 /**
  * The letter's annexure cell, except that a failed ULB form shows its own status ("Not Started", "In Progress",
  * "Returned by State"...) instead of "No", so the reason is visible. The 14th FC unspent amount comes back as
- * Rupees, with only its exemption note as text.
+ * Rupees, with only its exemption note as text. A returned exemption request still failing, which the letter never
+ * prints, is tagged so the Exemption bucket shows why the ULB is in it.
  */
 export function buildLiveConditionCell(
   criterion: ClaimLetterCriterionDetail,
   ulbId: string,
   unspentRupees: number,
 ): LiveConditionCell {
+  const exemptionStatus = liveExemptionStatus(criterion, ulbId);
+  const returned = exemptionStatus === FORM_STATUS.RETURNED_BY_MOHUA;
   if (criterion.type === FC_UNSPENT_CRITERION_TYPE) {
     return {
-      text: discretionaryExemptionText(criterion.discretionaryExemptions.get(ulbId)) ?? '',
+      text: returned ? EXEMPTION_RETURNED : (discretionaryExemptionText(exemptionStatus) ?? ''),
       amount: unspentRupees,
     };
   }
   const evidence = criterion.formEvidence.get(ulbId);
+  let text: string;
   if (evidence?.bucket === 'INELIGIBLE') {
     const status = evidence.statusAtEvaluation ?? FORM_STATUS.NOT_STARTED;
-    return { text: LIVE_STATUS_LABELS[status] ?? getFormStatusLabel(status), amount: null };
+    text = LIVE_STATUS_LABELS[status] ?? getFormStatusLabel(status);
+  } else {
+    text = buildAnnexureCell(criterion, ulbId, unspentRupees);
   }
-  return { text: buildAnnexureCell(criterion, ulbId, unspentRupees), amount: null };
+  return { text: returned ? `${text} (${EXEMPTION_RETURNED.toLowerCase()})` : text, amount: null };
+}
+
+/** Distinct exemption request statuses for one ULB across the conditions, ascending; others (e.g. a draft) and a
+ *  returned request whose condition now passes are left out. */
+export function ulbExemptionStatuses(criteria: readonly ClaimLetterCriterionDetail[], ulbId: string): number[] {
+  const statuses = new Set<number>();
+  for (const c of criteria) {
+    const status = liveExemptionStatus(c, ulbId);
+    if (status !== undefined && MOHUA_ULB_ELIGIBILITY_EXEMPTION_STATUSES.includes(status)) statuses.add(status);
+  }
+  return [...statuses].sort((a, b) => a - b);
+}
+
+/** Any exemption request puts a ULB under Exemption only, so the three buckets add up to the total. */
+export function rowBucket(
+  row: Pick<MohuaUlbEligibilityBuildRow, 'eligible' | 'exemptionStatuses'>,
+): MohuaUlbEligibilityBucket {
+  if (row.exemptionStatuses.length) return 'EXEMPTION';
+  return row.eligible ? 'ELIGIBLE' : 'INELIGIBLE';
 }
 
 /** True when no ULB has a ULB-owned form past Not Started. False when the State has no ULBs or no ULB-owned forms. */
@@ -70,7 +109,7 @@ export interface MohuaUlbEligibilityJoinedRow {
 const matchesBatch = (batch: MohuaUlbEligibilityBatch | null, filter: string): boolean =>
   filter === MOHUA_ULB_ELIGIBILITY_NOT_IN_LETTER ? batch === null : batch?.batchNumber === Number(filter);
 
-/** Search (already regex-escaped) and the four filters. Search covers the name and the code the page shows: the
+/** Search (already regex-escaped) and the filters. Search covers the name and the code the page shows: the
  *  census code, or the SB code when there is none. */
 export function matchesUlbEligibilityQuery(
   { row, batch }: MohuaUlbEligibilityJoinedRow,
@@ -78,7 +117,8 @@ export function matchesUlbEligibilityQuery(
   pattern: RegExp | null,
 ): boolean {
   if (pattern && ![row.name, row.censusCode ?? row.sbCode].some((v) => v && pattern.test(v))) return false;
-  if (query.eligibility && (query.eligibility === 'ELIGIBLE') !== row.eligible) return false;
+  if (query.eligibility && rowBucket(row) !== query.eligibility) return false;
+  if (query.exemptionStatus !== undefined && !row.exemptionStatuses.includes(query.exemptionStatus)) return false;
   if (query.batch && !matchesBatch(batch, query.batch)) return false;
   if (query.letterStatus !== undefined && batch?.status !== query.letterStatus) return false;
   if (query.condition && !row.failedConditions.includes(query.condition)) return false;

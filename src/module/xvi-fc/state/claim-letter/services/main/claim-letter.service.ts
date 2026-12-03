@@ -180,6 +180,7 @@ export class ClaimLetterService {
       ulbReadiness,
       remainingUlbCount: remainingUlbIds.length,
       claimAmountEditable: formConfig.claimAmountEditable,
+      lastLetterNeedsAllUlbs: formConfig.lastLetterNeedsAllUlbs,
     };
 
     return xviFcSuccess('Claim letter eligibility summary fetched.', summary);
@@ -223,6 +224,7 @@ export class ClaimLetterService {
       financialOverview,
       remainingUlbCount: remainingUlbIds.length,
       claimAmountEditable: formConfig.claimAmountEditable,
+      lastLetterNeedsAllUlbs: formConfig.lastLetterNeedsAllUlbs,
       varianceLowerPercent: formConfig.varianceLowerPercent,
       varianceUpperPercent: formConfig.varianceUpperPercent,
       canCreate: nextBatchNumber !== null && canPrepare,
@@ -395,6 +397,7 @@ export class ClaimLetterService {
     const letterKeys = new Set(formConfig.letterQuestions.map((q) => q.key));
     summary.questions = formConfig.questions.filter((q) => !letterKeys.has(q.key));
     summary.claimAmountEditable = formConfig.claimAmountEditable;
+    summary.lastLetterNeedsAllUlbs = formConfig.lastLetterNeedsAllUlbs;
     summary.varianceLowerPercent = formConfig.varianceLowerPercent;
     summary.varianceUpperPercent = formConfig.varianceUpperPercent;
     summary.stateName = stateName;

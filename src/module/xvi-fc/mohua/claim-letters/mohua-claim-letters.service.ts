@@ -69,6 +69,7 @@ import {
   stateFormNotReturnableMessage,
 } from './mohua-claim-letters.constants';
 import type { GetMohuaClaimLetterUlbsQueryDto } from './mohua-claim-letters-query.dto';
+import { MohuaUlbEligibilityService } from './mohua-ulb-eligibility.service';
 import type {
   MohuaClaimLetterDetail,
   MohuaClaimLetterListItem,
@@ -185,6 +186,7 @@ export class MohuaClaimLettersService {
     @InjectModel(OmUlb.name) private readonly omUlbModel: Model<OmUlb>,
     private readonly returnNotifications: FormReturnedNotificationService,
     private readonly undoEligibility: PmuUndoEligibilityService,
+    private readonly ulbEligibility: MohuaUlbEligibilityService,
   ) {}
 
   /**
@@ -492,6 +494,8 @@ export class MohuaClaimLettersService {
       await session.endSession();
     }
 
+    // The exemptions approved with the letter change the State's ULB Eligibility page.
+    this.ulbEligibility.clearCache(String(batch.state), String(batch.year));
     return this.getClaimLetter(claimLetterId);
   }
 
@@ -706,6 +710,8 @@ export class MohuaClaimLettersService {
       await session.endSession();
     }
 
+    // Reopened forms and returned exemptions change the State's ULB Eligibility page.
+    this.ulbEligibility.clearCache(String(batch.state), String(batch.year));
     // After commit only: an email never decides whether the return happened.
     await this.notifyReturned(batch, stateRemark, dto.stateFormIds, returnedUlbs, {
       letters: cascaded,

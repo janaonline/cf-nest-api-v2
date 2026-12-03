@@ -532,7 +532,18 @@ export class ClaimLetterDocumentService {
     const slot = (key: ClaimLetterDetailKey, opts?: { bold?: boolean; lead?: string }) =>
       slotRun(key, value(key), CLAIM_LETTER_DETAIL_PLACEHOLDERS[key], opts);
 
-    const annexureMeta: ClaimLetterAnnexure = { title: 'Annexure', columns: annexure.columns, lists: annexure.lists };
+    const annexureMeta: ClaimLetterAnnexure = {
+      title: 'Annexure',
+      // Like the page 1 note: this copy's lists are a snapshot, so say when they were generated.
+      note: para([
+        t(
+          `The Lists of Eligible and Ineligible ULBs were generated on ${annexure.asOn}. ` +
+            "A ULB's eligibility may have changed since.",
+        ),
+      ]),
+      columns: annexure.columns,
+      lists: annexure.lists,
+    };
     return {
       refNo: annexure.refNo,
       stateName: annexure.stateName,
