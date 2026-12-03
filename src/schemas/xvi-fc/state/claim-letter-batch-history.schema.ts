@@ -126,6 +126,11 @@ export class ClaimLetterBatchHistory {
   @Prop({ type: ClaimLetterSubmittedFilesSchema, default: null })
   submittedFiles?: ClaimLetterSubmittedFiles | null;
 
+  // Submit only, with the last-letter rule off: the ULBs in no letter the State confirmed leaving out (ADR 0010).
+  // No default, so other rows don't carry an empty array.
+  @Prop({ type: [MongooseSchema.Types.ObjectId], ref: 'Ulb', default: undefined })
+  ulbsLeftOut?: Types.ObjectId[];
+
   @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'User', required: true })
   changedBy!: Types.ObjectId;
 

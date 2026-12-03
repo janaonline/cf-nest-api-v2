@@ -101,6 +101,7 @@ describe('ClaimLetterFormJsonService', () => {
         letterConfigured: false,
         mergeDocuments: [],
         maxClaimLetters: 3,
+        lastLetterNeedsAllUlbs: true,
       });
     });
 
@@ -109,7 +110,28 @@ describe('ClaimLetterFormJsonService', () => {
         .fn()
         .mockResolvedValue({ ...CLAIM_LETTER_FORM_JSON, meta: { maxClaimLetters: 5 } });
       expect((await service.loadFormConfig(yearId)).maxClaimLetters).toBe(5);
-      expect(await service.loadMaxClaimLetters(yearId)).toBe(5);
+      expect(await service.loadLastLetterRules(yearId)).toEqual({ maxClaimLetters: 5, lastLetterNeedsAllUlbs: true });
+    });
+
+    it('switches the last-letter rule off only on an explicit false (ADR 0010)', async () => {
+      formJsonService['findActiveByDesignYearAndFormId'] = jest
+        .fn()
+        .mockResolvedValue({ ...CLAIM_LETTER_FORM_JSON, meta: { maxClaimLetters: 10, lastLetterNeedsAllUlbs: false } });
+      expect(await service.loadLastLetterRules(yearId)).toEqual({ maxClaimLetters: 10, lastLetterNeedsAllUlbs: false });
+    });
+
+    it.each([
+      ['missing', undefined],
+      ['true', true],
+      ['the string "false"', 'false'],
+      ['0', 0],
+      ['null', null],
+    ])('keeps the last-letter rule on when meta.lastLetterNeedsAllUlbs is %s', async (_label, value) => {
+      formJsonService['findActiveByDesignYearAndFormId'] = jest.fn().mockResolvedValue({
+        ...CLAIM_LETTER_FORM_JSON,
+        meta: value === undefined ? {} : { lastLetterNeedsAllUlbs: value },
+      });
+      expect((await service.loadFormConfig(yearId)).lastLetterNeedsAllUlbs).toBe(true);
     });
 
     it.each([

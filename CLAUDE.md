@@ -150,8 +150,10 @@ src/
 │   │                    # state's first-claim status, installment allocation (half of basic + performance from grantAllocation) and amount claimed, plus a national `overview` (total allocation; claims submitted / under SO review / approved = 5+7 / returned, each with claims, states and amount — released isn't tracked yet); .../state/:stateId/:yearId/:installment — one
 │   │                    # state's letters; .../letter/:id and .../letter/:id/ulbs; .../ulb-eligibility/:stateId/:yearId/:installment — every ULB of a
 │   │                    # State, live: the letter's condition columns (a failed ULB form shows its own status), Eligible / Ineligible (a failed
-│   │                    # ULB condition or no devolution allocation; a failed State condition is a banner) and the letter holding it. The
-│   │                    # condition check is cached 15 min in Redis (`mohuaUlbEligibility:*`, refresh=true rebuilds once the copy is over a minute old; Redis errors fall back to no cache); locks and letters are read
+│   │                    # ULB condition or no devolution allocation; a failed State condition is a banner; the page's toggle adds an
+│   │                    # Exemption bucket for ULBs with an exemption request, see mohua/claim-letters/CLAUDE.md) and the letter holding it. The
+│   │                    # condition check is cached 15 min in Redis (`mohuaUlbEligibility:*`, refresh=true rebuilds once the copy is over a minute old; cleared when
+│   │                    # the SO approves or returns a letter or MoHUA decides an exemption; Redis errors fall back to no cache); locks and letters are read
 │   │                    # live; search, filters and paging run in memory (MohuaUlbEligibilityService). Lists letters at status 15 (under SO review), 16 (returned by the SO),
 │   │                    # 5 (under MoHUA review), 6 (returned by MoHUA) and 7 (acknowledged, read-only) that are READY, not abandoned and not superseded — MOHUA_CLAIM_LETTERS_LISTED_STATUSES;
 │   │                    # each letter row and the letter detail carry its `batchNumber` (1 to formjson 26 `meta.maxClaimLetters`, default 3) and `returnedWith` (the letter whose State-form return also returned it, ADR 0009). A state's letters response also carries a

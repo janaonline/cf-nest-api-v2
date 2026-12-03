@@ -48,7 +48,7 @@ describe('ClaimLetterSubmitService', () => {
   let expectedUlbSetService: { resolve: jest.Mock };
   let historyService: { recordTransition: jest.Mock };
   let letterDetailsService: { assertComplete: jest.Mock };
-  let formJsonService: { loadMaxClaimLetters: jest.Mock };
+  let formJsonService: { loadLastLetterRules: jest.Mock };
   let formStatusService: { assertStateFormsStillReady: jest.Mock };
   let undoEligibility: { touchClaimUndoGuard: jest.Mock };
   let batchUlbModel: { find: jest.Mock };
@@ -81,7 +81,9 @@ describe('ClaimLetterSubmitService', () => {
     expectedUlbSetService = { resolve: jest.fn() };
     historyService = { recordTransition: jest.fn().mockResolvedValue(undefined) };
     letterDetailsService = { assertComplete: jest.fn().mockResolvedValue(undefined) };
-    formJsonService = { loadMaxClaimLetters: jest.fn().mockResolvedValue(3) };
+    formJsonService = {
+      loadLastLetterRules: jest.fn().mockResolvedValue({ maxClaimLetters: 3, lastLetterNeedsAllUlbs: true }),
+    };
     formStatusService = { assertStateFormsStillReady: jest.fn().mockResolvedValue(undefined) };
     undoEligibility = { touchClaimUndoGuard: jest.fn().mockResolvedValue(undefined) };
     batchUlbModel = { find: jest.fn().mockReturnValue(q([])) };
@@ -189,6 +191,7 @@ describe('ClaimLetterSubmitService', () => {
           toStatus: 15,
           actionSource: 'DIRECT_STATE_REVIEW',
           submittedFiles: { signedClaimFile: { path: 'x/signed.pdf' }, finalClaimPdf },
+          ulbsLeftOut: [],
         }),
         session,
       );
@@ -470,18 +473,129 @@ describe('ClaimLetterSubmitService', () => {
       });
 
       it('does not check while a place is still free, by the formjson cap', async () => {
-        formJsonService.loadMaxClaimLetters.mockResolvedValue(5);
+        formJsonService.loadLastLetterRules.mockResolvedValue({ maxClaimLetters: 5, lastLetterNeedsAllUlbs: true });
         batchModel.findOne.mockReturnValue(q({ ...readyParent, batchNumber: 3 }));
         batchModel.findOneAndUpdate.mockReturnValue(q({ ...readyParent, batchNumber: 3, currentFormStatus: 15 }));
 
         const result = await service.submit('x', stateUser, 'reviewed-key');
 
         expect(result.data?.currentFormStatus).toBe(15);
-        expect(formJsonService.loadMaxClaimLetters).toHaveBeenCalledWith(String(yearId));
+        expect(formJsonService.loadLastLetterRules).toHaveBeenCalledWith(String(yearId));
         expect(expectedUlbSetService.resolve).not.toHaveBeenCalled();
         expect(eligibilityService.resolveRemainingUlbIds).not.toHaveBeenCalled();
         // Open letters are counted twice: the quick check, and again inside the transaction.
         expect(batchModel.find).toHaveBeenCalledTimes(2);
+      });
+
+      it('keeps refusing while the rule is on, even with a confirmed count', async () => {
+        batchModel.findOne.mockReturnValue(q(readyParent));
+        eligibilityService.resolveRemainingUlbIds.mockResolvedValue(['ulb-2']);
+
+        const err = await service
+          .submit('x', stateUser, 'reviewed-key', undefined, undefined, 2)
+          .catch((e: unknown) => e);
+
+        expect(err).toBeInstanceOf(BadRequestException);
+        expect((err as BadRequestException).message).toBe(leftOutMessage);
+      });
+
+      describe('with the rule switched off in formjson (ADR 0010)', () => {
+        const [alpha, beta, gamma] = [new Types.ObjectId(), new Types.ObjectId(), new Types.ObjectId()];
+
+        beforeEach(() => {
+          formJsonService.loadLastLetterRules.mockResolvedValue({ maxClaimLetters: 3, lastLetterNeedsAllUlbs: false });
+          batchModel.findOne.mockReturnValue(q(readyParent));
+          expectedUlbSetService.resolve.mockResolvedValue([
+            { ulbId: String(alpha), name: 'Alpha ULB' },
+            { ulbId: String(beta), name: 'Beta ULB' },
+            { ulbId: String(gamma), name: 'Gamma ULB' },
+          ]);
+          eligibilityService.resolveRemainingUlbIds.mockResolvedValue([String(beta)]);
+        });
+
+        it('asks for the confirmation, naming the ULBs that would be left with no place', async () => {
+          const err = await service.submit('x', stateUser, 'reviewed-key').catch((e: unknown) => e);
+
+          expect(err).toBeInstanceOf(ConflictException);
+          expect((err as ConflictException).getResponse()).toEqual({
+            message:
+              'All 3 claim letters for this installment are in use and this is the last draft. 1 ULB is in no ' +
+              'claim letter: Beta ULB. If you submit without it, it will have no place for this installment ' +
+              'unless a letter is returned. Confirm to submit.',
+            code: 'ULBS_LEFT_OUT_NOT_CONFIRMED',
+          });
+          expect(connection.startSession).not.toHaveBeenCalled();
+        });
+
+        it('asks again when more ULBs are left out than the State confirmed', async () => {
+          eligibilityService.resolveRemainingUlbIds.mockResolvedValue([String(beta), String(gamma)]);
+
+          const err = await service
+            .submit('x', stateUser, 'reviewed-key', undefined, undefined, 1)
+            .catch((e: unknown) => e);
+
+          expect(err).toBeInstanceOf(ConflictException);
+          expect((err as ConflictException).getResponse()).toEqual(
+            expect.objectContaining({
+              message: expect.stringContaining('2 ULBs are in no claim letter: Beta ULB, Gamma ULB.') as unknown,
+              code: 'ULBS_LEFT_OUT_NOT_CONFIRMED',
+            }),
+          );
+          expect(batchModel.findOneAndUpdate).not.toHaveBeenCalled();
+        });
+
+        it('submits once the State confirms the count, and records the ULBs left out on the history row', async () => {
+          batchModel.findOneAndUpdate.mockReturnValue(q({ ...readyParent, currentFormStatus: 15 }));
+
+          const result = await service.submit('x', stateUser, 'reviewed-key', undefined, undefined, 1);
+
+          expect(result.data?.currentFormStatus).toBe(15);
+          expect(historyService.recordTransition).toHaveBeenCalledWith(
+            expect.objectContaining({ toStatus: 15, ulbsLeftOut: [beta] }),
+            session,
+          );
+        });
+
+        it('submits when fewer ULBs are left out than the State confirmed', async () => {
+          batchModel.findOneAndUpdate.mockReturnValue(q({ ...readyParent, currentFormStatus: 15 }));
+
+          const result = await service.submit('x', stateUser, 'reviewed-key', undefined, undefined, 3);
+
+          expect(result.data?.currentFormStatus).toBe(15);
+          expect(historyService.recordTransition).toHaveBeenCalledWith(
+            expect.objectContaining({ ulbsLeftOut: [beta] }),
+            session,
+          );
+        });
+
+        it('uses the confirmed count inside the transaction when this became the last draft only there', async () => {
+          batchModel.find.mockReturnValueOnce(q(openLetters(2, 15))).mockReturnValueOnce(q(openLetters(15, 15)));
+          batchModel.findOneAndUpdate.mockReturnValue(q({ ...readyParent, currentFormStatus: 15 }));
+          eligibilityService.resolveRemainingUlbIds.mockResolvedValue([String(beta), String(gamma)]);
+
+          const result = await service.submit('x', stateUser, 'reviewed-key', undefined, undefined, 2);
+
+          expect(result.data?.currentFormStatus).toBe(15);
+          // The check before the transaction saw another draft open, so only the one inside it read the ULBs.
+          expect(eligibilityService.resolveRemainingUlbIds).toHaveBeenCalledTimes(1);
+          expect(historyService.recordTransition).toHaveBeenCalledWith(
+            expect.objectContaining({ ulbsLeftOut: [beta, gamma] }),
+            session,
+          );
+        });
+
+        it('asks inside the transaction when another draft was submitted meanwhile, making this the last', async () => {
+          batchModel.find.mockReturnValueOnce(q(openLetters(2, 15))).mockReturnValueOnce(q(openLetters(15, 15)));
+
+          const err = await service.submit('x', stateUser, 'reviewed-key').catch((e: unknown) => e);
+
+          expect(err).toBeInstanceOf(ConflictException);
+          expect((err as ConflictException).getResponse()).toEqual(
+            expect.objectContaining({ code: 'ULBS_LEFT_OUT_NOT_CONFIRMED' }),
+          );
+          expect(session.abortTransaction).toHaveBeenCalled();
+          expect(batchModel.findOneAndUpdate).not.toHaveBeenCalled();
+        });
       });
     });
   });

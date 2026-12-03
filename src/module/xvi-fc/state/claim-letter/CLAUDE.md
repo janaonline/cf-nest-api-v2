@@ -26,6 +26,10 @@ Each decision below is cited from several files; read the ADR, not just the loca
 - [docs/adr/0009-parallel-claim-letters.md](docs/adr/0009-parallel-claim-letters.md) - several letters in draft and under
   review at once, up to formjson 26 `meta.maxClaimLetters`; what a State form return does to the other letters; the
   last-letter rule; one State's submits and SO decisions one at a time.
+- [docs/adr/0010-last-letter-rule-switch.md](docs/adr/0010-last-letter-rule-switch.md) - formjson 26
+  `meta.lastLetterNeedsAllUlbs` (on unless `false`) switches the last-letter rule off; then the last draft submits
+  with the State's confirmation (`confirmedUlbsLeftOut`, the count it was warned about; more left out is a 409
+  `ULBS_LEFT_OUT_NOT_CONFIRMED`), and the history row keeps the ULBs left out (`ulbsLeftOut`).
 
 ## Layout
 
@@ -94,7 +98,8 @@ Each decision below is cited from several files; read the ADR, not just the loca
 - `services/form-json/` - this feature's own formjson (formId 26, `CLAIM_LETTER_FORM_ID`): the
   `signedClaimFile` field, the claim-amount switch `meta.claimAmountEditable` (off unless `true`; ADR 0006) with its claimed-vs-allocated band (`meta.varianceLowerPercent` / `varianceUpperPercent`, else
   `CLAIM_LETTER_VARIANCE_*_PERCENT`, used only while the switch is on), `meta.letterDetailKeys`,
-  `meta.letterDetailSkipPrefill` and `meta.mergeDocuments`. Invalid entries are logged and skipped.
+  `meta.letterDetailSkipPrefill`, `meta.mergeDocuments`, `meta.maxClaimLetters` and `meta.lastLetterNeedsAllUlbs`
+  (ADR 0010). Invalid entries are logged and skipped.
   `loadFormConfig` fetches the document once per call and derives all of it; never add a second
   fetch for another part of the same document.
 - `helpers/` - pure functions (amount arithmetic, content hash, summary mapping, permissions, letter
@@ -134,6 +139,9 @@ two can never disagree; the frontend renders the backend's text verbatim.
   (`mohua/claim-letters/mohua-ulb-eligibility.helpers.ts`).
 - Dates the State picks are stored as UTC-midnight ISO strings and printed "07 Oct 2026" with UTC
   getters (fixed month names, no locale); the as-on stamp is IST ("07 Oct 2026, 14:30").
+- Each copy prints its own as-on stamp twice: the page 1 note (Row J and the ineligible list) and the annexure's
+  `note` above the first list (both lists). The preview's stamp is its cached build, the .docx's its download; the
+  MoHUA OM copies only the lists and prints its own footnote.
 - Names: each one names the State, FY, installment and batch. `fileBaseName` is
   `CF_TR_2026-27_1-1`, the printed Ref No `CL/TR/2026-27/1-1`, and the .docx, the final PDF download
   and its stored `originalName` `CF_Tripura_Claim-letter-1-1_2026-27`. A letter built in a slot a returned

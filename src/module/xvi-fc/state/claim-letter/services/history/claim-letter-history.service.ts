@@ -26,6 +26,8 @@ export interface RecordClaimLetterTransitionInput {
   reason?: string | null;
   /** Submit only. */
   submittedFiles?: ClaimLetterSubmittedFiles | null;
+  /** Submit only: the ULBs the State confirmed leaving with no place (ADR 0010); stored only when non-empty. */
+  ulbsLeftOut?: Types.ObjectId[];
   /** SO return only: each form or row it reopened, with the SO's remark. */
   rejectedSourceRefs?: ClaimLetterRejectedSourceRef[];
   changedBy: Types.ObjectId;
@@ -63,6 +65,7 @@ export class ClaimLetterHistoryService {
         actionSource: input.actionSource,
         reason: input.reason ?? null,
         submittedFiles: input.submittedFiles ?? null,
+        ...(input.ulbsLeftOut?.length ? { ulbsLeftOut: input.ulbsLeftOut } : {}),
         rejectedSourceRefs: input.rejectedSourceRefs ?? [],
         changedBy: input.changedBy,
         requestId: input.requestId,
