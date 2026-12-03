@@ -24,6 +24,13 @@ export class AfsMetric {
   @Prop({ type: Number, default: 0 })
   failedPages: number;
 
+  /**
+   * docType 'all': digitized files / pages per year and docType, `{ '2023-24': { bal_sheet: { files, pages } } }`.
+   * Counted like `digitizedFiles` (one file per ULB / year / docType); refreshed with it by GET metrics-afs.
+   */
+  @Prop({ type: Object })
+  byYearDocType?: Record<string, Record<string, { files: number; pages: number }>>;
+
   /** Digitization v3 only (docType 'v3'): files that have entered the v3 pipeline */
   @Prop({ type: Number, default: 0 })
   totalFiles: number;
