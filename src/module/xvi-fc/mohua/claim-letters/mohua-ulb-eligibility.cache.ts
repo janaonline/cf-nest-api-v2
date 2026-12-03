@@ -27,13 +27,16 @@ function generationKey(cacheKey: string): string {
   return `${cacheKey}:gen`;
 }
 
-/** `null` when never cleared, or when Redis fails (logged). */
-export async function readMohuaUlbEligibilityGeneration(redis: RedisService, cacheKey: string): Promise<string | null> {
+/** `null` when never cleared; `undefined` when Redis fails (logged), which the caller must treat as a change. */
+export async function readMohuaUlbEligibilityGeneration(
+  redis: RedisService,
+  cacheKey: string,
+): Promise<string | null | undefined> {
   try {
     return await redis.get(generationKey(cacheKey));
   } catch (error) {
     logger.warn(`ULB eligibility generation read failed for ${cacheKey}: ${(error as Error).message}`);
-    return null;
+    return undefined;
   }
 }
 

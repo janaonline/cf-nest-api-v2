@@ -171,7 +171,8 @@ export class MohuaUlbEligibilityService {
   /**
    * The generation is read before the build's queries start. A clear while it runs (on any instance) bumps it, so the
    * build's older rows are returned but not cached, and later requests start a new build rather than join this one. A
-   * clear between the check and the write is caught by the second check, which drops what was written.
+   * clear between the check and the write is caught by the second check, which drops what was written. A failed
+   * generation read counts as a change, since it can't tell "never cleared" from "just cleared".
    */
   private async getBuild(stateId: string, yearId: string, refresh: boolean): Promise<MohuaUlbEligibilityBuild> {
     const key = mohuaUlbEligibilityCacheKey(this.env, stateId, yearId);
@@ -183,7 +184,10 @@ export class MohuaUlbEligibilityService {
     const runKey = `${key}#${generation ?? ''}`;
     let pending = this.builds.get(runKey);
     if (!pending) {
-      const unchanged = async () => (await readMohuaUlbEligibilityGeneration(this.redis, key)) === generation;
+      const unchanged = async () => {
+        const now = await readMohuaUlbEligibilityGeneration(this.redis, key);
+        return now !== undefined && now === generation;
+      };
       pending = this.build(stateId, yearId)
         .then(async (built) => {
           if (await unchanged()) {

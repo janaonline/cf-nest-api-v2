@@ -57,12 +57,15 @@ describe('MoHUA ULB eligibility cache', () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('Redis down'));
   });
 
-  it('reads the generation, and treats a Redis failure as unknown', async () => {
+  it('reads the generation: null when never cleared, undefined (not null) when Redis fails', async () => {
     redis.get.mockResolvedValueOnce('3');
     await expect(readMohuaUlbEligibilityGeneration(redis as never, KEY)).resolves.toBe('3');
     expect(redis.get).toHaveBeenCalledWith(`${KEY}:gen`);
 
-    redis.get.mockRejectedValueOnce(new Error('Redis down'));
+    redis.get.mockResolvedValueOnce(null);
     await expect(readMohuaUlbEligibilityGeneration(redis as never, KEY)).resolves.toBeNull();
+
+    redis.get.mockRejectedValueOnce(new Error('Redis down'));
+    await expect(readMohuaUlbEligibilityGeneration(redis as never, KEY)).resolves.toBeUndefined();
   });
 });
