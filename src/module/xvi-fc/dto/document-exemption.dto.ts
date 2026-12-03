@@ -1,6 +1,8 @@
 import { BadRequestException } from '@nestjs/common';
-import { ApiProperty } from '@nestjs/swagger';
-import { IsBoolean, IsMongoId, IsString, Matches } from 'class-validator';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Type } from 'class-transformer';
+import { IsBoolean, IsMongoId, IsOptional, IsString, Matches, ValidateNested } from 'class-validator';
+import { XviFcFileRefDto } from '../common/dto/xvi-fc-file-ref.dto';
 
 /**
  * State-wise document exemptions (TS-1398): an ADMIN marks which States' ULBs need not upload a given Audited
@@ -8,6 +10,9 @@ import { IsBoolean, IsMongoId, IsString, Matches } from 'class-validator';
  * formjson `data[]` entry.
  */
 export const EXEMPTABLE_FORM_IDS: readonly number[] = [30, 31];
+
+/** The approval letter attached to an exemption: one PDF, at most 5 MB. */
+export const EXEMPTION_LETTER_MAX_SIZE_KB = 5 * 1024;
 
 export function assertExemptableForm(formId: number): void {
   if (!EXEMPTABLE_FORM_IDS.includes(formId)) {
@@ -23,6 +28,8 @@ export interface DocumentExemptionRow {
   label: string;
   required: boolean;
   exemptStateIds: string[];
+  /** The approval letter of each exempt State that has one, keyed by State id; `url` is a short-lived signed link. */
+  letters: Record<string, { name: string; url: string; sizeKb: number }>;
 }
 
 /**
@@ -42,4 +49,13 @@ export class SetDocumentExemptionDto {
   @IsString()
   @Matches(/^\d{6}$/, { message: 'Enter the 6-digit security PIN.' })
   pin!: string;
+
+  @ApiPropertyOptional({
+    description: "MoHUA's approval letter (PDF, max 5 MB), already uploaded via POST file/signed-url. Required to add.",
+    type: XviFcFileRefDto,
+  })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => XviFcFileRefDto)
+  letter?: XviFcFileRefDto;
 }
