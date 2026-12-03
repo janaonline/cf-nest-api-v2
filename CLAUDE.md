@@ -58,6 +58,12 @@ npm run seed:xvifc-mohua-claims-menu      # Adds a "Grant Management" group (aft
                                           # `-- --year <id>` limits to one year. Clear the no-TTL side-menu cache afterwards
                                           # (DELETE xvi-fc/admin/cache/side-menu) and run it only once the UI route is deployed.
                                           # `-- --role MOHUA_PMU` adds the same row to the PMU sidebar (read-only page)
+npm run migrate:cop-practitioner-email-index # Builds the `practitioner_email_unique` partial unique index on users (no two
+                                          # non-deleted PRACTITIONER users share an email; scripts/create-practitioner-email-index.ts).
+                                          # Prints the MongoDB version and existing email indexes, refuses if practitioners already
+                                          # share an email, and exits non-zero if MongoDB rejects the index (e.g. IndexOptionsConflict
+                                          # before 5.0 when another { email: 1 } index exists). Run once per environment; re-runnable;
+                                          # `-- --dry-run` reports only. Registration stays safe without it (per-email Redis lock)
 npm run seed:xvifc-mohua-om-menu          # Adds an "OM Generation" group (after Grant Management) with "Generate OM" and "OM Generation
                                           # History" to the MoHUA sidebar for every MoHUA menu year (scripts/seed-xvifc-mohua-om-menu.ts).
                                           # Idempotent; `-- --dry-run` reports, `-- --year <id>` limits to one year. Clear the no-TTL
@@ -294,16 +300,23 @@ src/
 │                          # (RedisService.claimAll, a Lua script that returns their remaining TTLs), so concurrent submits
 │                          # cannot reuse a pass and nobody without the token can use a verified contact. If the save then
 │                          # fails, the passes not at fault go back via RedisService.restoreIfAbsent (SET NX with the TTL
-│                          # left, never overwriting a newer pass). The `practitioner_email_unique` partial unique index
-│                          # (users.email, role PRACTITIONER, not deleted) stops two practitioners sharing an email.
-│                          # *-verify sends are capped per 24 h per caller IP + contact (OTP_DAILY_CAP, default 10, so a
-│                          # stranger cannot use up someone's own quota) and per contact from all callers
-│                          # (OTP_DAILY_CONTACT_CAP, default 30, bounds flooding one inbox/number), both via
+│                          # left, never overwriting a newer pass; a failed restore is logged, never thrown). One
+│                          # registration per email runs at a time (Redis lock `cop:register-lock:{email}`, 30 s, else 409
+│                          # COP_REGISTRATION_IN_PROGRESS), so two can never save the same email; the
+│                          # `practitioner_email_unique` partial unique index (users.email, role PRACTITIONER, not deleted)
+│                          # is the DB backstop — build it with `npm run migrate:cop-practitioner-email-index`.
+│                          # *-verify OTPs keep their state, cooldown, resend count and lockout per caller IP + contact,
+│                          # so a stranger cannot cancel, rate-limit or lock out someone's own OTP (verify must come from
+│                          # the same IP as the send). Sends are also capped per 24 h per caller IP + contact
+│                          # (OTP_DAILY_CAP, default 10) and per contact from all callers (OTP_DAILY_CONTACT_CAP, default
+│                          # 30, bounds flooding one inbox/number; only real sends count), both via
 │                          # RedisService.incrWithTtl. Submit checks both tokens (read-only) before anything else, so it
 │                          # never reveals whether a contact is registered to a caller without both passes. A mobile already in `mobile` on ANY
 │                          # user (deleted too — unique index), or in censusCode/sbCode/a contact-number field of a
-│                          # non-deleted user (what OTP login resolves a number against), or an email on a non-deleted
-│                          # user returns 409 COP_CONTACT_TAKEN. GET .../options serves the option lists, the State list
+│                          # non-deleted user (what OTP login resolves a number against), or an email (ignoring case) on a
+│                          # non-deleted user or in a deleted user's `originalEmail` returns 409 COP_CONTACT_TAKEN.
+│                          # PRACTITIONER cannot be given through user CRUD (ADMIN_ASSIGNABLE_ROLES), and auth/check-user
+│                          # always returns loginFlow OTP for it (it has no usable password). GET .../options serves the option lists, the State list
 │                          # (UTs included) and the field limits; POST .../check-availability answers only for contacts
 │                          # sent with their verificationToken (no probing other people's contacts) and does not use up
 │                          # the pass. "Other" qualification requires `qualificationOther`. MoHUA review is not built yet

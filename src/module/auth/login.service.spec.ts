@@ -40,6 +40,9 @@ const mockLoginUser = {
 
 const mockUsersRepository = {
   findByIdentifierWithSensitiveFields: jest.fn(),
+  findByEmail: jest.fn(),
+  findByMobile: jest.fn(),
+  findByCensusOrSbCode: jest.fn(),
   updateRefreshToken: jest.fn(),
   updateLastLogin: jest.fn(),
   resetLoginAttempts: jest.fn(),
@@ -134,6 +137,31 @@ describe('LoginService', () => {
 
   it('should be defined', () => {
     expect(service).toBeDefined();
+  });
+
+  describe('checkUser()', () => {
+    const user = (over: Record<string, unknown>) => ({
+      ...mockLoginUser,
+      mobile: '9876543210',
+      isXVIFCProfileVerified: false,
+      ...over,
+    });
+
+    it('sends a practitioner to OTP sign-in even by email, as it has no usable password', async () => {
+      mockUsersRepository.findByEmail.mockResolvedValue(user({ role: 'PRACTITIONER', status: 'APPROVED' }));
+
+      const result = await service.checkUser({ identifier: 'asha@example.com' } as never);
+
+      expect(result.loginFlow).toBe('OTP');
+    });
+
+    it('still sends any other user signing in by email to the password flow', async () => {
+      mockUsersRepository.findByEmail.mockResolvedValue(user({ role: 'STATE', status: 'APPROVED' }));
+
+      const result = await service.checkUser({ identifier: 'state@example.com' } as never);
+
+      expect(result.loginFlow).toBe('PASSWORD');
+    });
   });
 
   describe('login()', () => {

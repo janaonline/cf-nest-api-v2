@@ -516,16 +516,51 @@ describe('OtpService', () => {
   // ─── Contact-verify OTPs (mobile-verify / email-verify) ─────────────────────
 
   describe('contact-verify OTPs', () => {
-    it('sends an email-verify OTP to an email with no user, without looking one up', async () => {
-      const result = await service.sendOtp({ identifier: 'new.person@example.com', purpose: 'email-verify' });
+    it('sends an email-verify OTP to an email with no user, keeping its state per caller IP + contact', async () => {
+      const result = await service.sendOtp(
+        { identifier: 'new.person@example.com', purpose: 'email-verify' },
+        '203.0.113.5',
+      );
 
       expect(mockUsersRepository.findByIdentifier).not.toHaveBeenCalled();
       expect(result).toEqual({ success: true, message: 'OTP sent successfully', email: 'ne********@example.com' });
       expect(mockRedisService.set).toHaveBeenCalledWith(
-        'otp:state:email-verify:new.person@example.com',
+        'otp:state:email-verify:203.0.113.5|new.person@example.com',
         expect.objectContaining({ purpose: 'email-verify', resendCount: 1 }),
         300,
       );
+      expect(mockRedisService.set).toHaveBeenCalledWith(
+        'otp:cooldown:email-verify:203.0.113.5|new.person@example.com',
+        '1',
+        30,
+      );
+    });
+
+    it("ignores another caller's cooldown, resend count and lockout for the same contact", async () => {
+      // A stranger at 198.51.100.7 has hit the cooldown, the resend ceiling and a lockout for this contact.
+      mockRedisService.get.mockImplementation((key: string) =>
+        Promise.resolve(
+          key.includes('198.51.100.7|') ? (key.startsWith('otp:state') ? makeState({ resendCount: 3 }) : '1') : null,
+        ),
+      );
+
+      await expect(
+        service.sendOtp({ identifier: 'victim@example.com', purpose: 'email-verify' }, '203.0.113.5'),
+      ).resolves.toMatchObject({ success: true });
+    });
+
+    it('does not find the OTP when verify comes from a different IP than the send', async () => {
+      mockRedisService.get.mockImplementation((key: string) =>
+        Promise.resolve(key === 'otp:state:mobile-verify:203.0.113.5|9876543210' ? makeState({}) : null),
+      );
+      (bcrypt.compare as jest.Mock).mockResolvedValue(true);
+
+      await expect(
+        service.verifyMobileOtp({ identifier: '9876543210', otp: '1111' }, '198.51.100.7'),
+      ).rejects.toMatchObject({ status: 422 });
+      await expect(
+        service.verifyMobileOtp({ identifier: '9876543210', otp: '1111' }, '203.0.113.5'),
+      ).resolves.toMatchObject({ success: true });
     });
 
     it.each([
@@ -561,11 +596,11 @@ describe('OtpService', () => {
       );
       (bcrypt.compare as jest.Mock).mockResolvedValue(true);
 
-      const result = await service.verifyEmailOtp({ identifier: 'New.Person@Example.com', otp: '1111' });
+      const result = await service.verifyEmailOtp({ identifier: 'New.Person@Example.com', otp: '1111' }, '203.0.113.5');
 
       expect(result.success).toBe(true);
       expect(result.verificationToken).toMatch(/^[0-9a-f]{48}$/);
-      expect(mockRedisService.del).toHaveBeenCalledWith('otp:state:email-verify:new.person@example.com');
+      expect(mockRedisService.del).toHaveBeenCalledWith('otp:state:email-verify:203.0.113.5|new.person@example.com');
       expect(mockRedisService.set).toHaveBeenCalledWith(
         'otp:verified:email-verify:new.person@example.com',
         result.verificationToken,
@@ -616,6 +651,19 @@ describe('OtpService', () => {
       });
       expect(mockRedisService.ttl).toHaveBeenCalledWith('otp:daily:email-verify:203.0.113.5:new.person@example.com');
       expect(mockRedisService.set).not.toHaveBeenCalled();
+    });
+
+    it("a request refused by the caller's own cap does not count against the contact", async () => {
+      counts(11, 0);
+
+      await expect(
+        service.sendOtp({ identifier: 'new.person@example.com', purpose: 'email-verify' }, '203.0.113.5'),
+      ).rejects.toMatchObject({ status: 429 });
+      expect(mockRedisService.incrWithTtl).toHaveBeenCalledTimes(1);
+      expect(mockRedisService.incrWithTtl).not.toHaveBeenCalledWith(
+        'otp:daily-contact:email-verify:new.person@example.com',
+        expect.anything(),
+      );
     });
 
     it('refuses a 31st OTP to one contact even from a fresh IP, so many IPs cannot flood one inbox', async () => {

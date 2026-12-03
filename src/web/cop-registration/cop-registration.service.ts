@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import * as bcrypt from 'bcrypt';
 import { randomBytes } from 'crypto';
@@ -32,9 +32,16 @@ import { CreateCopRegistrationDto } from './dto/create-cop-registration.dto';
 const MOBILE_PURPOSE = 'mobile-verify';
 const EMAIL_PURPOSE = 'email-verify';
 const PURPOSE_BY_FIELD: Record<CopContactField, string> = { mobile: MOBILE_PURPOSE, email: EMAIL_PURPOSE };
+/** How long one registration may hold its email lock; it is released as soon as the save finishes. */
+const REGISTER_LOCK_MS = 30_000;
+
+/** Matches `value` exactly but ignoring case (older user records may store mixed-case emails). */
+const exactIgnoreCase = (value: string) => new RegExp(`^${value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
 
 @Injectable()
 export class CopRegistrationService {
+  private readonly logger = new Logger(CopRegistrationService.name);
+
   constructor(
     @InjectModel(User.name) private readonly userModel: Model<User>,
     @InjectModel(State.name) private readonly stateModel: Model<State>,
@@ -109,10 +116,40 @@ export class CopRegistrationService {
     const unverified = await this.unverifiedContacts(tokens);
     if (unverified.length) throw this.notVerified(unverified);
 
-    // 2. Then report a taken contact before using up any pass, so the free one stays verified.
+    // 2. One registration per email at a time, from the availability check to the save, so two concurrent
+    //    submits can never both save the same email — whether or not the practitioner_email_unique index
+    //    could be built (users.email has no other unique index).
+    const lockKey = `cop:register-lock:${email}`;
+    const lockToken = await this.redisService.acquireLock(lockKey, REGISTER_LOCK_MS);
+    if (!lockToken) {
+      throw new ConflictException({
+        message: COP_MESSAGES.registrationInProgress,
+        code: COP_ERROR_CODES.REGISTRATION_IN_PROGRESS,
+        data: { fields: ['email'] },
+      });
+    }
+    try {
+      await this.saveRegistration(dto, tokens);
+    } finally {
+      await this.redisService.releaseLock(lockKey, lockToken).catch((err: unknown) => {
+        this.logger.warn(`Could not release ${lockKey} (it expires on its own): ${String(err)}`);
+      });
+    }
+
+    return { message: COP_MESSAGES.received, status: 'PENDING', email };
+  }
+
+  /** Steps 3 to 5 of register(), run while holding the per-email lock. */
+  private async saveRegistration(
+    dto: CreateCopRegistrationDto,
+    tokens: { field: CopContactField; contact: string; token: string }[],
+  ): Promise<void> {
+    const { mobile, email } = dto;
+
+    // 3. Report a taken contact before using up any pass, so the free one stays verified.
     await this.assertContactsAvailable(mobile, email);
 
-    // 3. Use up both passes atomically.
+    // 4. Use up both passes atomically.
     const passes = tokens.map((t) => ({
       field: t.field,
       key: otpVerifiedKey(PURPOSE_BY_FIELD[t.field], t.contact),
@@ -128,17 +165,23 @@ export class CopRegistrationService {
     // When each pass would have expired (null: no expiry), so a restore never extends it.
     const claimedAt = Date.now();
     const expiresAt = ttlsMs.map((ttl) => (ttl === -1 ? null : claimedAt + ttl));
-    // Puts passes back only if nothing newer was written since, for the time they still have left.
-    const restorePasses = (fields: CopContactField[]) =>
-      Promise.all(
-        passes.flatMap((p, i) => {
-          if (!fields.includes(p.field)) return [];
-          const exp = expiresAt[i];
-          return [this.redisService.restoreIfAbsent(p.key, p.token, exp === null ? -1 : exp - Date.now())];
-        }),
-      );
+    // Puts passes back only if nothing newer was written since, for the time they still have left. Best
+    // effort: a failure here is logged and never replaces the error the caller is about to get.
+    const restorePasses = async (fields: CopContactField[]) => {
+      try {
+        await Promise.all(
+          passes.flatMap((p, i) => {
+            if (!fields.includes(p.field)) return [];
+            const exp = expiresAt[i];
+            return [this.redisService.restoreIfAbsent(p.key, p.token, exp === null ? -1 : exp - Date.now())];
+          }),
+        );
+      } catch (err) {
+        this.logger.warn(`Could not give back OTP passes for ${fields.join(', ')}: ${String(err)}`);
+      }
+    };
 
-    // users.password is required, but a practitioner does not sign in yet: store a hash of a random secret
+    // 5. Save. users.password is required, but a practitioner does not sign in yet: store a hash of a random secret
     // nobody knows. The login ticket decides how a practitioner gets a real password.
     const unusablePassword = await bcrypt.hash(randomBytes(32).toString('hex'), 10);
     const qualification = dto.qualification as PractitionerQualification;
@@ -180,11 +223,10 @@ export class CopRegistrationService {
       }
       // Anything else (e.g. the database is down) is not the person's fault: give the passes back so
       // they can submit again without verifying again.
+      this.logger.error(`CoP registration save failed: ${String(err)}`);
       await restorePasses(['mobile', 'email']);
       throw err;
     }
-
-    return { message: COP_MESSAGES.received, status: 'PENDING', email };
   }
 
   // ─── Helpers ────────────────────────────────────────────────────────────────
@@ -221,8 +263,9 @@ export class CopRegistrationService {
    * index and a soft delete keeps the number), or if a user who is not deleted has it in any other field
    * OTP login matches a number against (UsersRepository.resolveByIdentifier): census/SB code or a contact
    * number. Otherwise the new practitioner would take over that account's mobile OTP login. An email is
-   * taken only by a user who is not deleted (a deleted user's email is scrambled), since login resolves a
-   * shared email to one user.
+   * taken, ignoring case (older records may store mixed case), by a user who is not deleted, since login
+   * resolves a shared email to one user, or by a soft-deleted user's `originalEmail` (a delete scrambles
+   * `email` and keeps the real one there, which a reactivation restores).
    */
   private async findTakenContacts(mobile?: string, email?: string): Promise<CopContactField[]> {
     const [mobileTaken, emailTaken] = await Promise.all([
@@ -243,7 +286,14 @@ export class CopRegistrationService {
             ],
           })
         : null,
-      email ? this.userModel.exists({ email, isDeleted: { $ne: true } }) : null,
+      email
+        ? this.userModel.exists({
+            $or: [
+              { email: exactIgnoreCase(email), isDeleted: { $ne: true } },
+              { originalEmail: exactIgnoreCase(email), isDeleted: true },
+            ],
+          })
+        : null,
     ]);
     const taken: CopContactField[] = [];
     if (mobileTaken) taken.push('mobile');
