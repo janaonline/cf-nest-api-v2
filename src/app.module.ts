@@ -18,6 +18,7 @@ import { DataCollectionModule } from './module/data-collection/data-collection.m
 import { UsersModule } from './module/users/users.module';
 import { AfsDigitizationModule } from './admin/afs-digitization/afs-digitization.module';
 import { ReportAnIssueModule } from './web/report-an-issue/report-an-issue.module';
+import { CopRegistrationModule } from './web/cop-registration/cop-registration.module';
 import { ResourcesSectionModule } from './web/resources-section/resources-section.module';
 import { EventsModule } from './admin/events/events.module';
 import { XviFcModule } from './module/xvi-fc/xvi-fc.module';
@@ -118,6 +119,7 @@ function getQueryCaller(): string {
     NodeMailerModule,
     EmailModule,
     ReportAnIssueModule,
+    CopRegistrationModule,
     FileTokenModule,
     EmailDomainValidationModule,
     FileModule,

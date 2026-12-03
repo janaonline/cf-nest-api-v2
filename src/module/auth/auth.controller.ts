@@ -4,6 +4,7 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Ip,
   Logger,
   Param,
   Patch,
@@ -133,8 +134,9 @@ export class AuthController {
   @Throttle({ default: { limit: 5, ttl: 600000 } })
   @ApiOperation({ summary: 'Send OTP via SMS and email (accepts email, census code, or SB code or mobile number)' })
   @ApiResponse({ status: 200, description: 'OTP sent — returns masked mobile and email' })
-  sendOtp(@Body() dto: SendOtpDto) {
-    return this.otpService.sendOtp(dto);
+  // req.ip honours `trust proxy` (main.ts), the same caller identity the IP throttler uses.
+  sendOtp(@Body() dto: SendOtpDto, @Ip() ip: string) {
+    return this.otpService.sendOtp(dto, ip);
   }
 
   @Public()
@@ -152,11 +154,31 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   @Throttle({ default: { limit: 5, ttl: 60000 } })
   @ApiOperation({ summary: 'Verify a mobile-verify OTP without issuing auth tokens' })
-  @ApiResponse({ status: 200, description: 'OTP verified — returns { success: true }' })
+  @ApiResponse({
+    status: 200,
+    description: 'OTP verified — returns { success: true, verificationToken } (one-time proof for a form submit)',
+  })
   @ApiResponse({ status: 422, description: 'Invalid or expired OTP' })
   @ApiResponse({ status: 429, description: 'Too many attempts' })
-  verifyMobileOtp(@Body() dto: VerifyOtpDto) {
-    return this.otpService.verifyMobileOtp(dto);
+  // Must come from the same caller IP as the sendOtp: contact-verify OTPs are kept per caller IP + contact.
+  verifyMobileOtp(@Body() dto: VerifyOtpDto, @Ip() ip: string) {
+    return this.otpService.verifyMobileOtp(dto, ip);
+  }
+
+  @Public()
+  @Post('verifyEmailOtp')
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  @ApiOperation({ summary: 'Verify an email-verify OTP without issuing auth tokens' })
+  @ApiResponse({
+    status: 200,
+    description: 'OTP verified — returns { success: true, verificationToken } (one-time proof for a form submit)',
+  })
+  @ApiResponse({ status: 422, description: 'Invalid or expired OTP' })
+  @ApiResponse({ status: 429, description: 'Too many attempts' })
+  // Must come from the same caller IP as the sendOtp: contact-verify OTPs are kept per caller IP + contact.
+  verifyEmailOtp(@Body() dto: VerifyOtpDto, @Ip() ip: string) {
+    return this.otpService.verifyEmailOtp(dto, ip);
   }
 
   @Patch('set-new-password')
