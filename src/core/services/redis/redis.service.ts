@@ -1,5 +1,6 @@
 import { Injectable, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { randomBytes } from 'crypto';
 import Redis, { Redis as RedisClient } from 'ioredis';
 
 /**
@@ -110,6 +111,21 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     } else if (ttlMs > 0) {
       await this.client.set(key, value, 'PX', ttlMs, 'NX');
     }
+  }
+
+  /**
+   * Takes a short lock: sets `key` to a random token only if it is free, expiring after `ttlMs` so a
+   * crashed holder never blocks for long. Returns the token (pass it to `releaseLock`), or null if taken.
+   */
+  async acquireLock(key: string, ttlMs: number): Promise<string | null> {
+    const token = randomBytes(16).toString('hex');
+    const ok = await this.client.set(key, token, 'PX', ttlMs, 'NX');
+    return ok === 'OK' ? token : null;
+  }
+
+  /** Releases a lock only if it still holds this caller's token (never someone else's after expiry). */
+  async releaseLock(key: string, token: string): Promise<void> {
+    await this.claimAll([key], [token]);
   }
 
   /**

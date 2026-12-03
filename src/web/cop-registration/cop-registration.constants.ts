@@ -11,6 +11,7 @@ export const COP_ERROR_CODES = {
   CONTACT_NOT_VERIFIED: 'COP_CONTACT_NOT_VERIFIED',
   CONTACT_TAKEN: 'COP_CONTACT_TAKEN',
   INVALID_STATE: 'COP_INVALID_STATE',
+  REGISTRATION_IN_PROGRESS: 'COP_REGISTRATION_IN_PROGRESS',
 } as const;
 
 export const COP_MESSAGES = {
@@ -19,6 +20,7 @@ export const COP_MESSAGES = {
   mobileTaken: 'This mobile number is already registered on CityFinance.',
   emailTaken: 'This email address is already registered on CityFinance.',
   invalidState: 'Select a State.',
+  registrationInProgress: 'A registration with this email address is already being saved. Try again in a moment.',
   received: 'Registration received',
 } as const;
 

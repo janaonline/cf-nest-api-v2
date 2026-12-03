@@ -75,6 +75,22 @@ describe('RedisService', () => {
       expect(client.set).not.toHaveBeenCalled();
     });
 
+    it('acquireLock sets a random token only if the key is free, and reports whether it got the lock', async () => {
+      client.set.mockResolvedValueOnce('OK').mockResolvedValueOnce(null);
+
+      const token = await service.acquireLock('lock', 30000);
+      expect(token).toMatch(/^[0-9a-f]{32}$/);
+      expect(client.set).toHaveBeenCalledWith('lock', token, 'PX', 30000, 'NX');
+      await expect(service.acquireLock('lock', 30000)).resolves.toBeNull();
+    });
+
+    it('releaseLock deletes the lock only if it still holds this token', async () => {
+      client.eval.mockResolvedValue([1000]);
+
+      await service.releaseLock('lock', 'tok');
+      expect(client.eval).toHaveBeenCalledWith(expect.stringContaining("redis.call('GET'"), 1, 'lock', 'tok');
+    });
+
     it('incrWithTtl increments and sets the expiry in one script', async () => {
       client.eval.mockResolvedValue(3);
 

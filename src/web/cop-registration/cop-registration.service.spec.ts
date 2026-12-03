@@ -38,7 +38,17 @@ const baseDto = (): CreateCopRegistrationDto => ({
 
 const mockUserModel = { exists: jest.fn(), create: jest.fn() };
 const mockStateModel = { exists: jest.fn(), find: jest.fn() };
-const mockRedis = { valueEquals: jest.fn(), claimAll: jest.fn(), restoreIfAbsent: jest.fn() };
+const mockRedis = {
+  valueEquals: jest.fn(),
+  claimAll: jest.fn(),
+  restoreIfAbsent: jest.fn(),
+  acquireLock: jest.fn(),
+  releaseLock: jest.fn(),
+};
+
+/** Which duplicate check a userModel.exists query is: the email one or the mobile one. */
+const isEmailQuery = (q: Record<string, unknown>) => JSON.stringify(q).includes('originalEmail');
+const isMobileQuery = (q: Record<string, unknown>) => JSON.stringify(q).includes('censusCode');
 /** Remaining TTLs (ms) claimAll reports for the mobile and email passes. */
 const TTLS = [600_000, 900_000];
 
@@ -72,6 +82,9 @@ describe('CopRegistrationService', () => {
     service = module.get(CopRegistrationService);
 
     mockRedis.claimAll.mockResolvedValue(TTLS);
+    mockRedis.acquireLock.mockResolvedValue('lock-token');
+    mockRedis.releaseLock.mockResolvedValue(undefined);
+    mockRedis.restoreIfAbsent.mockResolvedValue(undefined);
     passesHeld({ [MOBILE_KEY]: MOBILE_TOKEN, [EMAIL_KEY]: EMAIL_TOKEN });
     mockUserModel.exists.mockResolvedValue(null);
     mockStateModel.exists.mockResolvedValue({ _id: STATE_ID });
@@ -180,7 +193,9 @@ describe('CopRegistrationService', () => {
     });
 
     it('returns 409 when the mobile number belongs to a user in any field OTP login matches', async () => {
-      mockUserModel.exists.mockImplementation((q: Record<string, unknown>) => Promise.resolve(q['$or'] ? {} : null));
+      mockUserModel.exists.mockImplementation((q: Record<string, unknown>) =>
+        Promise.resolve(isMobileQuery(q) ? {} : null),
+      );
 
       await expect(service.register(baseDto())).rejects.toBeInstanceOf(ConflictException);
       expect(mockUserModel.exists).toHaveBeenCalledWith({
@@ -202,16 +217,30 @@ describe('CopRegistrationService', () => {
     });
 
     it('returns 409 when the email belongs to a user who is not deleted', async () => {
-      mockUserModel.exists.mockImplementation((q: Record<string, unknown>) => Promise.resolve(q['email'] ? {} : null));
+      mockUserModel.exists.mockImplementation((q: Record<string, unknown>) =>
+        Promise.resolve(isEmailQuery(q) ? {} : null),
+      );
 
       await expect(service.register(baseDto())).rejects.toMatchObject({
         response: { code: COP_ERROR_CODES.CONTACT_TAKEN, data: { fields: ['email'] } },
       });
-      expect(mockUserModel.exists).toHaveBeenCalledWith({ email: 'asha@example.com', isDeleted: { $ne: true } });
+      const emailQuery = (mockUserModel.exists.mock.calls as [Record<string, unknown>][])
+        .map(([q]) => q)
+        .find(isEmailQuery)!;
+      const [active, deleted] = emailQuery['$or'] as { email?: RegExp; originalEmail?: RegExp; isDeleted: unknown }[];
+      // Matched ignoring case, so an older record stored as 'Asha@Example.COM' still counts.
+      expect(active.email!.test('Asha@Example.COM')).toBe(true);
+      expect(active.email!.test('xasha@example.com')).toBe(false);
+      expect(active.isDeleted).toEqual({ $ne: true });
+      // A soft-deleted user's real email (kept for reactivation) counts too.
+      expect(deleted.originalEmail!.test('ASHA@example.com')).toBe(true);
+      expect(deleted.isDeleted).toBe(true);
     });
 
     it('reports a taken contact before using up any pass', async () => {
-      mockUserModel.exists.mockImplementation((q: Record<string, unknown>) => Promise.resolve(q['email'] ? {} : null));
+      mockUserModel.exists.mockImplementation((q: Record<string, unknown>) =>
+        Promise.resolve(isEmailQuery(q) ? {} : null),
+      );
 
       await expect(service.register(baseDto())).rejects.toBeInstanceOf(ConflictException);
       expect(mockRedis.claimAll).not.toHaveBeenCalled();
@@ -260,6 +289,54 @@ describe('CopRegistrationService', () => {
 
       await expect(service.register(baseDto())).rejects.toThrow('database down');
       expect(mockRedis.restoreIfAbsent).toHaveBeenCalledWith(MOBILE_KEY, MOBILE_TOKEN, -2000);
+    });
+
+    it('keeps the real save error when giving the passes back also fails', async () => {
+      mockUserModel.create.mockRejectedValue(new Error('mongo timeout'));
+      mockRedis.restoreIfAbsent.mockRejectedValue(new Error('ECONNRESET'));
+
+      await expect(service.register(baseDto())).rejects.toThrow('mongo timeout');
+    });
+
+    it('keeps the 409 on a duplicate key when giving the other pass back fails', async () => {
+      mockUserModel.create.mockRejectedValue(
+        Object.assign(new Error('E11000'), { code: 11000, keyPattern: { mobile: 1 } }),
+      );
+      mockRedis.restoreIfAbsent.mockRejectedValue(new Error('ECONNRESET'));
+
+      await expect(service.register(baseDto())).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('lets only one registration per email run at a time', async () => {
+      mockRedis.acquireLock.mockResolvedValue(null); // another submit for this email holds the lock
+
+      await expect(service.register(baseDto())).rejects.toMatchObject({
+        status: 409,
+        response: { code: COP_ERROR_CODES.REGISTRATION_IN_PROGRESS, data: { fields: ['email'] } },
+      });
+      expect(mockRedis.acquireLock).toHaveBeenCalledWith('cop:register-lock:asha@example.com', 30_000);
+      expect(mockUserModel.exists).not.toHaveBeenCalled();
+      expect(mockRedis.claimAll).not.toHaveBeenCalled();
+    });
+
+    it('takes the email lock only after the tokens check out', async () => {
+      passesHeld({});
+
+      await expect(service.register(baseDto())).rejects.toBeInstanceOf(BadRequestException);
+      expect(mockRedis.acquireLock).not.toHaveBeenCalled();
+    });
+
+    it('releases the email lock after a successful save', async () => {
+      await service.register(baseDto());
+
+      expect(mockRedis.releaseLock).toHaveBeenCalledWith('cop:register-lock:asha@example.com', 'lock-token');
+    });
+
+    it('releases the email lock when the save fails', async () => {
+      mockUserModel.create.mockRejectedValue(new Error('database down'));
+
+      await expect(service.register(baseDto())).rejects.toThrow('database down');
+      expect(mockRedis.releaseLock).toHaveBeenCalledWith('cop:register-lock:asha@example.com', 'lock-token');
     });
   });
 

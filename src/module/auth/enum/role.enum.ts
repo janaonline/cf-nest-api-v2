@@ -27,6 +27,13 @@ export enum Role {
   STATE_VIEWER = 'STATE-VIEWER',
 }
 
+/**
+ * Roles an admin may give a user through the generic user CRUD (create-user / admin-update-user).
+ * PRACTITIONER is left out: only web/cop-registration creates one (with its OTP-verified contacts and
+ * practitionerProfile), and MoHUA's review decides its status.
+ */
+export const ADMIN_ASSIGNABLE_ROLES: Role[] = Object.values(Role).filter((r) => r !== Role.PRACTITIONER);
+
 type UserRole =
   | Role.ADMIN
   | Role.MoHUA

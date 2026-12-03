@@ -60,3 +60,12 @@ export function otpDailyKey(purpose: string, clientIp: string, identifier: strin
 export function otpDailyContactKey(purpose: string, identifier: string): string {
   return `otp:daily-contact:${purpose}:${identifier}`;
 }
+
+/**
+ * The identifier `*-verify` OTPs keep their state, cooldown and lockout under: caller IP + contact. Anyone
+ * can ask for an OTP to any contact, so keying these per caller stops a stranger's requests from
+ * cancelling, rate-limiting or locking out the person's own OTP.
+ */
+export function callerScope(clientIp: string, identifier: string): string {
+  return `${clientIp}|${identifier}`;
+}

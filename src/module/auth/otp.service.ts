@@ -24,6 +24,7 @@ import { AuthResponse } from './types/auth-tokens.type';
 import { generateOtp, getOtpConfig } from './otp/otp.config';
 import {
   OtpState,
+  callerScope,
   normalizeIdentifier,
   otpCooldownKey,
   otpDailyContactKey,
@@ -275,11 +276,14 @@ export class OtpService {
   }
 
   // ─── Contact-verify OTPs (no DB lookup, no auth tokens) ────────────────────
-  // mobile-verify sends by SMS, email-verify by email. Both use the same config, Redis keys, cooldown,
-  // resend cap and lockout as login, plus daily caps per caller IP + contact and per contact (these send
-  // to contacts with no account). A pass stores a random one-time verification token under otpVerifiedKey and returns
-  // it to the caller; a later form submit must present it (see web/cop-registration). Sending an OTP never
-  // touches an existing pass: the token already protects it, and anyone can ask for an OTP to any contact.
+  // mobile-verify sends by SMS, email-verify by email, with the same config (length, TTL, cooldown, resend
+  // cap, lockout) as login. Because anyone can ask for an OTP to any contact, everything about an OTP in
+  // flight (its state, cooldown, resend count and lockout) is kept per caller IP + contact (`callerScope`),
+  // so a stranger's requests can never cancel, rate-limit or lock out the person's own OTP. Two daily caps
+  // also apply (see assertUnderDailyCap). A pass stores a random one-time verification token under
+  // otpVerifiedKey (per contact) and returns it to the caller; a later form submit must present it (see
+  // web/cop-registration). Sending an OTP never touches an existing pass. Verify must come from the same
+  // IP as the send; if the IP changes in between, the person is asked for a new OTP.
 
   private async sendContactVerifyOtp(
     purpose: ContactVerifyPurpose,
@@ -295,14 +299,15 @@ export class OtpService {
       throw new BadRequestException('Please provide a valid email address.');
     }
 
-    await this.assertNotLocked(purpose, id);
-    await this.assertCooldownClear(purpose, id);
+    const scope = callerScope(clientIp, id);
+    await this.assertNotLocked(purpose, scope);
+    await this.assertCooldownClear(purpose, scope);
 
-    const existingState = await this.readOtpState(purpose, id);
+    const existingState = await this.readOtpState(purpose, scope);
     const resendCount = existingState?.resendCount ?? 0;
 
     if (resendCount >= cfg.maxResendAttempts) {
-      const retryAfterSeconds = await this.redisService.ttl(otpStateKey(purpose, id));
+      const retryAfterSeconds = await this.redisService.ttl(otpStateKey(purpose, scope));
       throw new HttpException(
         {
           message: 'Maximum OTP requests reached. Please try again later.',
@@ -330,8 +335,8 @@ export class OtpService {
       verifyAttempts: 0,
     };
 
-    await this.redisService.set(otpStateKey(purpose, id), state, cfg.ttlSeconds);
-    await this.redisService.set(otpCooldownKey(purpose, id), '1', cfg.resendCooldownSeconds);
+    await this.redisService.set(otpStateKey(purpose, scope), state, cfg.ttlSeconds);
+    await this.redisService.set(otpCooldownKey(purpose, scope), '1', cfg.resendCooldownSeconds);
 
     if (cfg.isProduction) {
       if (purpose === 'mobile-verify') await this.sendSms(id, otp);
@@ -345,30 +350,37 @@ export class OtpService {
       : { success: true, message: 'OTP sent successfully', email: this.maskEmail(id) };
   }
 
-  async verifyMobileOtp(dto: VerifyOtpDto): Promise<ContactVerifyResult> {
-    return this.verifyContactOtp('mobile-verify', dto);
+  /** `clientIp` must be the same caller IP the OTP was sent from (req.ip). */
+  async verifyMobileOtp(dto: VerifyOtpDto, clientIp?: string): Promise<ContactVerifyResult> {
+    return this.verifyContactOtp('mobile-verify', dto, clientIp ?? 'unknown');
   }
 
-  async verifyEmailOtp(dto: VerifyOtpDto): Promise<ContactVerifyResult> {
-    return this.verifyContactOtp('email-verify', dto);
+  /** `clientIp` must be the same caller IP the OTP was sent from (req.ip). */
+  async verifyEmailOtp(dto: VerifyOtpDto, clientIp?: string): Promise<ContactVerifyResult> {
+    return this.verifyContactOtp('email-verify', dto, clientIp ?? 'unknown');
   }
 
-  private async verifyContactOtp(purpose: ContactVerifyPurpose, dto: VerifyOtpDto): Promise<ContactVerifyResult> {
+  private async verifyContactOtp(
+    purpose: ContactVerifyPurpose,
+    dto: VerifyOtpDto,
+    clientIp: string,
+  ): Promise<ContactVerifyResult> {
     const id = normalizeIdentifier(dto.identifier);
+    const scope = callerScope(clientIp, id);
     const cfg = getOtpConfig(this.configService);
 
-    await this.assertNotLocked(purpose, id);
+    await this.assertNotLocked(purpose, scope);
 
-    const state = await this.readOtpState(purpose, id);
+    const state = await this.readOtpState(purpose, scope);
     if (!state) throw new HttpException('Invalid or expired OTP', 422);
 
     if (new Date() > new Date(state.expiresAt)) {
-      await this.redisService.del(otpStateKey(purpose, id));
+      await this.redisService.del(otpStateKey(purpose, scope));
       throw new HttpException('Invalid or expired OTP', 422);
     }
 
     if (state.verifyAttempts >= cfg.maxVerifyAttempts) {
-      await this.triggerLock(purpose, id, cfg.lockSeconds);
+      await this.triggerLock(purpose, scope, cfg.lockSeconds);
       throw new HttpException(
         { message: 'Too many attempts. Please request a new OTP.', data: { retryAfterSeconds: cfg.lockSeconds } },
         429,
@@ -380,19 +392,19 @@ export class OtpService {
     if (!valid) {
       state.verifyAttempts += 1;
       if (state.verifyAttempts >= cfg.maxVerifyAttempts) {
-        await this.triggerLock(purpose, id, cfg.lockSeconds);
-        await this.redisService.del(otpStateKey(purpose, id));
+        await this.triggerLock(purpose, scope, cfg.lockSeconds);
+        await this.redisService.del(otpStateKey(purpose, scope));
         throw new HttpException(
           { message: 'Too many attempts. Please request a new OTP.', data: { retryAfterSeconds: cfg.lockSeconds } },
           429,
         );
       }
       const remainingTtl = Math.max(1, Math.ceil((new Date(state.expiresAt).getTime() - Date.now()) / 1000));
-      await this.redisService.set(otpStateKey(purpose, id), state, remainingTtl);
+      await this.redisService.set(otpStateKey(purpose, scope), state, remainingTtl);
       throw new HttpException('Invalid or expired OTP', 422);
     }
 
-    await this.redisService.del(otpStateKey(purpose, id));
+    await this.redisService.del(otpStateKey(purpose, scope));
     // A new pass replaces any earlier one, so only the latest token for this contact works.
     const verificationToken = randomBytes(24).toString('hex');
     await this.redisService.set(otpVerifiedKey(purpose, id), verificationToken, cfg.verifiedTtlSeconds);
@@ -400,12 +412,13 @@ export class OtpService {
   }
 
   /**
-   * Counts this send against two 24-hour caps and refuses with 429 once either is passed:
-   * - per caller IP + contact (OTP_DAILY_CAP, 10): a person's own retries. Keyed per caller, so someone
-   *   else's requests cannot use up that person's quota;
+   * Counts a send that is about to happen against two 24-hour caps; refuses with 429 once either is
+   * passed:
+   * - per caller IP + contact (OTP_DAILY_CAP, 10): a person's own retries;
    * - per contact from all callers (OTP_DAILY_CONTACT_CAP, 30): bounds how many OTPs one inbox or number
-   *   can be sent, even from many IPs. Kept well above the first, so a stranger must send that many OTPs
-   *   to block a contact for a day.
+   *   can be sent, even from many IPs.
+   * The per-contact counter only counts OTPs that are actually sent: a request this caller's own cap
+   * refuses does not raise it. So blocking a contact for a day takes 30 real sends, from at least 3 IPs.
    */
   private async assertUnderDailyCap(
     purpose: ContactVerifyPurpose,
@@ -415,15 +428,17 @@ export class OtpService {
   ): Promise<void> {
     const day = 24 * 60 * 60;
     const callerKey = otpDailyKey(purpose, clientIp, id);
+    const callerCount = await this.redisService.incrWithTtl(callerKey, day);
+    if (callerCount > cfg.dailyCap) throw await this.dailyCapReached(callerKey);
+
     const contactKey = otpDailyContactKey(purpose, id);
-    const [callerCount, contactCount] = await Promise.all([
-      this.redisService.incrWithTtl(callerKey, day),
-      this.redisService.incrWithTtl(contactKey, day),
-    ]);
-    const overKey = callerCount > cfg.dailyCap ? callerKey : contactCount > cfg.dailyContactCap ? contactKey : null;
-    if (!overKey) return;
-    const retryAfterSeconds = await this.redisService.ttl(overKey);
-    throw new HttpException(
+    const contactCount = await this.redisService.incrWithTtl(contactKey, day);
+    if (contactCount > cfg.dailyContactCap) throw await this.dailyCapReached(contactKey);
+  }
+
+  private async dailyCapReached(key: string): Promise<HttpException> {
+    const retryAfterSeconds = await this.redisService.ttl(key);
+    return new HttpException(
       {
         message: 'Too many OTPs were sent to this contact today. Please try again later.',
         code: 'OTP_DAILY_CAP',

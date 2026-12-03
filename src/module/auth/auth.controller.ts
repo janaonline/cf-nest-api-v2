@@ -160,8 +160,9 @@ export class AuthController {
   })
   @ApiResponse({ status: 422, description: 'Invalid or expired OTP' })
   @ApiResponse({ status: 429, description: 'Too many attempts' })
-  verifyMobileOtp(@Body() dto: VerifyOtpDto) {
-    return this.otpService.verifyMobileOtp(dto);
+  // Must come from the same caller IP as the sendOtp: contact-verify OTPs are kept per caller IP + contact.
+  verifyMobileOtp(@Body() dto: VerifyOtpDto, @Ip() ip: string) {
+    return this.otpService.verifyMobileOtp(dto, ip);
   }
 
   @Public()
@@ -175,8 +176,9 @@ export class AuthController {
   })
   @ApiResponse({ status: 422, description: 'Invalid or expired OTP' })
   @ApiResponse({ status: 429, description: 'Too many attempts' })
-  verifyEmailOtp(@Body() dto: VerifyOtpDto) {
-    return this.otpService.verifyEmailOtp(dto);
+  // Must come from the same caller IP as the sendOtp: contact-verify OTPs are kept per caller IP + contact.
+  verifyEmailOtp(@Body() dto: VerifyOtpDto, @Ip() ip: string) {
+    return this.otpService.verifyEmailOtp(dto, ip);
   }
 
   @Patch('set-new-password')
