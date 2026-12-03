@@ -259,6 +259,8 @@ export interface MohuaUlbEligibilityBuildRow {
   eligible: boolean;
   /** Criterion types the ULB fails, plus NO_ALLOCATION. */
   failedConditions: string[];
+  /** Its exemption requests' distinct statuses (5, 6, 7), ascending; any puts the ULB in the Exemption bucket. */
+  exemptionStatuses: number[];
 }
 
 /** A State condition that fails, for the page banner. */
@@ -302,14 +304,20 @@ export interface MohuaUlbEligibilityRow {
   amounts: (number | null)[];
   eligible: boolean;
   failedConditions: string[];
+  exemptionStatuses: number[];
   batch: MohuaUlbEligibilityBatch | null;
 }
 
 /** State-wide counts, before filters. */
 export interface MohuaUlbEligibilityCounts {
   total: number;
+  /** Claimable or not, whatever the exemptions: the page summary's figures. */
   eligible: number;
   ineligible: number;
+  /** The toggle's split: a ULB with any exemption request counts under `exemption` only, so these add up to `total`. */
+  buckets: { eligible: number; exemption: number; ineligible: number };
+  /** ULBs per exemption request status; a ULB with two statuses counts in each. */
+  exemptionStatuses: { status: number; count: number }[];
   inLetter: number;
   notInLetter: number;
   /** Eligible ULBs no letter holds yet, for the page summary. */

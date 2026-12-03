@@ -12,6 +12,7 @@ import type { MohuaUlbEligibilityBuild } from './mohua-claim-letters.types';
 
 const STATE = new Types.ObjectId().toString();
 const YEAR = new Types.ObjectId().toString();
+const CACHE_KEY = `mohuaUlbEligibility:v2:test:${STATE}:${YEAR}:1`;
 const LETTER_1 = new Types.ObjectId();
 const LETTER_3 = new Types.ObjectId();
 
@@ -111,7 +112,7 @@ const chain = <T>(value: T) => {
 
 describe('MohuaUlbEligibilityService', () => {
   let redisStore: Map<string, string>;
-  let redis: { get: jest.Mock; set: jest.Mock };
+  let redis: { get: jest.Mock; set: jest.Mock; del: jest.Mock; incr: jest.Mock; expire: jest.Mock };
   let eligibility: {
     evaluateStateLevelGate: jest.Mock;
     resolveDevolutionAllocations: jest.Mock;
@@ -131,6 +132,16 @@ describe('MohuaUlbEligibilityService', () => {
         redisStore.set(key, value);
         return Promise.resolve('OK');
       }),
+      del: jest.fn((key: string) => {
+        redisStore.delete(key);
+        return Promise.resolve();
+      }),
+      incr: jest.fn((key: string) => {
+        const next = Number(redisStore.get(key) ?? 0) + 1;
+        redisStore.set(key, String(next));
+        return Promise.resolve(next);
+      }),
+      expire: jest.fn().mockResolvedValue(undefined),
     };
     eligibility = {
       evaluateStateLevelGate: jest.fn().mockResolvedValue({ passed: true, sources: [] }),
@@ -175,6 +186,17 @@ describe('MohuaUlbEligibilityService', () => {
   });
 
   const get = (query = {}) => service.getUlbEligibility(STATE, YEAR, 1, query);
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  /** Holds the next build's condition check until `release` is called. */
+  const holdNextBuild = () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    eligibility.resolveUlbLevelEligibility.mockImplementationOnce(async () => {
+      await held;
+      return { perCriterion: criteria() };
+    });
+    return () => release();
+  };
 
   it('refuses an installment other than 1', async () => {
     await expect(service.getUlbEligibility(STATE, YEAR, 2, {})).rejects.toThrow(NotFoundException);
@@ -182,9 +204,78 @@ describe('MohuaUlbEligibilityService', () => {
 
   it('builds on a cache miss, stores it for 15 minutes, and reads the cache next time', async () => {
     await get();
-    expect(redis.set).toHaveBeenCalledWith(`mohuaUlbEligibility:test:${STATE}:${YEAR}:1`, expect.any(String), 900);
+    expect(redis.set).toHaveBeenCalledWith(CACHE_KEY, expect.any(String), 900);
     await get();
     expect(eligibility.resolveUlbLevelEligibility).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears the cached check, so the next request builds it again', async () => {
+    await get();
+    service.clearCache(STATE, YEAR);
+    await flush();
+    expect(redisStore.has(CACHE_KEY)).toBe(false);
+    expect(redisStore.get(`${CACHE_KEY}:gen`)).toBe('1');
+    await get();
+    expect(eligibility.resolveUlbLevelEligibility).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not cache a build that was already running when the check was cleared', async () => {
+    const release = holdNextBuild();
+    const running = get();
+    await flush(); // the build has started and waits on the old data
+    // As request-exemption clears it: through Redis only, so the same holds for a build on another instance.
+    redis.incr(`${CACHE_KEY}:gen`);
+    release();
+    expect((await running).items).toHaveLength(4);
+    expect(redisStore.has(CACHE_KEY)).toBe(false);
+
+    await get();
+    expect(redisStore.has(CACHE_KEY)).toBe(true);
+  });
+
+  it('drops what it wrote when a clear lands between its generation check and the write', async () => {
+    redis.set.mockImplementationOnce((key: string, value: string) => {
+      service.clearCache(STATE, YEAR); // the clear's incr and del reach Redis just before this write
+      redisStore.set(key, value);
+      return Promise.resolve('OK');
+    });
+    expect((await get()).items).toHaveLength(4);
+    await flush();
+    expect(redisStore.has(CACHE_KEY)).toBe(false);
+    expect(redisStore.get(`${CACHE_KEY}:gen`)).toBe('1');
+  });
+
+  it('starts a new build for a request made after a clear, rather than joining the older one', async () => {
+    const release = holdNextBuild();
+    const running = get();
+    await flush();
+    service.clearCache(STATE, YEAR);
+    await flush();
+    const after = get();
+    await flush();
+    expect(eligibility.resolveUlbLevelEligibility).toHaveBeenCalledTimes(2);
+    release();
+    await Promise.all([running, after]);
+    expect(redisStore.has(CACHE_KEY)).toBe(true);
+  });
+
+  it('stamps asOn when the build starts, not when its queries finish', async () => {
+    const start = Date.parse('2026-12-02T10:00:00.000Z');
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'], now: start });
+    eligibility.resolveUlbLevelEligibility.mockImplementationOnce(() => {
+      jest.setSystemTime(start + 30_000);
+      return Promise.resolve({ perCriterion: criteria() });
+    });
+    try {
+      expect((await get()).asOn).toBe(new Date(start).toISOString());
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('caches under the key a clear deletes, whatever the case of the ids in the URL', async () => {
+    await service.getUlbEligibility(STATE.toUpperCase(), YEAR.toUpperCase(), 1, {});
+    expect(redisStore.has(CACHE_KEY)).toBe(true);
   });
 
   it('ignores a refresh within a minute of the last check', async () => {
@@ -306,11 +397,81 @@ describe('MohuaUlbEligibilityService', () => {
     const items = (await get()).items;
     expect(items.map((i) => [i.name, i.amounts, i.cells])).toEqual([
       ['Agra (East)', [1_212_000], ['']],
-      ['Etah', [0], ['Exempted']],
       ['Mau', [0], ['']],
-      // Hapur has no allocation, so it is ineligible and listed after the eligible ULBs.
+      // Etah's approved exemption puts it in the Exemption bucket, listed after the eligible ULBs.
+      ['Etah', [0], ['Exempted']],
+      // Hapur has no allocation, so it is ineligible and listed last.
       ['Hapur', [0], ['']],
     ]);
+  });
+
+  describe('exemption bucket', () => {
+    // Etah's audited accounts are exempt while its request is under review; Mau's request was returned.
+    function withExemptions(): ClaimLetterCriterionDetail[] {
+      const [audited, elected] = criteria({ ...AUDITED_EVIDENCE, [U2]: ['EXEMPTED', FORM_STATUS.IN_PROGRESS] });
+      audited.discretionaryExemptions = new Map([
+        [U2, FORM_STATUS.UNDER_REVIEW_BY_MOHUA],
+        [U4, FORM_STATUS.RETURNED_BY_MOHUA],
+      ]);
+      return [audited, elected];
+    }
+
+    beforeEach(() => {
+      eligibility.resolveUlbLevelEligibility.mockResolvedValue({ perCriterion: withExemptions() });
+    });
+
+    it('splits the toggle into buckets that add up, keeping the claimable counts for the summary', async () => {
+      const { counts } = await get();
+      expect(counts).toMatchObject({
+        total: 4,
+        eligible: 2, // Agra, and Etah through its requested exemption
+        ineligible: 2,
+        buckets: { eligible: 1, exemption: 2, ineligible: 1 },
+        exemptionStatuses: [
+          { status: FORM_STATUS.UNDER_REVIEW_BY_MOHUA, count: 1 },
+          { status: FORM_STATUS.RETURNED_BY_MOHUA, count: 1 },
+        ],
+      });
+    });
+
+    it('lists the buckets in the toggle order and tags a returned request in its cell', async () => {
+      const items = (await get()).items;
+      expect(items.map((i) => [i.name, i.exemptionStatuses, i.cells[0]])).toEqual([
+        ['Agra (East)', [], 'Yes'],
+        ['Etah', [FORM_STATUS.UNDER_REVIEW_BY_MOHUA], 'Exemption requested'],
+        ['Mau', [FORM_STATUS.RETURNED_BY_MOHUA], 'Not Started (exemption returned)'],
+        ['Hapur', [], 'Yes'],
+      ]);
+    });
+
+    it('leaves out a request that is not requested, approved or returned', async () => {
+      const [audited, elected] = withExemptions();
+      audited.discretionaryExemptions.set(U1, FORM_STATUS.IN_PROGRESS);
+      eligibility.resolveUlbLevelEligibility.mockResolvedValue({ perCriterion: [audited, elected] });
+      expect((await get()).items.find((i) => i.ulbId === U1)?.exemptionStatuses).toEqual([]);
+    });
+
+    it('treats a returned request as history once the ULB passes that condition on its own data', async () => {
+      // Agra's exemption was returned, then its audited accounts were approved.
+      const [audited, elected] = withExemptions();
+      audited.discretionaryExemptions.set(U1, FORM_STATUS.RETURNED_BY_MOHUA);
+      eligibility.resolveUlbLevelEligibility.mockResolvedValue({ perCriterion: [audited, elected] });
+      const result = await get();
+      const agra = result.items.find((i) => i.ulbId === U1)!;
+      expect([agra.exemptionStatuses, agra.cells[0], agra.eligible]).toEqual([[], 'Yes', true]);
+      expect(result.counts.buckets).toEqual({ eligible: 1, exemption: 2, ineligible: 1 });
+      expect((await get({ eligibility: 'ELIGIBLE' })).items.map((i) => i.name)).toEqual(['Agra (East)']);
+    });
+
+    it.each([
+      [{ eligibility: 'ELIGIBLE' }, ['Agra (East)']],
+      [{ eligibility: 'EXEMPTION' }, ['Etah', 'Mau']],
+      [{ eligibility: 'INELIGIBLE' }, ['Hapur']],
+      [{ eligibility: 'EXEMPTION', exemptionStatus: FORM_STATUS.RETURNED_BY_MOHUA }, ['Mau']],
+      [{ exemptionStatus: FORM_STATUS.SUBMISSION_ACKNOWLEDGED_BY_MOHUA }, []],
+    ])('filters by %o', async (query, names) => {
+      expect((await get(query as never)).items.map((i) => i.name)).toEqual(names);
+    });
   });
 
   it('marks a ULB with no allocation ineligible with NO_ALLOCATION and no amounts', async () => {
@@ -402,7 +563,7 @@ describe('MohuaUlbEligibilityService', () => {
 
   it('keeps the cached build as plain JSON', async () => {
     await get();
-    const cached = JSON.parse([...redisStore.values()][0]) as MohuaUlbEligibilityBuild;
+    const cached = JSON.parse(redisStore.get(CACHE_KEY)!) as MohuaUlbEligibilityBuild;
     expect(cached.rows).toHaveLength(4);
     expect(cached.asOn).toEqual(expect.any(String));
   });

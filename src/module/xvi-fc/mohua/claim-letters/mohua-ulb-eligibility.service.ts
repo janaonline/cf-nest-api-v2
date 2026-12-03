@@ -20,9 +20,11 @@ import {
   MOHUA_ULB_ELIGIBILITY_REFRESH_FLOOR_SECONDS,
   MOHUA_ULB_ELIGIBILITY_DEFAULT_LIMIT,
   MOHUA_ULB_ELIGIBILITY_DRAFT_LABEL,
+  MOHUA_ULB_ELIGIBILITY_FILTERS,
   MOHUA_ULB_ELIGIBILITY_LETTER_STATUSES,
   MOHUA_ULB_ELIGIBILITY_NO_ALLOCATION,
   MOHUA_ULB_ELIGIBILITY_NO_ALLOCATION_LABEL,
+  type MohuaUlbEligibilityBucket,
 } from './mohua-claim-letters.constants';
 import type { GetMohuaUlbEligibilityQueryDto } from './mohua-claim-letters-query.dto';
 import type {
@@ -36,8 +38,22 @@ import {
   countBy,
   matchesUlbEligibilityQuery,
   noUlbHasStarted,
+  rowBucket,
+  ulbExemptionStatuses,
   type MohuaUlbEligibilityJoinedRow,
 } from './mohua-ulb-eligibility.helpers';
+import {
+  clearMohuaUlbEligibilityCache,
+  mohuaUlbEligibilityCacheEnv,
+  mohuaUlbEligibilityCacheKey,
+  readMohuaUlbEligibilityGeneration,
+} from './mohua-ulb-eligibility.cache';
+
+const BUCKET_COUNT_KEY: Record<MohuaUlbEligibilityBucket, keyof MohuaUlbEligibility['counts']['buckets']> = {
+  ELIGIBLE: 'eligible',
+  EXEMPTION: 'exemption',
+  INELIGIBLE: 'ineligible',
+};
 
 /**
  * MoHUA's live view of every ULB in a State: eligible or not, why, and which letter holds it. The condition check runs
@@ -48,7 +64,7 @@ import {
 export class MohuaUlbEligibilityService {
   private readonly logger = new Logger(MohuaUlbEligibilityService.name);
   private readonly env: string;
-  /** One build per State at a time in this process; requests made together share it. */
+  /** One build per State and cache generation in this process; requests made together share it. */
   private readonly builds = new Map<string, Promise<MohuaUlbEligibilityBuild>>();
 
   constructor(
@@ -62,7 +78,7 @@ export class MohuaUlbEligibilityService {
     private readonly redis: RedisService,
     config: ConfigService,
   ) {
-    this.env = config.get<string>('NODE_ENV') ?? 'production';
+    this.env = mohuaUlbEligibilityCacheEnv(config);
   }
 
   async getUlbEligibility(
@@ -94,6 +110,8 @@ export class MohuaUlbEligibilityService {
     const allocationTotal = filtered.reduce((sum, { row }) => sum + (row.allocation ?? 0), 0);
     const held = joined.flatMap(({ batch }) => (batch ? [batch] : []));
     const eligible = build.rows.filter((r) => r.eligible).length;
+    const buckets = { eligible: 0, exemption: 0, ineligible: 0 };
+    for (const row of build.rows) buckets[BUCKET_COUNT_KEY[rowBucket(row)]]++;
 
     return {
       asOn: build.asOn,
@@ -111,6 +129,11 @@ export class MohuaUlbEligibilityService {
         total: build.rows.length,
         eligible,
         ineligible: build.rows.length - eligible,
+        buckets,
+        exemptionStatuses: countBy(build.rows.flatMap((r) => r.exemptionStatuses)).map(({ key, count }) => ({
+          status: key,
+          count,
+        })),
         inLetter: held.length,
         notInLetter: build.rows.length - held.length,
         eligibleNotInLetter: joined.filter(({ row, batch }) => row.eligible && !batch).length,
@@ -132,6 +155,7 @@ export class MohuaUlbEligibilityService {
           amounts: row.amounts,
           eligible: row.eligible,
           failedConditions: row.failedConditions,
+          exemptionStatuses: row.exemptionStatuses,
           batch,
         };
       }),
@@ -139,25 +163,37 @@ export class MohuaUlbEligibilityService {
     };
   }
 
-  private cacheKey(stateId: string, yearId: string): string {
-    return `mohuaUlbEligibility:${this.env}:${stateId}:${yearId}:${MOHUA_CLAIM_LETTERS_INSTALLMENT}`;
+  /** After a MoHUA decision commits; not awaited (see `clearMohuaUlbEligibilityCache`). */
+  clearCache(stateId: string, yearId: string): void {
+    clearMohuaUlbEligibilityCache(this.redis, this.env, stateId, yearId);
   }
 
+  /**
+   * The generation is read before the build's queries start. A clear while it runs (on any instance) bumps it, so the
+   * build's older rows are returned but not cached, and later requests start a new build rather than join this one. A
+   * clear between the check and the write is caught by the second check, which drops what was written.
+   */
   private async getBuild(stateId: string, yearId: string, refresh: boolean): Promise<MohuaUlbEligibilityBuild> {
-    const key = this.cacheKey(stateId, yearId);
+    const key = mohuaUlbEligibilityCacheKey(this.env, stateId, yearId);
     const cached = await this.readCache(key);
     const ageSeconds = cached ? (Date.now() - Date.parse(cached.asOn)) / 1000 : Infinity;
     if (cached && (!refresh || ageSeconds < MOHUA_ULB_ELIGIBILITY_REFRESH_FLOOR_SECONDS)) return cached;
 
-    let pending = this.builds.get(key);
+    const generation = await readMohuaUlbEligibilityGeneration(this.redis, key);
+    const runKey = `${key}#${generation ?? ''}`;
+    let pending = this.builds.get(runKey);
     if (!pending) {
+      const unchanged = async () => (await readMohuaUlbEligibilityGeneration(this.redis, key)) === generation;
       pending = this.build(stateId, yearId)
         .then(async (built) => {
-          await this.writeCache(key, built);
+          if (await unchanged()) {
+            await this.writeCache(key, built);
+            if (!(await unchanged())) await this.dropCache(key);
+          }
           return built;
         })
-        .finally(() => this.builds.delete(key));
-      this.builds.set(key, pending);
+        .finally(() => this.builds.delete(runKey));
+      this.builds.set(runKey, pending);
     }
     return pending;
   }
@@ -181,10 +217,20 @@ export class MohuaUlbEligibilityService {
     }
   }
 
+  private async dropCache(key: string): Promise<void> {
+    try {
+      await this.redis.del(key);
+    } catch (error) {
+      this.logger.warn(`ULB eligibility cache drop failed for ${key}: ${(error as Error).message}`);
+    }
+  }
+
   /** Fixed queries, run together: the State's expected ULBs, the State gate, allocations, unspent amounts, and every
    *  ULB-level condition (the fresh check the letter's annexure runs, since the cell text needs each criterion). */
   private async build(stateId: string, yearId: string): Promise<MohuaUlbEligibilityBuild> {
     const installment = MOHUA_CLAIM_LETTERS_INSTALLMENT;
+    // The data's time, not the finish: a later stamp would let Refresh's floor keep rows older than a decision.
+    const asOn = new Date().toISOString();
     const expectedPromise = this.expectedUlbSetService.resolve(stateId, yearId);
     const [stateDoc, yearDoc, expected, gate, allocations, unspent, eligibility] = await Promise.all([
       this.stateModel.findById(stateId).select('name').lean<{ name: string } | null>().exec(),
@@ -221,13 +267,15 @@ export class MohuaUlbEligibilityService {
         amounts: conditionCells.map((c) => c.amount),
         eligible: failedConditions.length === 0,
         failedConditions,
+        exemptionStatuses: ulbExemptionStatuses(criteria, ulb.ulbId),
       };
     });
-    // Eligible first, then ineligible, each A to Z. Sorted once per build, so requests reuse the order.
-    rows.sort((a, b) => Number(b.eligible) - Number(a.eligible) || a.name.localeCompare(b.name));
+    // In the toggle's order (eligible, exemption, ineligible), each A to Z. Sorted once per build, so requests reuse it.
+    const order = (row: MohuaUlbEligibilityBuildRow) => MOHUA_ULB_ELIGIBILITY_FILTERS.indexOf(rowBucket(row));
+    rows.sort((a, b) => order(a) - order(b) || a.name.localeCompare(b.name));
 
     return {
-      asOn: new Date().toISOString(),
+      asOn,
       stateName: stateDoc.name,
       designYearLabel: yearDoc.year,
       stateGate: {

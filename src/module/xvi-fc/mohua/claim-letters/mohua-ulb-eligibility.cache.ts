@@ -1,0 +1,52 @@
+import { Logger } from '@nestjs/common';
+import type { ConfigService } from '@nestjs/config';
+import type { RedisService } from 'src/core/services/redis/redis.service';
+import {
+  MOHUA_CLAIM_LETTERS_INSTALLMENT,
+  MOHUA_ULB_ELIGIBILITY_GENERATION_TTL_SECONDS,
+} from './mohua-claim-letters.constants';
+
+const logger = new Logger('MohuaUlbEligibilityCache');
+
+/** The key's env part, shared by the page and every clear so they never drift apart. */
+export function mohuaUlbEligibilityCacheEnv(config: ConfigService): string {
+  return config.get<string>('NODE_ENV') ?? 'production';
+}
+
+/**
+ * v2: rows carry `exemptionStatuses`; bump the version when the cached row shape changes. Ids are lower-cased: the
+ * route accepts upper-case hex, and the clears build the key from `String(ObjectId)`.
+ */
+export function mohuaUlbEligibilityCacheKey(env: string, stateId: string, yearId: string): string {
+  const ids = `${stateId.toLowerCase()}:${yearId.toLowerCase()}`;
+  return `mohuaUlbEligibility:v2:${env}:${ids}:${MOHUA_CLAIM_LETTERS_INSTALLMENT}`;
+}
+
+/** Bumped by every clear; a build caches its rows only if this is unchanged since it started. */
+function generationKey(cacheKey: string): string {
+  return `${cacheKey}:gen`;
+}
+
+/** `null` when never cleared, or when Redis fails (logged). */
+export async function readMohuaUlbEligibilityGeneration(redis: RedisService, cacheKey: string): Promise<string | null> {
+  try {
+    return await redis.get(generationKey(cacheKey));
+  } catch (error) {
+    logger.warn(`ULB eligibility generation read failed for ${cacheKey}: ${(error as Error).message}`);
+    return null;
+  }
+}
+
+/**
+ * Drops one State's cached check after a MoHUA decision commits (an SO approve or return, an exemption decision), so
+ * the page's next open is fresh. Not awaited: the decision is already saved, and a Redis outage must not hold its
+ * response. A Redis error is logged and the page keeps its 15 minutes or Refresh.
+ */
+export function clearMohuaUlbEligibilityCache(redis: RedisService, env: string, stateId: string, yearId: string): void {
+  const key = mohuaUlbEligibilityCacheKey(env, stateId, yearId);
+  const gen = generationKey(key);
+  const bump = redis.incr(gen).then(() => redis.expire(gen, MOHUA_ULB_ELIGIBILITY_GENERATION_TTL_SECONDS));
+  Promise.all([bump, redis.del(key)]).catch((error: unknown) => {
+    logger.warn(`ULB eligibility cache clear failed for ${stateId}/${yearId}: ${(error as Error).message}`);
+  });
+}
