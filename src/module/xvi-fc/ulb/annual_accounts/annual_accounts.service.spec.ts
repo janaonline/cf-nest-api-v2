@@ -1228,11 +1228,19 @@ describe('AnnualAccountsService', () => {
       expect(result.data).toEqual([{ key: 'cash-flow', label: 'Cash Flow', required: true }]);
     });
 
-    it('never sends the exempt State lists, even without a ULB', async () => {
+    it('never sends the exempt State lists or their approval letters, even without a ULB', async () => {
       mockActionGateModel.find.mockReturnValue(mockQuery([]));
       mockFormJsonService.findActiveByDesignYearAndFormId.mockResolvedValue({
         meta: {},
-        data: [{ key: 'cash-flow', label: 'Cash Flow', required: true, exemptStateIds: ['507f1f77bcf86cd799439021'] }],
+        data: [
+          {
+            key: 'cash-flow',
+            label: 'Cash Flow',
+            required: true,
+            exemptStateIds: ['507f1f77bcf86cd799439021'],
+            exemptStateLetters: { '507f1f77bcf86cd799439021': { path: 'letters/ka.pdf' } },
+          },
+        ],
       });
 
       const result = await service.getUploadConfig('audited', 'year-1');

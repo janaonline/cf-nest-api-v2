@@ -1,3 +1,10 @@
+import type { FileInfo } from 'src/schemas/common/file.schema';
+
+/** MoHUA's approval letter for one State-wise document exemption (TS-1398): the stored PDF, plus when it was attached. */
+export type ExemptionLetter = Pick<FileInfo, 'originalName' | 'path' | 'mimeType' | 'sizeKb' | 'pageCount'> & {
+  uploadedAt: Date;
+};
+
 // ─── Condition / visibility ───────────────────────────────────────────────────
 
 export type ConditionOperator = 'equals' | 'notEquals' | 'in' | 'notIn' | 'isNotEmpty' | 'isEmpty';
@@ -194,6 +201,9 @@ export interface FieldConfig {
   /** Annual Accounts documents (formId 30 / 31) only: States whose ULBs are exempt from this document in this
    *  design year (TS-1398, set by an ADMIN). See ulb/annual_accounts/annual-account-doc-exemption.util.ts. */
   exemptStateIds?: string[];
+  /** The approval letter behind each State's exemption in `exemptStateIds`, keyed by State id. Admin-only: never sent
+   *  to ULB / State users. */
+  exemptStateLetters?: Record<string, ExemptionLetter>;
   /** Default or current field value; hydrated from saved data on GET responses */
   value?: unknown;
   /** false → field is never rendered by the frontend */

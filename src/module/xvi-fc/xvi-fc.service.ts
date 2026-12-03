@@ -6,7 +6,15 @@ import { Model, Types } from 'mongoose';
 import { FORM_STATUS, getFormStatusKey, type FormStatusType } from 'src/common/constants/form-status.constants';
 import { AuthUser } from 'src/module/auth/auth-user.interface';
 import { Scope } from 'src/module/auth/enum/roles-xvi-fc.enum';
-import { assertExemptableForm, type DocumentExemptionRow } from './dto/document-exemption.dto';
+import {
+  assertExemptableForm,
+  EXEMPTION_LETTER_MAX_SIZE_KB,
+  type DocumentExemptionRow,
+} from './dto/document-exemption.dto';
+import type { XviFcFileRefDto } from './common/dto/xvi-fc-file-ref.dto';
+import type { ExemptionLetter } from './common/types/field-config.type';
+import { FileInfoNormalizerService } from './common/services/file-info-normalizer.service';
+import { FileTokenService } from 'src/core/file-token/file-token.service';
 import { AdminActionPinService } from './common/services/admin-action-pin.service';
 import { toObjectIdString } from 'src/common/utils/objectid.util';
 import { GrantAllocation, GrantAllocationDocument } from '../../schemas/xvi-fc/grant-allocation.schema';
@@ -70,6 +78,8 @@ export class XviFcService {
     private readonly formJsonConfigService: FormJsonConfigService,
     private readonly ulbStateConditionsService: UlbStateConditionsService,
     private readonly adminActionPin: AdminActionPinService,
+    private readonly fileInfoNormalizer: FileInfoNormalizerService,
+    private readonly fileTokenService: FileTokenService,
   ) {}
 
   async getStateWiseData(stateId: string, requester: AuthUser): Promise<StateWiseResponseDto> {
@@ -148,6 +158,18 @@ export class XviFcService {
         label: f.label,
         required: true,
         exemptStateIds: (f.exemptStateIds ?? []).map(String),
+        letters: Object.fromEntries(
+          Object.entries(f.exemptStateLetters ?? {})
+            .filter(([, letter]) => letter?.path)
+            .map(([stateId, letter]) => [
+              stateId,
+              {
+                name: letter.originalName,
+                url: this.fileTokenService.signFileUrlForSession(letter.path, 'inline'),
+                sizeKb: letter.sizeKb ?? 0,
+              },
+            ]),
+        ),
       }));
   }
 
@@ -155,7 +177,9 @@ export class XviFcService {
    * Admin: exempts one State from one Annual Accounts document in a design year (`exempt`), or ends that exemption.
    * One State per call, applied atomically, so concurrent changes by two admins never overwrite each other. The
    * State must exist (when adding) and the document must be a required one in that year's formjson. Needs the
-   * 6-digit admin security PIN (AdminActionPinService), checked before anything is read or written.
+   * 6-digit admin security PIN (AdminActionPinService), checked before anything is read or written. Adding also needs
+   * MoHUA's approval letter (one PDF, max 5 MB, already uploaded through POST file/signed-url); it is stored with the
+   * exemption and removed with it.
    */
   async setDocumentExemption(
     user: AuthUser,
@@ -165,9 +189,12 @@ export class XviFcService {
     stateId: string,
     exempt: boolean,
     pin: string,
+    letterRef?: XviFcFileRefDto,
   ): Promise<DocumentExemptionRow[]> {
     this.assertAdmin(user);
     assertExemptableForm(formId);
+    // Checked before the PIN, so a bad file never costs the admin a PIN try.
+    const letter = exempt ? this.toExemptionLetter(letterRef) : undefined;
     await this.adminActionPin.assertValid(String(user._id), pin);
     const field = (await this.formJsonService.findActiveByDesignYearAndFormId(designYearId, formId)).data?.find(
       (f) => f.key === docKey,
@@ -179,9 +206,37 @@ export class XviFcService {
     if (exempt && !(await this.stateModel.countDocuments({ _id: new Types.ObjectId(stateId) }))) {
       throw new BadRequestException('This State does not exist.');
     }
-    const updated = await this.formJsonService.setFieldStateExempt(designYearId, formId, docKey, stateId, exempt);
+    const updated = await this.formJsonService.setFieldStateExempt(
+      designYearId,
+      formId,
+      docKey,
+      stateId,
+      exempt,
+      letter,
+    );
     if (!updated) throw new NotFoundException(`Document "${docKey}" is not in this year's form ${formId}.`);
     return this.getDocumentExemptions(user, designYearId, formId);
+  }
+
+  /** The approval letter to store with a new exemption: required, one PDF, at most 5 MB. */
+  private toExemptionLetter(letterRef: XviFcFileRefDto | undefined): ExemptionLetter {
+    if (!letterRef) throw new BadRequestException('Attach the approval letter (PDF).');
+    const { file, errors } = this.fileInfoNormalizer.normalizeInboundFileInfo(
+      letterRef as unknown as Record<string, unknown>,
+      null,
+      { allowedExtensions: ['pdf'], maxSizeKb: EXEMPTION_LETTER_MAX_SIZE_KB, fieldKey: 'letter' },
+    );
+    if (errors.length || !file) {
+      throw new BadRequestException(errors[0]?.message ?? 'Attach the approval letter (PDF).');
+    }
+    return {
+      originalName: file.originalName,
+      path: file.path,
+      mimeType: file.mimeType,
+      sizeKb: file.sizeKb,
+      pageCount: file.pageCount ?? null,
+      uploadedAt: new Date(),
+    };
   }
 
   private assertAdmin(user: AuthUser): void {

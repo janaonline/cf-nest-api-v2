@@ -94,6 +94,8 @@ src/
 │   │                    # those States are not asked for that document that year — it cannot be uploaded (409), is never required to submit
 │   │                    # or approve, and `upload-config?ulbId=` sends it as `exempted: true` (other States' lists never sent). ADMIN sets it via
 │   │                    # GET/PUT xvi-fc/admin/document-exemptions/:yearId/:formId[/:docKey] (positional $set, clears that formjson cache).
+│   │                    # Adding needs MoHUA's approval letter (PDF, 5 MB, uploaded via POST file/signed-url), stored per State in
+│   │                    # `exemptStateLetters` and removed with the exemption; GET returns it as a signed link, never to ULB/State
 │   │                    # Rule lives in ulb/annual_accounts/annual-account-doc-exemption.util.ts. Each PUT adds/removes ONE State
 │   │                    # ($addToSet/$pull) so concurrent admins never overwrite each other; a raw PATCH form-json/:id keeps
 │   │                    # stored exemptStateIds for entries that omit the field. Copying a formjson to start a new year copies

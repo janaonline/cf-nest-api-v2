@@ -2353,7 +2353,7 @@ export class AnnualAccountsService implements OnModuleInit {
     if (ulbId && user) this.assertCanReadUlbConfig(user, ulbId, ulb?.state);
 
     // Which States are exempt is admin data: only "is this ULB exempt" is ever sent (TS-1398).
-    const data = (formJson.data ?? []).map(({ exemptStateIds, ...field }) =>
+    const data = (formJson.data ?? []).map(({ exemptStateIds, exemptStateLetters: _letters, ...field }) =>
       ulbId && isDocExemptForState({ exemptStateIds }, ulb?.state) ? { ...field, required: false, exempted: true } : field,
     );
     return { meta: formJson.meta ?? {}, data, actionGates };

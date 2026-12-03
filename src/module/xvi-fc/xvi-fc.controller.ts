@@ -173,6 +173,6 @@ export class XviFcController {
     @Param('docKey') docKey: string,
     @Body() dto: SetDocumentExemptionDto,
   ): Promise<DocumentExemptionRow[]> {
-    return this.xviFcService.setDocumentExemption(user, yearId, formId, docKey, dto.stateId, dto.exempt, dto.pin);
+    return this.xviFcService.setDocumentExemption(user, yearId, formId, docKey, dto.stateId, dto.exempt, dto.pin, dto.letter);
   }
 }

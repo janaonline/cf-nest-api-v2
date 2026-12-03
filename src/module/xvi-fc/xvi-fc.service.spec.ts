@@ -25,6 +25,9 @@ import { ExemptionResolverService } from './common/services/exemption-resolver.s
 import { FormJsonConfigService } from '../../master/form-json-config/form-json-config.service';
 import { UlbStateConditionsService } from './ulb-state-conditions.service';
 import { AdminActionPinService } from './common/services/admin-action-pin.service';
+import { FileInfoNormalizerService } from './common/services/file-info-normalizer.service';
+import type { FileUrlNormalizerService } from './common/services/file-url-normalizer.service';
+import { FileTokenService } from 'src/core/file-token/file-token.service';
 import type { AuthUser } from 'src/module/auth/auth-user.interface';
 import { Scope } from 'src/module/auth/enum/roles-xvi-fc.enum';
 
@@ -110,6 +113,14 @@ describe('XviFcService', () => {
         { provide: FormJsonConfigService, useValue: mockFormJsonConfigService },
         { provide: UlbStateConditionsService, useValue: mockUlbStateConditions },
         { provide: AdminActionPinService, useValue: mockAdminActionPin },
+        {
+          provide: FileInfoNormalizerService,
+          useValue: new FileInfoNormalizerService({ toRawStoragePath: (p: string) => p } as FileUrlNormalizerService),
+        },
+        {
+          provide: FileTokenService,
+          useValue: { signFileUrlForSession: jest.fn((path: string) => `signed:${path}`) },
+        },
       ],
     }).compile();
 
@@ -722,6 +733,13 @@ describe('XviFcService', () => {
     const designYearId = new Types.ObjectId().toHexString();
     const karnataka = new Types.ObjectId().toHexString();
     const PIN = '482915';
+    const LETTER = {
+      originalName: 'mohua-approval.pdf',
+      path: 'xvi-fc/document-exemptions/approval_1.pdf',
+      mimeType: 'application/pdf',
+      sizeKb: 120,
+      pageCount: 2,
+    };
     let setFieldStateExempt: jest.Mock;
     let countDocuments: jest.Mock;
 
@@ -732,7 +750,12 @@ describe('XviFcService', () => {
         findActiveByDesignYearAndFormId: jest.fn().mockResolvedValue({
           data: [
             { key: 'auditors-report', label: "Auditor's Report" },
-            { key: 'cash-flow', label: 'Cash Flow', exemptStateIds: [karnataka] },
+            {
+              key: 'cash-flow',
+              label: 'Cash Flow',
+              exemptStateIds: [karnataka],
+              exemptStateLetters: { [karnataka]: { ...LETTER, uploadedAt: new Date() } },
+            },
             { key: 'notes-to-accounts', label: 'Notes', required: false },
           ],
         }),
@@ -741,31 +764,66 @@ describe('XviFcService', () => {
       Object.assign(mockStateModel, { countDocuments });
     });
 
-    it('lists the required documents with their exempt States, leaving optional ones out', async () => {
+    it('lists the required documents with their exempt States and signed letter links, leaving optional ones out', async () => {
       const rows = await service.getDocumentExemptions(adminUser, designYearId, 30);
 
       expect(rows).toEqual([
-        { key: 'auditors-report', label: "Auditor's Report", required: true, exemptStateIds: [] },
-        { key: 'cash-flow', label: 'Cash Flow', required: true, exemptStateIds: [karnataka] },
+        { key: 'auditors-report', label: "Auditor's Report", required: true, exemptStateIds: [], letters: {} },
+        {
+          key: 'cash-flow',
+          label: 'Cash Flow',
+          required: true,
+          exemptStateIds: [karnataka],
+          letters: { [karnataka]: { name: 'mohua-approval.pdf', url: `signed:${LETTER.path}`, sizeKb: 120 } },
+        },
       ]);
     });
 
-    it('adds one State to one document (never the whole list, so concurrent admins cannot overwrite each other)', async () => {
-      await service.setDocumentExemption(adminUser, designYearId, 30, 'cash-flow', karnataka, true, PIN);
+    it('adds one State to one document with its approval letter (never the whole list, so concurrent admins cannot overwrite each other)', async () => {
+      await service.setDocumentExemption(adminUser, designYearId, 30, 'cash-flow', karnataka, true, PIN, LETTER);
 
-      expect(setFieldStateExempt).toHaveBeenCalledWith(designYearId, 30, 'cash-flow', karnataka, true);
+      expect(setFieldStateExempt).toHaveBeenCalledWith(
+        designYearId,
+        30,
+        'cash-flow',
+        karnataka,
+        true,
+        expect.objectContaining({ ...LETTER, uploadedAt: expect.any(Date) }),
+      );
+    });
+
+    it('refuses to add without a PDF approval letter, before the PIN is checked', async () => {
+      await expect(
+        service.setDocumentExemption(adminUser, designYearId, 30, 'cash-flow', karnataka, true, PIN),
+      ).rejects.toThrow('Attach the approval letter');
+      await expect(
+        service.setDocumentExemption(adminUser, designYearId, 30, 'cash-flow', karnataka, true, PIN, {
+          ...LETTER,
+          originalName: 'letter.docx',
+          path: 'xvi-fc/document-exemptions/letter_1.docx',
+        }),
+      ).rejects.toThrow('Only pdf files');
+      await expect(
+        service.setDocumentExemption(adminUser, designYearId, 30, 'cash-flow', karnataka, true, PIN, {
+          ...LETTER,
+          sizeKb: 6 * 1024,
+        }),
+      ).rejects.toThrow('must not exceed 5MB');
+
+      expect(mockAdminActionPin.assertValid).not.toHaveBeenCalled();
+      expect(setFieldStateExempt).not.toHaveBeenCalled();
     });
 
     it('removes one State without checking that the State exists', async () => {
       await service.setDocumentExemption(adminUser, designYearId, 31, 'cash-flow', karnataka, false, PIN);
 
       expect(countDocuments).not.toHaveBeenCalled();
-      expect(setFieldStateExempt).toHaveBeenCalledWith(designYearId, 31, 'cash-flow', karnataka, false);
+      expect(setFieldStateExempt).toHaveBeenCalledWith(designYearId, 31, 'cash-flow', karnataka, false, undefined);
     });
 
     it('refuses an exemption on an optional document', async () => {
       await expect(
-        service.setDocumentExemption(adminUser, designYearId, 30, 'notes-to-accounts', karnataka, true, PIN),
+        service.setDocumentExemption(adminUser, designYearId, 30, 'notes-to-accounts', karnataka, true, PIN, LETTER),
       ).rejects.toThrow('is optional');
       expect(setFieldStateExempt).not.toHaveBeenCalled();
     });
@@ -774,7 +832,7 @@ describe('XviFcService', () => {
       mockAdminActionPin.assertValid.mockRejectedValueOnce(new Error('Incorrect security PIN. 4 tries left.'));
 
       await expect(
-        service.setDocumentExemption(adminUser, designYearId, 30, 'cash-flow', karnataka, true, '111111'),
+        service.setDocumentExemption(adminUser, designYearId, 30, 'cash-flow', karnataka, true, '111111', LETTER),
       ).rejects.toThrow('Incorrect security PIN');
       expect(mockAdminActionPin.assertValid).toHaveBeenCalledWith(String(adminUser._id), '111111');
       expect(setFieldStateExempt).not.toHaveBeenCalled();
@@ -783,7 +841,7 @@ describe('XviFcService', () => {
     it('rejects an unknown State, an unknown document, other forms and non-admins', async () => {
       countDocuments.mockResolvedValueOnce(0);
       await expect(
-        service.setDocumentExemption(adminUser, designYearId, 30, 'cash-flow', karnataka, true, PIN),
+        service.setDocumentExemption(adminUser, designYearId, 30, 'cash-flow', karnataka, true, PIN, LETTER),
       ).rejects.toThrow('does not exist');
 
       await expect(
