@@ -48,6 +48,10 @@ npm run migrate:xvifc-rejection-remarks   # Renames the 5 State forms' return re
                                           # Devolution, FC Unspent, GTC): moves `pmuRemarks` and, on Devolution/FC Unspent,
                                           # `mohuaRemarks` into it, then unsets both (scripts/migrate-xvifc-rejection-remarks.ts).
                                           # Run it with the deploy that renames the field. Re-runnable; `-- --dry-run` counts only
+npm run migrate:xvifc-pfms-agency-fields  # TS-1442: adds Agency Unique ID / Agency Name / SLS Code mapped to at the top of every active
+                                          # Bank Account (PFMS) formjson 33 (left column; IFSC/account fields move to the right column),
+                                          # from PFMS_AGENCY_FIELDS (scripts/add-xvifc-pfms-agency-fields.ts). Re-runnable; `-- --dry-run`
+                                          # reports only; clears the no-TTL FormJson cache unless `-- --no-cache-clear`
 npm run seed:xvifc-pmu-doe-menu           # Gives the MOHUA_PMU and DOE roles their sidebar rows (Overview, Profile > People
                                           # and Roles, Support) for every MoHUA menu year (scripts/seed-xvifc-pmu-doe-menu.ts).
                                           # Idempotent; `-- --dry-run` reports, `-- --year <id>` limits to one year. The side
@@ -97,6 +101,8 @@ src/
 │                        # an inline error, so changing it means updating both sides together
 ├── module/xvi-fc/       # 16th Finance Commission forms (state/ULB/MoHUA roles)
 │   ├── ulb/             # annual_accounts (OCR via ANNUAL_ACCOUNT_PROCESSING_QUEUE), bank-account, unspent-balance-disclosure
+│   │                    # Bank Account (PFMS, formId 33) also stores the PFMS agency details (TS-1442): agencyUniqueId / slsCode (saved upper case,
+│   │                    # no spaces) and agencyName, required on every submit; forms submitted earlier keep them empty until support fills them
 │   │                    # State-wise document exemptions (TS-1398): a formjson 30/31 `data[]` entry may carry `exemptStateIds`; ULBs of
 │   │                    # those States are not asked for that document that year — it cannot be uploaded (409), is never required to submit
 │   │                    # or approve, and `upload-config?ulbId=` sends it as `exempted: true` (other States' lists never sent). ADMIN sets it via
