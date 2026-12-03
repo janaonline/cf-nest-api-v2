@@ -277,6 +277,9 @@ export class BankAccountService {
       ulb: ulbObjectId,
       state: stateObjectId,
       designYear: designYearObjectId,
+      agencyUniqueId: dto.agencyUniqueId,
+      agencyName: dto.agencyName,
+      slsCode: dto.slsCode,
       ifscCode: dto.ifscCode,
       bankDetails: {
         name: dto.bankDetails.name,
