@@ -79,8 +79,9 @@ export class S3Service {
     }
   }
 
-  async presignGet(Key: string) {
-    return getSignedUrl(this.client, new GetObjectCommand({ Bucket: this.bucket, Key }), { expiresIn: this.presign });
+  /** expiresIn (seconds) defaults to PRESIGN_EXPIRES; pass a shorter one for sensitive files. */
+  async presignGet(Key: string, expiresIn: number = this.presign) {
+    return getSignedUrl(this.client, new GetObjectCommand({ Bucket: this.bucket, Key }), { expiresIn });
   }
 
   async uploadPrivate(Key: string, Body: Buffer | string, ContentType = 'application/pdf'): Promise<string> {

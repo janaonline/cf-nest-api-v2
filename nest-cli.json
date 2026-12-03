@@ -10,6 +10,10 @@
       {
         "include": "views/**/*",
         "outDir": "dist/"
+      },
+      {
+        "include": "module/data-collection/templates/**/*.xlsx",
+        "outDir": "dist/"
       }
     ]
   }

@@ -20,7 +20,7 @@ import {
 } from 'src/module/line-items-legends/types';
 import { Ulb, UlbDocument } from 'src/schemas/ulb.schema';
 import { Year, YearDocument } from 'src/schemas/year.schema';
-import { DATA_COLLECTION_FAILURE_REASON } from '../constant';
+import { DATA_COLLECTION_FAILURE_REASON, DATA_COLLECTION_SOURCE, type DataCollectionPeriod } from '../constant';
 import { DataCollectionDto } from '../dto/data-collection.dto';
 import { GetDataCollectionDto } from '../dto/get-data-collection.dto';
 import { ReverseDataCollectionDto } from '../dto/reverse-data-collection.dto';
@@ -31,7 +31,12 @@ import {
   type ActiveDataCollectionFilter,
   type ComputedValues,
   type ComputedValuesKey,
+  type DataCollectionActor,
+  type DataCollectionDryRunResult,
   type DataCollectionRequestMeta,
+  type DataCollectionSource,
+  type DataCollectionUpsertOutcome,
+  type DataCollectionWriteOptions,
   type DataCollectionResponseSource,
   type DataCollectionValidationIssue,
   type DataCollectionValidationResult,
@@ -61,6 +66,17 @@ type ValidationContext = LegendIndex & {
 type ValidationOutcome = DataCollectionValidationResult & {
   computed: ComputedValues;
   submittedLineItems: Record<string, number>;
+};
+
+/** Who wrote a record: exactly one of apiClientId (integration) or userId (portal upload). */
+type Submitter = {
+  apiClientId?: Types.ObjectId;
+  userId?: Types.ObjectId;
+  source: DataCollectionSource;
+  /** Spread into audit entries only; not stored on the DataCollection record. */
+  uploadLogId?: Types.ObjectId;
+  /** Period of the submitted figures; stored on the record and on audit entries. */
+  period?: DataCollectionPeriod;
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -184,7 +200,7 @@ export class DataCollectionService {
    * Submits new financial data for a ULB and year.
    * Computed totals are derived from DB computed legends and stored in DataCollection.computed.
    */
-  async create(payload: DataCollectionDto, client: ApiClientContext, meta: DataCollectionRequestMeta = {}) {
+  async create(payload: DataCollectionDto, client: DataCollectionActor, meta: DataCollectionRequestMeta = {}) {
     const { ulbCode, yearCode, lineItems: payloadLineItems } = payload;
     const templateVersion = payload.templateVersion ?? DEFAULT_TEMPLATE_VERSION;
 
@@ -198,7 +214,7 @@ export class DataCollectionService {
     await this.authorizationService.validateCanSubmitForUlb(client, ulbId.toString());
 
     const lineItemCount = this.getLineItemCount(payloadLineItems);
-    const apiClientId = this.getApiClientObjectId(client);
+    const submitter = this.getSubmitter(client, meta);
 
     const [existing, legends] = await Promise.all([
       this.dataCollectionModel
@@ -209,7 +225,7 @@ export class DataCollectionService {
 
     if (existing) {
       await this.auditLogService.logDuplicateSubmit({
-        apiClientId,
+        ...submitter,
         dataCollectionId: existing._id,
         stateId,
         ulbId,
@@ -228,7 +244,7 @@ export class DataCollectionService {
 
     if (result.hasErrors) {
       await this.auditLogService.logValidationFailed({
-        apiClientId,
+        ...submitter,
         stateId,
         ulbId,
         yearId,
@@ -259,7 +275,11 @@ export class DataCollectionService {
 
     try {
       const created = new this.dataCollectionModel({
-        apiClientId,
+        apiClientId: submitter.apiClientId,
+        submittedBy: submitter.userId,
+        lastModifiedBy: submitter.userId,
+        source: submitter.source,
+        ...(submitter.period ? { period: submitter.period } : {}),
         ulbId,
         stateId,
         yearId,
@@ -273,7 +293,7 @@ export class DataCollectionService {
       });
       const data = await created.save();
       await this.auditLogService.logSubmitted({
-        apiClientId,
+        ...submitter,
         stateId,
         ulbId,
         yearId,
@@ -295,10 +315,16 @@ export class DataCollectionService {
 
   /**
    * Updates existing financial data for a ULB and year.
-   * Merges existing lineItems with incoming, then validates the merged set.
-   * Recomputes all computed totals from final merged lineItems using DB computed legends.
+   * MERGE (default): merges existing lineItems with incoming, then validates the merged set.
+   * REPLACE: incoming lineItems become the whole record (Excel upload — a blank cell removes the value).
+   * Recomputes all computed totals from final lineItems using DB computed legends.
    */
-  async update(payload: DataCollectionDto, client: ApiClientContext, meta: DataCollectionRequestMeta = {}) {
+  async update(
+    payload: DataCollectionDto,
+    client: DataCollectionActor,
+    meta: DataCollectionRequestMeta = {},
+    options: DataCollectionWriteOptions = {},
+  ) {
     const { ulbCode, yearCode, lineItems: payloadLineItems } = payload;
 
     const [resolvedUlb, resolvedYear] = await Promise.all([
@@ -311,13 +337,14 @@ export class DataCollectionService {
     await this.authorizationService.validateCanModifyForUlb(client, ulbId.toString());
 
     const lineItemCount = this.getLineItemCount(payloadLineItems);
-    const apiClientId = this.getApiClientObjectId(client);
+    const submitter = this.getSubmitter(client, meta);
+    const isReplace = options.lineItemsMode === 'REPLACE';
 
     const existing = await this.dataCollectionModel.findOne({ ulbId, yearId, isActive: true, status: 'ACTIVE' });
 
     if (!existing) {
       await this.auditLogService.logModifyNotFound({
-        apiClientId,
+        ...submitter,
         stateId,
         ulbId,
         yearId,
@@ -339,17 +366,14 @@ export class DataCollectionService {
 
     const legends = await this.lineItemsLegendService.getActiveLegendsForValidation(templateVersion);
 
-    const mergedLineItems: Record<string, unknown> = Object.fromEntries(existing.lineItems) as Record<string, unknown>;
-    for (const [key, value] of Object.entries(payloadLineItems)) {
-      mergedLineItems[key] = value;
-    }
+    const mergedLineItems = this.combineLineItems(existing.lineItems, payloadLineItems, isReplace);
 
     // Step 07: synchronous validation against the loaded legends.
     const result = this.validateLineItemsAgainstTemplate(mergedLineItems, legends, templateVersion);
 
     if (result.hasErrors) {
       await this.auditLogService.logValidationFailed({
-        apiClientId,
+        ...submitter,
         stateId,
         ulbId,
         yearId,
@@ -379,12 +403,17 @@ export class DataCollectionService {
     }
 
     // Must run before existing.lineItems / existing.computed are overwritten
-    const changedLineItems = this.getChangedLineItems(existing.lineItems, payloadLineItems, result.submittedLineItems);
+    const changedLineItems = this.getChangedLineItems(
+      existing.lineItems,
+      payloadLineItems,
+      result.submittedLineItems,
+      isReplace,
+    );
     const changedLineItemCodes = changedLineItems.map((item) => item.code);
     const changedComputed = this.getChangedComputed(existing.computed, result.computed);
 
     const auditData = {
-      apiClientId,
+      ...submitter,
       stateId,
       ulbId,
       yearId,
@@ -397,7 +426,15 @@ export class DataCollectionService {
 
     // Nothing to write: skip the save so updatedAt keeps meaning "data last changed".
     // Old records missing stateId or yearCode still need a save.
-    if (!changedLineItems.length && !changedComputed.length && existing.stateId && existing.yearCode) {
+    // A new period with identical figures (e.g. nothing moved between Q2 and Q3) still needs a save
+    const periodChanged = !!submitter.period && submitter.period !== existing.period;
+    if (
+      !changedLineItems.length &&
+      !changedComputed.length &&
+      !periodChanged &&
+      existing.stateId &&
+      existing.yearCode
+    ) {
       await this.auditLogService.logNoChange({ ...auditData, validationStatus: existing.validationStatus });
       return {
         message: 'No changes detected. Financial data is already up to date.',
@@ -410,6 +447,9 @@ export class DataCollectionService {
     existing.lineItems = new Map(Object.entries(result.submittedLineItems));
     existing.computed = result.computed;
     existing.validationStatus = 'VALID';
+    existing.source = submitter.source;
+    if (submitter.period) existing.period = submitter.period;
+    if (submitter.userId) existing.lastModifiedBy = submitter.userId;
     if (!existing.stateId) existing.stateId = stateId;
     if (!existing.yearCode) existing.yearCode = resolvedYearCode;
 
@@ -431,6 +471,89 @@ export class DataCollectionService {
       if (error instanceof MongooseError.VersionError) await this.auditLogService.logModifyConflict(auditData);
       this.createErrorResponse(error, 'update');
     }
+  }
+
+  /**
+   * Submits when no active record exists for the ULB + year, otherwise modifies it.
+   * Used by the Excel upload so one file can carry both new and already-submitted ULB + years.
+   * A create that loses a race to another request (409) falls back to modify.
+   */
+  async upsert(
+    payload: DataCollectionDto,
+    client: DataCollectionActor,
+    meta: DataCollectionRequestMeta = {},
+    options: DataCollectionWriteOptions = {},
+  ): Promise<DataCollectionUpsertOutcome> {
+    const { exists } = await this.findActiveByCodes(payload.ulbCode, payload.yearCode);
+    if (!exists) {
+      try {
+        await this.create(payload, client, meta);
+        return 'SUBMITTED';
+      } catch (error: unknown) {
+        if (!(error instanceof ConflictException)) throw error;
+        // Another request created the record in between; modify it instead
+      }
+    }
+    const result = await this.update(payload, client, meta, options);
+    return result?.meta.changed === false ? 'NO_CHANGE' : 'MODIFIED';
+  }
+
+  /**
+   * Runs the same reference, authorization and template checks as create()/update() without
+   * saving anything or writing audit entries. Lookup/permission failures come back as issues
+   * (lineItemCode '') instead of exceptions, so a caller can report every problem at once.
+   */
+  async validateSubmission(
+    payload: DataCollectionDto,
+    client: DataCollectionActor,
+    options: DataCollectionWriteOptions = {},
+  ): Promise<DataCollectionDryRunResult> {
+    const { ulbCode, yearCode, lineItems: payloadLineItems } = payload;
+    const isReplace = options.lineItemsMode === 'REPLACE';
+
+    let ulbId: Types.ObjectId;
+    let yearId: Types.ObjectId;
+    try {
+      const [resolvedUlb, resolvedYear] = await Promise.all([
+        this.referenceResolverService.resolveUlbByCode(ulbCode),
+        this.referenceResolverService.resolveYearByCode(yearCode),
+      ]);
+      ulbId = resolvedUlb.ulbId;
+      yearId = resolvedYear.yearId;
+      await this.authorizationService.validateCanAccessUlb(client, ulbId.toString());
+    } catch (error: unknown) {
+      if (error instanceof HttpException) return { exists: false, errors: [this.toRecordIssue(error)] };
+      throw error;
+    }
+
+    const existing = await this.findActive(ulbId, yearId);
+    const existingTemplateVersion = existing?.templateVersion ?? DEFAULT_TEMPLATE_VERSION;
+    const templateVersion = existing ? existingTemplateVersion : (payload.templateVersion ?? DEFAULT_TEMPLATE_VERSION);
+
+    if (existing && payload.templateVersion && payload.templateVersion !== existingTemplateVersion) {
+      return {
+        exists: true,
+        errors: [
+          {
+            lineItemCode: '',
+            value: payload.templateVersion,
+            severity: 'ERROR',
+            message: `Data for this ULB and year was submitted with template ${existingTemplateVersion}; it cannot be changed to ${payload.templateVersion}.`,
+          },
+        ],
+      };
+    }
+
+    const legends = await this.lineItemsLegendService.getActiveLegendsForValidation(templateVersion);
+    const lineItems = existing
+      ? this.combineLineItems(
+          new Map(Object.entries(this.toPlainLineItems(existing.lineItems))),
+          payloadLineItems,
+          isReplace,
+        )
+      : payloadLineItems;
+    const result = this.validateLineItemsAgainstTemplate(lineItems, legends, templateVersion);
+    return { exists: !!existing, existingPeriod: existing?.period, errors: result.errors };
   }
 
   async reverseSubmission(dto: ReverseDataCollectionDto, admin: User, meta: DataCollectionRequestMeta = {}) {
@@ -1170,29 +1293,94 @@ export class DataCollectionService {
     return new Types.ObjectId(admin._id);
   }
 
-  private getApiClientObjectId(client: ApiClientContext): Types.ObjectId {
-    if (!Types.ObjectId.isValid(client.apiClientId)) {
-      throw new InternalServerErrorException('Invalid API client context.');
+  /** Integration clients write as apiClientId; portal users (Excel upload) as userId. */
+  private getSubmitter(client: DataCollectionActor, meta: DataCollectionRequestMeta): Submitter {
+    if (client.apiClientId !== undefined) {
+      if (!Types.ObjectId.isValid(client.apiClientId)) {
+        throw new InternalServerErrorException('Invalid API client context.');
+      }
+      return {
+        apiClientId: new Types.ObjectId(client.apiClientId),
+        source: meta.source ?? DATA_COLLECTION_SOURCE.API,
+        ...(meta.period ? { period: meta.period } : {}),
+      };
     }
-    return new Types.ObjectId(client.apiClientId);
+    if (client.userId !== undefined && Types.ObjectId.isValid(client.userId)) {
+      return {
+        userId: new Types.ObjectId(client.userId),
+        source: meta.source ?? DATA_COLLECTION_SOURCE.EXCEL_UPLOAD,
+        ...(meta.period ? { period: meta.period } : {}),
+        ...(meta.uploadLogId && Types.ObjectId.isValid(meta.uploadLogId)
+          ? { uploadLogId: new Types.ObjectId(meta.uploadLogId) }
+          : {}),
+      };
+    }
+    throw new InternalServerErrorException('Invalid submitter context.');
+  }
+
+  /** Resolves public codes, then looks up the active record (throws for unknown codes). */
+  private async findActiveByCodes(ulbCode: string, yearCode: string): Promise<{ exists: boolean }> {
+    const [{ ulbId }, { yearId }] = await Promise.all([
+      this.referenceResolverService.resolveUlbByCode(ulbCode),
+      this.referenceResolverService.resolveYearByCode(yearCode),
+    ]);
+    return { exists: !!(await this.findActive(ulbId, yearId)) };
+  }
+
+  /** Active record's template version and stored values; lean, so lineItems is a plain object. */
+  private findActive(ulbId: Types.ObjectId, yearId: Types.ObjectId) {
+    return this.dataCollectionModel
+      .findOne({ ulbId, yearId, isActive: true, status: 'ACTIVE' }, { templateVersion: 1, lineItems: 1, period: 1 })
+      .lean<{ templateVersion?: string; lineItems: Record<string, number>; period?: DataCollectionPeriod } | null>();
+  }
+
+  /** MERGE keeps stored codes the request did not send; REPLACE keeps only what was sent. */
+  private combineLineItems(
+    existing: Map<string, number>,
+    incoming: SubmittedLineItems,
+    isReplace: boolean,
+  ): Record<string, unknown> {
+    if (isReplace) return { ...incoming };
+    const merged: Record<string, unknown> = Object.fromEntries(existing) as Record<string, unknown>;
+    for (const [key, value] of Object.entries(incoming)) merged[key] = value;
+    return merged;
+  }
+
+  /** Converts a lookup/permission exception into a record-level validation issue. */
+  private toRecordIssue(error: HttpException): DataCollectionValidationIssue {
+    const response = error.getResponse();
+    const message =
+      typeof response === 'string'
+        ? response
+        : typeof (response as { message?: unknown }).message === 'string'
+          ? (response as { message: string }).message
+          : error.message;
+    return { lineItemCode: '', value: null, severity: 'ERROR', message };
   }
 
   private getLineItemCount(lineItems: SubmittedLineItems): number {
     return Object.keys(lineItems).length;
   }
 
-  /** Incoming codes whose validated value (about to be saved) differs from the stored one. */
+  /**
+   * Codes whose validated value (about to be saved) differs from the stored one.
+   * MERGE looks only at incoming codes. REPLACE also reports stored codes that are being
+   * removed (newValue null), so the audit log shows every value that disappeared.
+   */
   private getChangedLineItems(
     existing: Map<string, number>,
     incoming: SubmittedLineItems,
     saved: Record<string, number>,
+    isReplace = false,
   ): ChangedLineItem[] {
     const changed: ChangedLineItem[] = [];
-    for (const code of Object.keys(incoming)) {
-      const newValue = saved[code];
-      const oldValue = existing.get(code);
+    const codes = new Set(Object.keys(incoming));
+    if (isReplace) for (const code of existing.keys()) codes.add(code);
+    for (const code of codes) {
+      const newValue = code in saved ? saved[code] : null;
+      const oldValue = existing.get(code) ?? null;
       if (oldValue === newValue) continue;
-      changed.push({ code, oldValue: oldValue ?? null, newValue });
+      changed.push({ code, oldValue, newValue });
     }
     return changed;
   }

@@ -14,7 +14,8 @@ import { LineItemsLegendService } from 'src/module/line-items-legends/line-items
 import { Ulb, UlbSchema } from 'src/schemas/ulb.schema';
 import { Year } from 'src/schemas/year.schema';
 import { DataCollection } from '../entities/data-collection.schema';
-import type { DataCollectionValidationIssue } from '../types/data-collection.types';
+import { DATA_COLLECTION_SOURCE } from '../constant';
+import type { DataCollectionActor, DataCollectionValidationIssue } from '../types/data-collection.types';
 import { DataCollectionAuditLogService } from './data-collection-audit-log.service';
 import { DataCollectionAuthorizationService } from './data-collection-authorization.service';
 import { DataCollectionReferenceResolverService } from './data-collection-reference-resolver.service';
@@ -3087,6 +3088,267 @@ describe('DataCollectionService', () => {
       expect(err).toBeInstanceOf(BadRequestException);
       const body = (err as BadRequestException).getResponse() as { errors: DataCollectionValidationIssue[] };
       expect(body.errors[0].message).toContain('unsupported comparison operator');
+    });
+  });
+
+  // ─── Excel upload support: portal submitter, REPLACE mode, dry run, upsert ──
+
+  describe('portal user (Excel upload) submitter', () => {
+    const userId = new Types.ObjectId().toString();
+    const portalUlbUser: DataCollectionActor = { actorType: 'ULB', stateId: validStateId, ulbId: validUlbId, userId };
+    const payload = { ulbCode: validUlbCode, yearCode: validYearCode, lineItems: { '110': 500 } };
+    const excelMeta = { source: DATA_COLLECTION_SOURCE.EXCEL_UPLOAD };
+
+    beforeEach(() => {
+      mockLineItemsLegendService.getActiveLegendsForValidation.mockResolvedValue([
+        makeLegend('110'),
+        makeLegend('120'),
+      ]);
+    });
+
+    it('create stores the user as submittedBy / lastModifiedBy with source EXCEL_UPLOAD and no apiClientId', async () => {
+      await service.create(payload as never, portalUlbUser, excelMeta);
+      const doc = (dcModel.mock.calls[0] as unknown[])[0] as Record<string, unknown>;
+      expect(String(doc['submittedBy'])).toBe(userId);
+      expect(String(doc['lastModifiedBy'])).toBe(userId);
+      expect(doc['source']).toBe(DATA_COLLECTION_SOURCE.EXCEL_UPLOAD);
+      expect(doc['apiClientId']).toBeUndefined();
+      const audit = (mockAuditLogService.logSubmitted.mock.calls[0] as unknown[])[0] as Record<string, unknown>;
+      expect(String(audit['userId'])).toBe(userId);
+      expect(audit['source']).toBe(DATA_COLLECTION_SOURCE.EXCEL_UPLOAD);
+      expect(audit['apiClientId']).toBeUndefined();
+    });
+
+    it('copies the upload log id to audit entries', async () => {
+      const uploadLogId = new Types.ObjectId().toString();
+      await service.create(payload as never, portalUlbUser, { ...excelMeta, uploadLogId });
+      const audit = (mockAuditLogService.logSubmitted.mock.calls[0] as unknown[])[0] as Record<string, unknown>;
+      expect(String(audit['uploadLogId'])).toBe(uploadLogId);
+      const doc = (dcModel.mock.calls[0] as unknown[])[0] as Record<string, unknown>;
+      expect(doc).not.toHaveProperty('uploadLogId');
+    });
+
+    it('create by an API client keeps apiClientId and defaults source to API', async () => {
+      await service.create(payload as never, stateClient);
+      const doc = (dcModel.mock.calls[0] as unknown[])[0] as Record<string, unknown>;
+      expect(String(doc['apiClientId'])).toBe(validApiClientId);
+      expect(doc['source']).toBe(DATA_COLLECTION_SOURCE.API);
+      expect(doc['submittedBy']).toBeUndefined();
+    });
+
+    it('rejects a submitter with neither apiClientId nor userId', async () => {
+      const anonymous: DataCollectionActor = { actorType: 'ULB', stateId: validStateId, ulbId: validUlbId };
+      await expect(service.create(payload as never, anonymous)).rejects.toThrow(InternalServerErrorException);
+    });
+
+    it('update records the uploading user as lastModifiedBy', async () => {
+      const record = { ...makeUpdateRecord({ lineItems: new Map([['110', 1]]) }), stateId: 's', yearCode: 'y' };
+      dcModel.findOne.mockReturnValue(record);
+      await service.update(payload as never, portalUlbUser, excelMeta);
+      expect(String((record as Record<string, unknown>)['lastModifiedBy'])).toBe(userId);
+      expect((record as Record<string, unknown>)['source']).toBe(DATA_COLLECTION_SOURCE.EXCEL_UPLOAD);
+    });
+  });
+
+  describe('update lineItemsMode', () => {
+    beforeEach(() => {
+      mockLineItemsLegendService.getActiveLegendsForValidation.mockResolvedValue([
+        makeLegend('110'),
+        makeLegend('120'),
+      ]);
+    });
+
+    const existingRecord = () => ({
+      ...makeUpdateRecord({
+        lineItems: new Map([
+          ['110', 500],
+          ['120', 7],
+        ]),
+      }),
+      stateId: new Types.ObjectId(validStateId),
+      yearCode: validYearCode,
+      computed: { totIncome: 0, totExpenditure: 0, totRevenue: 0, totOwnRevenue: 0 },
+      status: 'ACTIVE',
+    });
+
+    it('MERGE (default) keeps stored codes the request did not send', async () => {
+      const record = existingRecord();
+      dcModel.findOne.mockReturnValue(record);
+      await service.update(
+        { ulbCode: validUlbCode, yearCode: validYearCode, lineItems: { '110': 600 } } as never,
+        stateClient,
+      );
+      expect(Object.fromEntries(record.lineItems)).toEqual({ '110': 600, '120': 7 });
+    });
+
+    it('REPLACE removes stored codes the request did not send and audits them with newValue null', async () => {
+      const record = existingRecord();
+      dcModel.findOne.mockReturnValue(record);
+      await service.update(
+        { ulbCode: validUlbCode, yearCode: validYearCode, lineItems: { '110': 500 } } as never,
+        stateClient,
+        {},
+        { lineItemsMode: 'REPLACE' },
+      );
+      expect(Object.fromEntries(record.lineItems)).toEqual({ '110': 500 });
+      const audit = (mockAuditLogService.logModified.mock.calls[0] as unknown[])[0] as Record<string, unknown>;
+      expect(audit['changedLineItems']).toEqual([{ code: '120', oldValue: 7, newValue: null }]);
+    });
+
+    it('REPLACE with identical values is a no-change write', async () => {
+      const record = existingRecord();
+      dcModel.findOne.mockReturnValue(record);
+      const result = await service.update(
+        { ulbCode: validUlbCode, yearCode: validYearCode, lineItems: { '110': 500, '120': 7 } } as never,
+        stateClient,
+        {},
+        { lineItemsMode: 'REPLACE' },
+      );
+      expect(result?.meta.changed).toBe(false);
+      expect(record.save).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('validateSubmission (dry run)', () => {
+    const payload = { ulbCode: validUlbCode, yearCode: validYearCode, lineItems: { '110': 500 } };
+
+    beforeEach(() => {
+      mockLineItemsLegendService.getActiveLegendsForValidation.mockResolvedValue([makeLegend('110')]);
+    });
+
+    const expectNothingWritten = () => {
+      expect(dcModel).not.toHaveBeenCalled();
+      for (const log of Object.values(mockAuditLogService)) expect(log).not.toHaveBeenCalled();
+    };
+
+    it('returns no errors for a valid payload and writes nothing', async () => {
+      const result = await service.validateSubmission(payload as never, stateClient);
+      expect(result).toEqual({ exists: false, errors: [] });
+      expectNothingWritten();
+    });
+
+    it('returns template errors instead of throwing', async () => {
+      const result = await service.validateSubmission({ ...payload, lineItems: { '999': 1 } } as never, stateClient);
+      expect(result.errors).toEqual([expect.objectContaining({ lineItemCode: '999' })]);
+      expectNothingWritten();
+    });
+
+    it('turns a permission failure into a record-level issue', async () => {
+      mockAuthorizationService.validateCanAccessUlb.mockRejectedValueOnce(
+        new ForbiddenException('Client is not allowed to access this ULB.'),
+      );
+      const result = await service.validateSubmission(payload as never, stateClient);
+      expect(result.errors).toEqual([
+        expect.objectContaining({ lineItemCode: '', message: 'Client is not allowed to access this ULB.' }),
+      ]);
+    });
+
+    it('turns an unknown year into a record-level issue', async () => {
+      mockReferenceResolverService.resolveYearByCode.mockRejectedValueOnce(
+        new NotFoundException("Year '1999-00' not found."),
+      );
+      const result = await service.validateSubmission(payload as never, stateClient);
+      expect(result.errors[0]).toEqual(
+        expect.objectContaining({ lineItemCode: '', message: "Year '1999-00' not found." }),
+      );
+    });
+
+    it('validates REPLACE against the payload alone and reports exists for a stored record', async () => {
+      dcModel.findOne.mockReturnValue(
+        makeFindOneLean(makeReadRecord({ lineItems: { '110': 1, '555': 2 } as Record<string, number> })),
+      );
+      const result = await service.validateSubmission(payload as never, stateClient, { lineItemsMode: 'REPLACE' });
+      // MERGE would have carried the stored unknown code 555 into validation
+      expect(result).toEqual({ exists: true, errors: [] });
+    });
+
+    it('reports a template version that differs from the stored record', async () => {
+      dcModel.findOne.mockReturnValue(makeFindOneLean(makeReadRecord({ templateVersion: '2026.1' })));
+      const result = await service.validateSubmission({ ...payload, templateVersion: '2027.1' } as never, stateClient);
+      expect(result.errors[0].message).toContain('cannot be changed to 2027.1');
+    });
+  });
+
+  describe('upsert', () => {
+    const payload = { ulbCode: validUlbCode, yearCode: validYearCode, lineItems: { '110': 500 } };
+
+    beforeEach(() => {
+      mockLineItemsLegendService.getActiveLegendsForValidation.mockResolvedValue([makeLegend('110')]);
+    });
+
+    it('submits when no active record exists', async () => {
+      await expect(service.upsert(payload as never, stateClient)).resolves.toBe('SUBMITTED');
+      expect(mockSave).toHaveBeenCalled();
+    });
+
+    it('modifies when an active record exists', async () => {
+      const record = { ...makeUpdateRecord({ lineItems: new Map([['110', 1]]) }), stateId: 's', yearCode: 'y' };
+      dcModel.findOne.mockReturnValueOnce(makeFindOneLean(makeReadRecord())).mockReturnValueOnce(record);
+      await expect(service.upsert(payload as never, stateClient)).resolves.toBe('MODIFIED');
+      expect(record.save).toHaveBeenCalled();
+    });
+
+    it('reports NO_CHANGE when the stored values already match', async () => {
+      const record = {
+        ...makeUpdateRecord({ lineItems: new Map([['110', 500]]) }),
+        stateId: 's',
+        yearCode: 'y',
+        computed: { totIncome: 0, totExpenditure: 0, totRevenue: 0, totOwnRevenue: 0 },
+        status: 'ACTIVE',
+      };
+      dcModel.findOne.mockReturnValueOnce(makeFindOneLean(makeReadRecord())).mockReturnValueOnce(record);
+      await expect(service.upsert(payload as never, stateClient)).resolves.toBe('NO_CHANGE');
+    });
+
+    it('falls back to modify when a concurrent request created the record first', async () => {
+      const record = { ...makeUpdateRecord({ lineItems: new Map([['110', 1]]) }), stateId: 's', yearCode: 'y' };
+      dcModel.findOne
+        .mockReturnValueOnce(makeFindOneLean(null)) // upsert: no record yet
+        .mockReturnValueOnce(makeFindOneLean(makeReadRecord())) // create: duplicate found → 409
+        .mockReturnValueOnce(record); // update
+      await expect(service.upsert(payload as never, stateClient)).resolves.toBe('MODIFIED');
+      expect(mockAuditLogService.logDuplicateSubmit).toHaveBeenCalled();
+    });
+  });
+
+  describe('period (Excel upload)', () => {
+    const userId = new Types.ObjectId().toString();
+    const portalUser: DataCollectionActor = { actorType: 'ULB', stateId: validStateId, ulbId: validUlbId, userId };
+    const payload = { ulbCode: validUlbCode, yearCode: validYearCode, lineItems: { '110': 500 } };
+
+    beforeEach(() => {
+      mockLineItemsLegendService.getActiveLegendsForValidation.mockResolvedValue([makeLegend('110')]);
+    });
+
+    it('create stores the period on the record and the audit entry', async () => {
+      await service.create(payload as never, portalUser, { period: 'Q1' });
+      expect(dcModel).toHaveBeenCalledWith(expect.objectContaining({ period: 'Q1' }));
+      expect(mockAuditLogService.logSubmitted).toHaveBeenCalledWith(expect.objectContaining({ period: 'Q1' }));
+    });
+
+    it('a new period with identical figures is saved (not a no-change)', async () => {
+      const record = {
+        ...makeUpdateRecord({ lineItems: new Map([['110', 500]]) }),
+        stateId: 's',
+        yearCode: 'y',
+        computed: { totIncome: 0, totExpenditure: 0, totRevenue: 0, totOwnRevenue: 0 },
+        status: 'ACTIVE',
+        period: 'Q2',
+      };
+      dcModel.findOne.mockReturnValue(record);
+      const result = await service.update(payload as never, portalUser, { period: 'Q3' }, { lineItemsMode: 'REPLACE' });
+      expect(result?.meta.changed).toBe(true);
+      expect(record.period).toBe('Q3');
+      expect(record.save).toHaveBeenCalled();
+      expect(mockAuditLogService.logModified).toHaveBeenCalledWith(expect.objectContaining({ period: 'Q3' }));
+    });
+
+    it('validateSubmission reports the stored period', async () => {
+      dcModel.findOne.mockReturnValue(
+        makeFindOneLean({ ...makeReadRecord(), period: 'Q2' } as unknown as ReturnType<typeof makeReadRecord>),
+      );
+      const result = await service.validateSubmission(payload as never, portalUser, { lineItemsMode: 'REPLACE' });
+      expect(result.existingPeriod).toBe('Q2');
     });
   });
 });
