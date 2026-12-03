@@ -245,6 +245,26 @@ describe('MohuaUlbEligibilityService', () => {
     expect(redisStore.get(`${CACHE_KEY}:gen`)).toBe('1');
   });
 
+  // A failed read can't tell "never cleared" from "just cleared", so it counts as a change: reads 1-3 are the one at
+  // the start, the check before the write and the check after it.
+  it.each([
+    [1, 'at the start', false],
+    [2, 'before the write', false],
+    [3, 'after the write', true],
+  ])('caches nothing when the generation read %i (%s) fails', async (failing, _when, written) => {
+    let reads = 0;
+    redis.get.mockImplementation((key: string) => {
+      if (key === `${CACHE_KEY}:gen` && ++reads === failing) return Promise.reject(new Error('Redis down'));
+      return Promise.resolve(redisStore.get(key) ?? null);
+    });
+
+    expect((await get()).items).toHaveLength(4);
+    await flush();
+
+    expect(redis.set).toHaveBeenCalledTimes(written ? 1 : 0);
+    expect(redisStore.has(CACHE_KEY)).toBe(false);
+  });
+
   it('starts a new build for a request made after a clear, rather than joining the older one', async () => {
     const release = holdNextBuild();
     const running = get();

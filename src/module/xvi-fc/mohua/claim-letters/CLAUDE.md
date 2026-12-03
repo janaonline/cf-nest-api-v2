@@ -39,7 +39,8 @@ can read it (`assertViewScope`), the same as the other claim letter reads.
   (`<key>:gen`, expiring a day after its last bump) and deletes the key. It is not awaited: the decision is already
   saved, and a Redis outage must not hold its response. A build reads the generation before its queries and caches its
   rows only if it is unchanged after; it reads it once more after the write and deletes what it wrote if a clear
-  landed in between. The in-process share is keyed by generation too. So a build that was running at the decision, on
+  landed in between. A failed generation read counts as a change (it can't tell "never cleared" from "just
+  cleared"), so nothing is cached and a written entry is dropped. The in-process share is keyed by generation too. So a build that was running at the decision, on
   any instance, is returned but never left cached, and later requests don't join it. Every other change (ULB and State
   forms, PMU decisions) waits for Refresh. Removing the cache was weighed on 2026-12-03 and kept: the page filters and
   pages on the server, so without it every click would re-check the whole State.
