@@ -94,12 +94,14 @@ src/
 │   │                    # those States are not asked for that document that year — it cannot be uploaded (409), is never required to submit
 │   │                    # or approve, and `upload-config?ulbId=` sends it as `exempted: true` (other States' lists never sent). ADMIN sets it via
 │   │                    # GET/PUT xvi-fc/admin/document-exemptions/:yearId/:formId[/:docKey] (positional $set, clears that formjson cache).
+│   │                    # Adding needs MoHUA's approval letter (PDF, 5 MB, uploaded via POST file/signed-url), stored per State in
+│   │                    # `exemptStateLetters` and removed with the exemption; GET returns it as a signed link, never to ULB/State
 │   │                    # Rule lives in ulb/annual_accounts/annual-account-doc-exemption.util.ts. Each PUT adds/removes ONE State
 │   │                    # ($addToSet/$pull) so concurrent admins never overwrite each other; a raw PATCH form-json/:id keeps
 │   │                    # stored exemptStateIds for entries that omit the field. Copying a formjson to start a new year copies
 │   │                    # its exemptions too — review them on the Document Exemptions page for the new year
 │   │                    # `GET xvi-fc/form-status/:ulbId/:yearId` also returns `stateConditions` — the State-filed SFC answer, Elected
-│   │                    # Body status, FC Unspent balance and ULB-wise allocation for that one ULB (`ulb-state-conditions.service.ts`). Each
+│   │                    # Body status, FC Unspent Yes/No (per ULB; the amount is not sent) and ULB-wise allocation for that one ULB (`ulb-state-conditions.service.ts`). Each
 │   │                    # entry is `visible: false` with no value until PMU has approved all 5 State forms (each in `ULB_VISIBLE_STATE_FORM_STATUSES`:
 │   │                    # 15, 5 and 7; a whole-State SFC exemption counts for SFC); a ULB user may only read its own ULB
 │   ├── state/           # sfc-status, elected-urban-local-bodies, devolution-formula, fc-unspent-declaration, gtc, dashboard,

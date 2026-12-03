@@ -225,14 +225,19 @@ describe('FormJsonService', () => {
       expect(updateArg.$set).toEqual({ type: 'updated' });
     });
 
-    it('never lets a raw data replace change exemptStateIds: stored ones are kept, sent ones ignored (TS-1398)', async () => {
+    it('never lets a raw data replace change exemptStateIds or their letters: stored ones are kept, sent ones ignored (TS-1398)', async () => {
       model.findById.mockReturnValue(
         q({
           _id: 'x',
           formId: 30,
           design_year: designYearId,
           data: [
-            { key: 'cash-flow', label: 'Cash Flow', exemptStateIds: ['ka'] },
+            {
+              key: 'cash-flow',
+              label: 'Cash Flow',
+              exemptStateIds: ['ka'],
+              exemptStateLetters: { ka: { path: 'letters/ka.pdf' } },
+            },
             { key: 'balance-sheet', label: 'Balance Sheet', exemptStateIds: ['tr'] },
           ],
         }),
@@ -242,14 +247,19 @@ describe('FormJsonService', () => {
       await service.update('x', {
         data: [
           { key: 'cash-flow', label: 'Cash Flow Statement' },
-          { key: 'balance-sheet', label: 'Balance Sheet', exemptStateIds: [] },
+          { key: 'balance-sheet', label: 'Balance Sheet', exemptStateIds: [], exemptStateLetters: { tr: {} } },
           { key: 'cash-flow-2', label: 'New field', exemptStateIds: ['kl'] },
         ],
       } as any);
 
       const [, updateArg] = model.findByIdAndUpdate.mock.calls[0] as [string, { $set: Record<string, unknown> }];
       expect(updateArg.$set['data']).toEqual([
-        { key: 'cash-flow', label: 'Cash Flow Statement', exemptStateIds: ['ka'] },
+        {
+          key: 'cash-flow',
+          label: 'Cash Flow Statement',
+          exemptStateIds: ['ka'],
+          exemptStateLetters: { ka: { path: 'letters/ka.pdf' } },
+        },
         { key: 'balance-sheet', label: 'Balance Sheet', exemptStateIds: ['tr'] },
         { key: 'cash-flow-2', label: 'New field' },
       ]);
@@ -370,10 +380,23 @@ describe('FormJsonService', () => {
       expect(redis.del).toHaveBeenCalledWith(`formJson:test:${designYearId}:30`);
     });
 
-    it('removes one State with a positional $pull', async () => {
+    it('stores the approval letter under the State in the same update', async () => {
+      const letter = { originalName: 'approval.pdf', path: 'letters/approval.pdf' };
+      await service.setFieldStateExempt(designYearId, 30, 'cash-flow', stateId, true, letter);
+
+      expect(updateOne).toHaveBeenCalledWith(filter, {
+        $addToSet: { 'data.$.exemptStateIds': stateId },
+        $set: { [`data.$.exemptStateLetters.${stateId}`]: letter },
+      });
+    });
+
+    it('removes one State with a positional $pull, and its letter with it', async () => {
       await service.setFieldStateExempt(designYearId, 30, 'cash-flow', stateId, false);
 
-      expect(updateOne).toHaveBeenCalledWith(filter, { $pull: { 'data.$.exemptStateIds': stateId } });
+      expect(updateOne).toHaveBeenCalledWith(filter, {
+        $pull: { 'data.$.exemptStateIds': stateId },
+        $unset: { [`data.$.exemptStateLetters.${stateId}`]: '' },
+      });
     });
 
     it('returns false when no active formjson has that document', async () => {
