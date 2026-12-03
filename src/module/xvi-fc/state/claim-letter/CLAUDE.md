@@ -26,6 +26,10 @@ Each decision below is cited from several files; read the ADR, not just the loca
 - [docs/adr/0009-parallel-claim-letters.md](docs/adr/0009-parallel-claim-letters.md) - several letters in draft and under
   review at once, up to formjson 26 `meta.maxClaimLetters`; what a State form return does to the other letters; the
   last-letter rule; one State's submits and SO decisions one at a time.
+- [docs/adr/0010-last-letter-rule-switch.md](docs/adr/0010-last-letter-rule-switch.md) - formjson 26
+  `meta.lastLetterNeedsAllUlbs` (on unless `false`) switches the last-letter rule off; then the last draft submits
+  with the State's confirmation (`confirmedUlbsLeftOut`, the count it was warned about; more left out is a 409
+  `ULBS_LEFT_OUT_NOT_CONFIRMED`), and the history row keeps the ULBs left out (`ulbsLeftOut`).
 
 ## Layout
 
@@ -93,7 +97,8 @@ Each decision below is cited from several files; read the ADR, not just the loca
 - `services/form-json/` - this feature's own formjson (formId 26, `CLAIM_LETTER_FORM_ID`): the
   `signedClaimFile` field, the claim-amount switch `meta.claimAmountEditable` (off unless `true`; ADR 0006) with its claimed-vs-allocated band (`meta.varianceLowerPercent` / `varianceUpperPercent`, else
   `CLAIM_LETTER_VARIANCE_*_PERCENT`, used only while the switch is on), `meta.letterDetailKeys`,
-  `meta.letterDetailSkipPrefill` and `meta.mergeDocuments`. Invalid entries are logged and skipped.
+  `meta.letterDetailSkipPrefill`, `meta.mergeDocuments`, `meta.maxClaimLetters` and `meta.lastLetterNeedsAllUlbs`
+  (ADR 0010). Invalid entries are logged and skipped.
   `loadFormConfig` fetches the document once per call and derives all of it; never add a second
   fetch for another part of the same document.
 - `helpers/` - pure functions (amount arithmetic, content hash, summary mapping, permissions, letter

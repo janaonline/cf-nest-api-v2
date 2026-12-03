@@ -131,6 +131,7 @@ describe('ClaimLetterService', () => {
         varianceUpperPercent: 110,
         letterQuestions: [],
         maxClaimLetters: 3,
+        lastLetterNeedsAllUlbs: true,
       }),
       loadClaimAmountConfig: jest.fn().mockResolvedValue({ editable: false, lowerPercent: 90, upperPercent: 110 }),
     };
@@ -223,6 +224,7 @@ describe('ClaimLetterService', () => {
         ulbReadiness: { eligible: 2, total: 2 },
         remainingUlbCount: 0,
         claimAmountEditable: false,
+        lastLetterNeedsAllUlbs: true,
       });
     });
 
@@ -419,6 +421,7 @@ describe('ClaimLetterService', () => {
         },
         remainingUlbCount: 1,
         claimAmountEditable: false,
+        lastLetterNeedsAllUlbs: true,
         varianceLowerPercent: 90,
         varianceUpperPercent: 110,
         // stateUser has no xviFcSubrole set — defaults to 'viewer', which lacks PREPARE_GRANT_LETTERS.
@@ -509,12 +512,14 @@ describe('ClaimLetterService', () => {
         varianceUpperPercent: 120,
         letterQuestions: [],
         maxClaimLetters: 3,
+        lastLetterNeedsAllUlbs: false,
       });
 
       const result = await service.getClaimContext(stateId.toString(), yearId.toString(), 1, stateUser);
 
       expect(formJsonConfigService.loadFormConfig).toHaveBeenCalledWith(yearId.toString());
       expect(result.data?.claimAmountEditable).toBe(true);
+      expect(result.data?.lastLetterNeedsAllUlbs).toBe(false);
       expect(result.data?.varianceLowerPercent).toBe(80);
       expect(result.data?.varianceUpperPercent).toBe(120);
     });
@@ -696,6 +701,7 @@ describe('ClaimLetterService', () => {
         varianceLowerPercent: 90,
         varianceUpperPercent: 110,
         letterQuestions: [],
+        lastLetterNeedsAllUlbs: false,
       });
 
       const result = await service.getDetail(claimLetterId.toString(), stateUser);
@@ -704,6 +710,7 @@ describe('ClaimLetterService', () => {
       expect(formJsonConfigService.loadFormConfig).toHaveBeenCalledTimes(1);
       expect(result.data?.questions).toEqual([signedFileField]);
       expect(result.data?.claimAmountEditable).toBe(true);
+      expect(result.data?.lastLetterNeedsAllUlbs).toBe(false);
       expect(result.data?.varianceLowerPercent).toBe(90);
       expect(result.data?.varianceUpperPercent).toBe(110);
     });
