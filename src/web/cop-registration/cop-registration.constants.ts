@@ -12,6 +12,7 @@ export const COP_ERROR_CODES = {
   CONTACT_TAKEN: 'COP_CONTACT_TAKEN',
   INVALID_STATE: 'COP_INVALID_STATE',
   REGISTRATION_IN_PROGRESS: 'COP_REGISTRATION_IN_PROGRESS',
+  CONSENT_CHANGED: 'COP_CONSENT_CHANGED',
 } as const;
 
 export const COP_MESSAGES = {
@@ -21,6 +22,7 @@ export const COP_MESSAGES = {
   emailTaken: 'This email address is already registered on CityFinance.',
   invalidState: 'Select a State.',
   registrationInProgress: 'A registration with this email address is already being saved. Try again in a moment.',
+  consentChanged: 'The consent wording has changed. Reload the page, read it and agree again.',
   received: 'Registration received',
 } as const;
 

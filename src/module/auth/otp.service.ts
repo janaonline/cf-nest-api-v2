@@ -4,6 +4,7 @@ import {
   HttpException,
   Injectable,
   Logger,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -28,6 +29,7 @@ import {
   normalizeIdentifier,
   otpCooldownKey,
   otpDailyContactKey,
+  otpAttemptsKey,
   otpDailyKey,
   otpLockKey,
   otpStateKey,
@@ -337,10 +339,24 @@ export class OtpService {
 
     await this.redisService.set(otpStateKey(purpose, scope), state, cfg.ttlSeconds);
     await this.redisService.set(otpCooldownKey(purpose, scope), '1', cfg.resendCooldownSeconds);
+    // A new OTP starts its wrong-guess count again.
+    await this.redisService.del(otpAttemptsKey(purpose, scope));
 
     if (cfg.isProduction) {
-      if (purpose === 'mobile-verify') await this.sendSms(id, otp);
-      else await this.sendOtpEmail(id, otp, cfg.ttlSeconds);
+      if (purpose === 'mobile-verify') {
+        await this.sendSms(id, otp);
+      } else {
+        try {
+          await this.queueOtpEmail(id, otp, cfg.ttlSeconds);
+        } catch (err) {
+          // Nothing was sent: undo this OTP and its cooldown so the person can ask again straight away,
+          // and do not report "sent".
+          this.logger.error('Email-verify OTP could not be queued', err);
+          await this.redisService.del(otpStateKey(purpose, scope));
+          await this.redisService.del(otpCooldownKey(purpose, scope));
+          throw new ServiceUnavailableException('We could not send the OTP email. Please try again.');
+        }
+      }
     } else {
       this.logger.debug(`[DEV] ${purpose} OTP for ${id}: ${otp}`);
     }
@@ -368,43 +384,47 @@ export class OtpService {
     const id = normalizeIdentifier(dto.identifier);
     const scope = callerScope(clientIp, id);
     const cfg = getOtpConfig(this.configService);
+    const stateKey = otpStateKey(purpose, scope);
+    const attemptsKey = otpAttemptsKey(purpose, scope);
 
     await this.assertNotLocked(purpose, scope);
 
-    const state = await this.readOtpState(purpose, scope);
-    if (!state) throw new HttpException('Invalid or expired OTP', 422);
+    const raw = await this.redisService.get(stateKey);
+    const state = raw ? this.parseOtpState(raw) : null;
+    if (!raw || !state) throw new HttpException('Invalid or expired OTP', 422);
 
-    if (new Date() > new Date(state.expiresAt)) {
-      await this.redisService.del(otpStateKey(purpose, scope));
+    const remainingSeconds = Math.ceil((new Date(state.expiresAt).getTime() - Date.now()) / 1000);
+    if (remainingSeconds <= 0) {
+      await this.redisService.del(stateKey);
       throw new HttpException('Invalid or expired OTP', 422);
     }
 
-    if (state.verifyAttempts >= cfg.maxVerifyAttempts) {
+    // Count this attempt atomically BEFORE comparing, so parallel guesses cannot overwrite each other's
+    // count and get more than maxVerifyAttempts comparisons. The counter lives as long as the OTP.
+    const attempt = await this.redisService.incrWithTtl(attemptsKey, remainingSeconds);
+    const tooManyAttempts = async () => {
       await this.triggerLock(purpose, scope, cfg.lockSeconds);
-      throw new HttpException(
+      await this.redisService.del(stateKey);
+      await this.redisService.del(attemptsKey);
+      return new HttpException(
         { message: 'Too many attempts. Please request a new OTP.', data: { retryAfterSeconds: cfg.lockSeconds } },
         429,
       );
-    }
+    };
+    if (attempt > cfg.maxVerifyAttempts) throw await tooManyAttempts();
 
     const valid = await bcrypt.compare(dto.otp, state.hashedOtp);
-
     if (!valid) {
-      state.verifyAttempts += 1;
-      if (state.verifyAttempts >= cfg.maxVerifyAttempts) {
-        await this.triggerLock(purpose, scope, cfg.lockSeconds);
-        await this.redisService.del(otpStateKey(purpose, scope));
-        throw new HttpException(
-          { message: 'Too many attempts. Please request a new OTP.', data: { retryAfterSeconds: cfg.lockSeconds } },
-          429,
-        );
-      }
-      const remainingTtl = Math.max(1, Math.ceil((new Date(state.expiresAt).getTime() - Date.now()) / 1000));
-      await this.redisService.set(otpStateKey(purpose, scope), state, remainingTtl);
+      if (attempt >= cfg.maxVerifyAttempts) throw await tooManyAttempts();
       throw new HttpException('Invalid or expired OTP', 422);
     }
 
-    await this.redisService.del(otpStateKey(purpose, scope));
+    // Use the OTP up atomically: only the request that removes this exact state issues a token, so two
+    // parallel correct verifies cannot both succeed (the second would replace the first one's token).
+    const consumed = await this.redisService.claimAll([stateKey], [raw]);
+    if (!consumed) throw new HttpException('Invalid or expired OTP', 422);
+    await this.redisService.del(attemptsKey);
+
     // A new pass replaces any earlier one, so only the latest token for this contact works.
     const verificationToken = randomBytes(24).toString('hex');
     await this.redisService.set(otpVerifiedKey(purpose, id), verificationToken, cfg.verifiedTtlSeconds);
@@ -470,7 +490,10 @@ export class OtpService {
 
   private async readOtpState(purpose: string, id: string): Promise<OtpState | null> {
     const raw = await this.redisService.get(otpStateKey(purpose, id));
-    if (!raw) return null;
+    return raw ? this.parseOtpState(raw) : null;
+  }
+
+  private parseOtpState(raw: string): OtpState | null {
     try {
       return JSON.parse(raw) as OtpState;
     } catch {
@@ -564,15 +587,20 @@ export class OtpService {
 
   private async sendOtpEmail(to: string, otp: string, ttlSeconds: number): Promise<void> {
     try {
-      await this.emailQueueService.addEmailJob({
-        to,
-        subject: 'CityFinance - Your email verification code',
-        templateName: 'otp',
-        mailData: { otp, validityMinutes: Math.round(ttlSeconds / 60) },
-      });
+      await this.queueOtpEmail(to, otp, ttlSeconds);
     } catch (err) {
       this.logger.error('Email OTP send failed', err);
     }
+  }
+
+  /** Queues the OTP email; throws if it could not be queued (sendOtpEmail swallows that, contact-verify does not). */
+  private async queueOtpEmail(to: string, otp: string, ttlSeconds: number): Promise<void> {
+    await this.emailQueueService.addEmailJob({
+      to,
+      subject: 'CityFinance - Your email verification code',
+      templateName: 'otp',
+      mailData: { otp, validityMinutes: Math.round(ttlSeconds / 60) },
+    });
   }
 
   // ─── Formatting helpers ─────────────────────────────────────────────────────
