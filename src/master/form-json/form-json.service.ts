@@ -15,17 +15,21 @@ const CACHE_NAMESPACE = 'formJson';
  * the `exemptStateIds` stored for its key, and any `exemptStateIds` the request sends is ignored. Exemptions are only
  * changed through xvi-fc/admin/document-exemptions, which needs the admin security PIN; this route does not.
  */
-function keepExemptStates<T extends { key?: string; exemptStateIds?: string[] }>(
+function keepExemptStates<T extends { key?: string; exemptStateIds?: string[]; exemptStateLetters?: object }>(
   next: T[],
   previous: T[] | undefined,
 ): T[] {
-  const stored = new Map(
-    (previous ?? []).filter((f) => f.exemptStateIds?.length).map((f) => [f.key, f.exemptStateIds]),
-  );
+  const stored = new Map((previous ?? []).map((f) => [f.key, f]));
   return next.map((field) => {
     const rest = { ...field };
     delete rest.exemptStateIds;
-    return stored.has(field.key) ? { ...rest, exemptStateIds: stored.get(field.key) } : rest;
+    delete rest.exemptStateLetters;
+    const prev = stored.get(field.key);
+    return {
+      ...rest,
+      ...(prev?.exemptStateIds?.length ? { exemptStateIds: prev.exemptStateIds } : {}),
+      ...(prev?.exemptStateLetters ? { exemptStateLetters: prev.exemptStateLetters } : {}),
+    };
   });
 }
 
@@ -84,11 +88,17 @@ export class FormJsonService {
     key: string,
     stateId: string,
     exempt: boolean,
+    /** Stored with an added exemption, under the State's id. Removing an exemption removes its letter too. */
+    letter?: object,
   ): Promise<boolean> {
+    // stateId is a validated ObjectId string, so it is safe as a path segment.
+    const letterPath = `data.$.exemptStateLetters.${stateId}`;
     const result = await this.model
       .updateOne(
         { design_year: new Types.ObjectId(designYearId), formId, isActive: true, 'data.key': key },
-        exempt ? { $addToSet: { 'data.$.exemptStateIds': stateId } } : { $pull: { 'data.$.exemptStateIds': stateId } },
+        exempt
+          ? { $addToSet: { 'data.$.exemptStateIds': stateId }, ...(letter ? { $set: { [letterPath]: letter } } : {}) }
+          : { $pull: { 'data.$.exemptStateIds': stateId }, $unset: { [letterPath]: '' } },
       )
       .exec();
     await this.cache.del(this.getFormJsonCacheKey(designYearId, formId));
