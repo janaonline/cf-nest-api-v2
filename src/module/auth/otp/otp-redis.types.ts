@@ -2,8 +2,8 @@ export interface OtpState {
   hashedOtp: string;
   purpose: string;
   identifier: string;
-  createdAt: string;   // ISO string
-  expiresAt: string;   // ISO string — used to recalculate remaining TTL on update
+  createdAt: string; // ISO string
+  expiresAt: string; // ISO string — used to recalculate remaining TTL on update
   resendCount: number;
   verifyAttempts: number;
 }
@@ -38,3 +38,25 @@ export function otpLockKey(purpose: string, identifier: string): string {
   return `otp:lock:${purpose}:${identifier}`;
 }
 
+/**
+ * Proof that a contact (mobile or email) passed a `*-verify` OTP, for a form submitted later (e.g.
+ * web/cop-registration). Its value is a random one-time token returned only to whoever passed the OTP;
+ * the form's submit must present that token and claims (deletes) the key atomically, so the server never
+ * trusts the browser's "Verified" state and nobody else can use the pass. TTL = OTP_VERIFIED_TTL_SECONDS.
+ */
+export function otpVerifiedKey(purpose: string, identifier: string): string {
+  return `otp:verified:${purpose}:${identifier}`;
+}
+
+/**
+ * How many `*-verify` OTPs this caller IP asked to send to this contact in the last 24 hours. Per caller,
+ * so someone else's requests cannot use up a person's own quota. TTL = 24 h from the first send.
+ */
+export function otpDailyKey(purpose: string, clientIp: string, identifier: string): string {
+  return `otp:daily:${purpose}:${clientIp}:${identifier}`;
+}
+
+/** How many `*-verify` OTPs this contact was sent in the last 24 hours, from all callers together. */
+export function otpDailyContactKey(purpose: string, identifier: string): string {
+  return `otp:daily-contact:${purpose}:${identifier}`;
+}

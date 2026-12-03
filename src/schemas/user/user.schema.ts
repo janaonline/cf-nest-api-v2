@@ -3,6 +3,7 @@ import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { Document, HydratedDocument, Types } from 'mongoose';
 import { Role } from '../../module/auth/enum/role.enum';
 import { Permission } from '../../module/auth/enum/roles-xvi-fc.enum';
+import { PractitionerProfile, PractitionerProfileSchema } from './practitioner-profile.schema';
 
 export type UserDocument = HydratedDocument<User>;
 export type SafeUser = Omit<User, 'password' | 'refreshTokenHash' | 'otpHash'>;
@@ -193,9 +194,27 @@ export class User extends Document {
     deny: Permission[];
   };
 
+  /**
+   * Community of Practitioners form answers (web/cop-registration). Set only on role PRACTITIONER; absent
+   * (undefined, not an empty object) on every other user.
+   */
+  @Prop({ type: PractitionerProfileSchema, default: undefined })
+  practitionerProfile?: PractitionerProfile;
+
   // Managed by `timestamps: true` above — declared here only so TS knows they exist.
   createdAt?: Date;
   updatedAt?: Date;
 }
 
 export const UserSchema = SchemaFactory.createForClass(User);
+
+// No two practitioners (not deleted) may share an email, so concurrent CoP registrations cannot both save
+// one (web/cop-registration). Partial on purpose: other roles already share emails in existing data.
+UserSchema.index(
+  { email: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { role: Role.PRACTITIONER, isDeleted: false },
+    name: 'practitioner_email_unique',
+  },
+);

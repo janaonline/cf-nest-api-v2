@@ -13,6 +13,16 @@ export interface OtpConfig {
   maxResendAttempts: number;
   /** How long the lockout lasts in seconds (env: OTP_LOCK_SECONDS, default 900). */
   lockSeconds: number;
+  /** How long a passed `*-verify` OTP stays usable by a later form submit (env: OTP_VERIFIED_TTL_SECONDS, default 1800). */
+  verifiedTtlSeconds: number;
+  /** Most `*-verify` OTPs one caller IP can have sent to one contact in 24 hours (env: OTP_DAILY_CAP, default 10). */
+  dailyCap: number;
+  /**
+   * Most `*-verify` OTPs one contact can receive in 24 hours from all callers together (env:
+   * OTP_DAILY_CONTACT_CAP, default 30). Bounds flooding one inbox or number from many IPs; kept well
+   * above dailyCap so a stranger must send this many OTPs to block that contact for a day.
+   */
+  dailyContactCap: number;
   isProduction: boolean;
 }
 
@@ -33,12 +43,14 @@ export function getOtpConfig(config: ConfigService): OtpConfig {
     maxVerifyAttempts: n('OTP_MAX_VERIFY_ATTEMPTS', 5),
     maxResendAttempts: n('OTP_MAX_RESEND_ATTEMPTS', 3),
     lockSeconds: n('OTP_LOCK_SECONDS', 900),
+    verifiedTtlSeconds: n('OTP_VERIFIED_TTL_SECONDS', 1800),
+    dailyCap: n('OTP_DAILY_CAP', 10),
+    dailyContactCap: n('OTP_DAILY_CONTACT_CAP', 30),
     // OTP_FORCE_REAL_DELIVERY lets dev/staging opt into real random OTPs + actual SMS/email
     // dispatch (e.g. to test the MSG91 key) without flipping NODE_ENV, which also controls
     // unrelated things like cookie `secure` flags and log verbosity.
     isProduction:
-      config.get<string>('NODE_ENV') === 'production' ||
-      config.get<string>('OTP_FORCE_REAL_DELIVERY') === 'true',
+      config.get<string>('NODE_ENV') === 'production' || config.get<string>('OTP_FORCE_REAL_DELIVERY') === 'true',
   };
 }
 
@@ -54,5 +66,7 @@ export function generateOtp(length: number, isProduction: boolean): string {
   // crypto.randomInt is available in Node ≥ 14.10
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const { randomInt } = require('crypto') as { randomInt: (min: number, max: number) => number };
-  return randomInt(min, max + 1).toString().padStart(length, '0');
+  return randomInt(min, max + 1)
+    .toString()
+    .padStart(length, '0');
 }

@@ -3,7 +3,7 @@ jest.mock('bcrypt', () => ({
   hash: jest.fn().mockResolvedValue('hashed-otp'),
 }));
 
-import { HttpException, UnauthorizedException } from '@nestjs/common';
+import { ForbiddenException, HttpException, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import * as bcrypt from 'bcrypt';
@@ -31,9 +31,14 @@ const mockUser = {
 const FUTURE_ISO = new Date(Date.now() + 300_000).toISOString();
 const PAST_ISO = new Date(Date.now() - 1_000).toISOString();
 
-function makeState(overrides: Partial<{
-  hashedOtp: string; expiresAt: string; verifyAttempts: number; resendCount: number;
-}> = {}) {
+function makeState(
+  overrides: Partial<{
+    hashedOtp: string;
+    expiresAt: string;
+    verifyAttempts: number;
+    resendCount: number;
+  }> = {},
+) {
   return JSON.stringify({
     hashedOtp: 'hashed-otp',
     purpose: 'login',
@@ -88,6 +93,7 @@ const mockRedisService = {
   set: jest.fn(),
   del: jest.fn(),
   ttl: jest.fn().mockResolvedValue(30),
+  incrWithTtl: jest.fn().mockResolvedValue(1),
 };
 
 const mockEmailQueueService = {
@@ -120,6 +126,7 @@ describe('OtpService', () => {
     mockRedisService.get.mockResolvedValue(null);
     mockRedisService.set.mockResolvedValue(undefined);
     mockRedisService.del.mockResolvedValue(undefined);
+    mockRedisService.incrWithTtl.mockResolvedValue(1);
 
     mockAuthService.generateTokens.mockResolvedValue({ accessToken: 'mock-token', refreshToken: 'mock-refresh' });
     mockAuthService.saveRefreshToken.mockResolvedValue(undefined);
@@ -184,9 +191,7 @@ describe('OtpService', () => {
       mockUsersRepository.findByIdentifier.mockResolvedValue(mockUser);
       // State already has resendCount = 3 (== OTP_MAX_RESEND_ATTEMPTS)
       mockRedisService.get.mockImplementation((key: string) =>
-        key.startsWith('otp:state')
-          ? Promise.resolve(makeState({ resendCount: 3 }))
-          : Promise.resolve(null),
+        key.startsWith('otp:state') ? Promise.resolve(makeState({ resendCount: 3 })) : Promise.resolve(null),
       );
 
       await expect(service.sendOtp({ identifier: 'test@example.com' })).rejects.toThrow(
@@ -197,9 +202,7 @@ describe('OtpService', () => {
     it('increments resendCount on a subsequent resend', async () => {
       mockUsersRepository.findByIdentifier.mockResolvedValue(mockUser);
       mockRedisService.get.mockImplementation((key: string) =>
-        key.startsWith('otp:state')
-          ? Promise.resolve(makeState({ resendCount: 1 }))
-          : Promise.resolve(null),
+        key.startsWith('otp:state') ? Promise.resolve(makeState({ resendCount: 1 })) : Promise.resolve(null),
       );
 
       const result = await service.sendOtp({ identifier: 'test@example.com' });
@@ -236,7 +239,6 @@ describe('OtpService', () => {
       expect(result.message).toBe('OTP sent successfully');
       expect(mockRedisService.set).toHaveBeenCalledTimes(2); // state + cooldown
     });
-
   });
 
   // ─── verifyOtp ────────────────────────────────────────────────────────────
@@ -244,8 +246,7 @@ describe('OtpService', () => {
   describe('verifyOtp()', () => {
     /** Returns state JSON only for otp:state keys; null for lock/cooldown keys. */
     function stateOnlyGet(stateJson: string) {
-      return (key: string) =>
-        key.startsWith('otp:state') ? Promise.resolve(stateJson) : Promise.resolve(null);
+      return (key: string) => (key.startsWith('otp:state') ? Promise.resolve(stateJson) : Promise.resolve(null));
     }
 
     it('returns access token and sanitized user on correct OTP', async () => {
@@ -253,10 +254,7 @@ describe('OtpService', () => {
       mockUsersRepository.findByIdentifier.mockResolvedValue(mockUser);
       (bcrypt.compare as jest.Mock).mockResolvedValue(true);
 
-      const result = await service.verifyOtp(
-        { identifier: 'test@example.com', otp: '111111' },
-        mockRes,
-      );
+      const result = await service.verifyOtp({ identifier: 'test@example.com', otp: '111111' }, mockRes);
 
       expect(result.token).toBe('mock-token');
       expect(result.user['password']).toBeUndefined();
@@ -270,18 +268,16 @@ describe('OtpService', () => {
 
       await service.verifyOtp({ identifier: 'test@example.com', otp: '111111' }, mockRes);
 
-      expect(mockRedisService.del).toHaveBeenCalledWith(
-        expect.stringContaining('otp:state:login:test@example.com'),
-      );
+      expect(mockRedisService.del).toHaveBeenCalledWith(expect.stringContaining('otp:state:login:test@example.com'));
     });
 
     it('throws 422 and increments verifyAttempts on wrong OTP', async () => {
       mockRedisService.get.mockImplementation(stateOnlyGet(makeState({ verifyAttempts: 0 })));
       (bcrypt.compare as jest.Mock).mockResolvedValue(false);
 
-      await expect(
-        service.verifyOtp({ identifier: 'test@example.com', otp: '000000' }, mockRes),
-      ).rejects.toThrow(new HttpException('Invalid or expired OTP', 422));
+      await expect(service.verifyOtp({ identifier: 'test@example.com', otp: '000000' }, mockRes)).rejects.toThrow(
+        new HttpException('Invalid or expired OTP', 422),
+      );
 
       // State was re-saved with incremented attempt count
       const stateArg = mockRedisService.set.mock.calls[0][1];
@@ -294,9 +290,9 @@ describe('OtpService', () => {
       mockRedisService.get.mockImplementation(stateOnlyGet(makeState({ verifyAttempts: 4 })));
       (bcrypt.compare as jest.Mock).mockResolvedValue(false);
 
-      await expect(
-        service.verifyOtp({ identifier: 'test@example.com', otp: '000000' }, mockRes),
-      ).rejects.toThrow(new HttpException('Too many attempts. Please request a new OTP.', 429));
+      await expect(service.verifyOtp({ identifier: 'test@example.com', otp: '000000' }, mockRes)).rejects.toThrow(
+        new HttpException('Too many attempts. Please request a new OTP.', 429),
+      );
 
       expect(mockRedisService.set).toHaveBeenCalledWith(
         expect.stringContaining('otp:lock:login:test@example.com'),
@@ -310,30 +306,28 @@ describe('OtpService', () => {
         key.startsWith('otp:lock') ? Promise.resolve('1') : Promise.resolve(null),
       );
 
-      await expect(
-        service.verifyOtp({ identifier: 'test@example.com', otp: '111111' }, mockRes),
-      ).rejects.toThrow(new HttpException('Too many attempts. Please try again later.', 429));
+      await expect(service.verifyOtp({ identifier: 'test@example.com', otp: '111111' }, mockRes)).rejects.toThrow(
+        new HttpException('Too many attempts. Please try again later.', 429),
+      );
     });
 
     it('throws 422 when no OTP state exists in Redis', async () => {
       // All keys return null
       mockRedisService.get.mockResolvedValue(null);
 
-      await expect(
-        service.verifyOtp({ identifier: 'test@example.com', otp: '111111' }, mockRes),
-      ).rejects.toThrow(new HttpException('Invalid or expired OTP', 422));
+      await expect(service.verifyOtp({ identifier: 'test@example.com', otp: '111111' }, mockRes)).rejects.toThrow(
+        new HttpException('Invalid or expired OTP', 422),
+      );
     });
 
     it('throws 422 and cleans up Redis when OTP TTL has naturally expired', async () => {
       mockRedisService.get.mockImplementation(stateOnlyGet(makeState({ expiresAt: PAST_ISO })));
 
-      await expect(
-        service.verifyOtp({ identifier: 'test@example.com', otp: '111111' }, mockRes),
-      ).rejects.toThrow(new HttpException('Invalid or expired OTP', 422));
-
-      expect(mockRedisService.del).toHaveBeenCalledWith(
-        expect.stringContaining('otp:state:login:test@example.com'),
+      await expect(service.verifyOtp({ identifier: 'test@example.com', otp: '111111' }, mockRes)).rejects.toThrow(
+        new HttpException('Invalid or expired OTP', 422),
       );
+
+      expect(mockRedisService.del).toHaveBeenCalledWith(expect.stringContaining('otp:state:login:test@example.com'));
     });
 
     it('throws 429 when verifyAttempts already == maxVerifyAttempts before comparison', async () => {
@@ -341,9 +335,9 @@ describe('OtpService', () => {
       mockRedisService.get.mockImplementation(stateOnlyGet(makeState({ verifyAttempts: 5 })));
       (bcrypt.compare as jest.Mock).mockResolvedValue(true); // even a correct OTP is blocked
 
-      await expect(
-        service.verifyOtp({ identifier: 'test@example.com', otp: '111111' }, mockRes),
-      ).rejects.toThrow(new HttpException('Too many attempts. Please request a new OTP.', 429));
+      await expect(service.verifyOtp({ identifier: 'test@example.com', otp: '111111' }, mockRes)).rejects.toThrow(
+        new HttpException('Too many attempts. Please request a new OTP.', 429),
+      );
     });
 
     it('throws UnauthorizedException when user disappears after OTP verification', async () => {
@@ -351,9 +345,9 @@ describe('OtpService', () => {
       mockUsersRepository.findByIdentifier.mockResolvedValue(null);
       (bcrypt.compare as jest.Mock).mockResolvedValue(true);
 
-      await expect(
-        service.verifyOtp({ identifier: 'test@example.com', otp: '111111' }, mockRes),
-      ).rejects.toThrow(UnauthorizedException);
+      await expect(service.verifyOtp({ identifier: 'test@example.com', otp: '111111' }, mockRes)).rejects.toThrow(
+        UnauthorizedException,
+      );
     });
   });
 
@@ -367,9 +361,13 @@ describe('OtpService', () => {
       confirmPassword: 'NewPass@1',
     };
 
-    function makeFpState(overrides: Partial<{
-      hashedOtp: string; expiresAt: string; verifyAttempts: number;
-    }> = {}) {
+    function makeFpState(
+      overrides: Partial<{
+        hashedOtp: string;
+        expiresAt: string;
+        verifyAttempts: number;
+      }> = {},
+    ) {
       return JSON.stringify({
         hashedOtp: 'hashed-otp',
         purpose: 'forgot-password',
@@ -383,8 +381,7 @@ describe('OtpService', () => {
     }
 
     function fpStateOnlyGet(stateJson: string) {
-      return (key: string) =>
-        key.startsWith('otp:state') ? Promise.resolve(stateJson) : Promise.resolve(null);
+      return (key: string) => (key.startsWith('otp:state') ? Promise.resolve(stateJson) : Promise.resolve(null));
     }
 
     it('updates password and returns success message on valid OTP', async () => {
@@ -396,10 +393,7 @@ describe('OtpService', () => {
       const result = await service.forgotPasswordReset(fpDto);
 
       expect(result).toEqual({ message: 'Password updated successfully' });
-      expect(mockUsersRepository.updatePassword).toHaveBeenCalledWith(
-        'user-id-123',
-        'hashed-new-password',
-      );
+      expect(mockUsersRepository.updatePassword).toHaveBeenCalledWith('user-id-123', 'hashed-new-password');
     });
 
     it('clears isNewUser for a not-yet-onboarded account resetting its password for the first time', async () => {
@@ -516,6 +510,241 @@ describe('OtpService', () => {
       (bcrypt.compare as jest.Mock).mockResolvedValue(true);
 
       await expect(service.forgotPasswordReset(fpDto)).rejects.toThrow(UnauthorizedException);
+    });
+  });
+
+  // ─── Contact-verify OTPs (mobile-verify / email-verify) ─────────────────────
+
+  describe('contact-verify OTPs', () => {
+    it('sends an email-verify OTP to an email with no user, without looking one up', async () => {
+      const result = await service.sendOtp({ identifier: 'new.person@example.com', purpose: 'email-verify' });
+
+      expect(mockUsersRepository.findByIdentifier).not.toHaveBeenCalled();
+      expect(result).toEqual({ success: true, message: 'OTP sent successfully', email: 'ne********@example.com' });
+      expect(mockRedisService.set).toHaveBeenCalledWith(
+        'otp:state:email-verify:new.person@example.com',
+        expect.objectContaining({ purpose: 'email-verify', resendCount: 1 }),
+        300,
+      );
+    });
+
+    it.each([
+      ['no @ at all', 'not-an-email'],
+      ['a one-letter top-level domain the form refuses', 'a@b.c'],
+      ['an address over 254 characters', `${'a'.repeat(250)}@example.com`],
+    ])('rejects an email-verify OTP for %s, before sending anything', async (_label, identifier) => {
+      await expect(service.sendOtp({ identifier, purpose: 'email-verify' })).rejects.toThrow(
+        'Please provide a valid email address.',
+      );
+      expect(mockRedisService.set).not.toHaveBeenCalled();
+    });
+
+    it('sending an OTP leaves an existing pass alone, so a stranger cannot cancel it', async () => {
+      await service.sendOtp({ identifier: '9876543210', purpose: 'mobile-verify' }, '203.0.113.5');
+
+      expect(mockRedisService.del).not.toHaveBeenCalled();
+    });
+
+    it('applies the same cooldown as login to email-verify', async () => {
+      mockRedisService.get.mockImplementation((key: string) =>
+        Promise.resolve(key.startsWith('otp:cooldown') ? '1' : null),
+      );
+
+      await expect(
+        service.sendOtp({ identifier: 'new.person@example.com', purpose: 'email-verify' }),
+      ).rejects.toMatchObject({ status: 429 });
+    });
+
+    it('returns a one-time token, stores it under otp:verified for 30 minutes and clears the OTP state', async () => {
+      mockRedisService.get.mockImplementation((key: string) =>
+        Promise.resolve(key.startsWith('otp:state') ? makeState({}) : null),
+      );
+      (bcrypt.compare as jest.Mock).mockResolvedValue(true);
+
+      const result = await service.verifyEmailOtp({ identifier: 'New.Person@Example.com', otp: '1111' });
+
+      expect(result.success).toBe(true);
+      expect(result.verificationToken).toMatch(/^[0-9a-f]{48}$/);
+      expect(mockRedisService.del).toHaveBeenCalledWith('otp:state:email-verify:new.person@example.com');
+      expect(mockRedisService.set).toHaveBeenCalledWith(
+        'otp:verified:email-verify:new.person@example.com',
+        result.verificationToken,
+        1800,
+      );
+    });
+
+    it('gives each pass a new token, so an earlier token stops working', async () => {
+      mockRedisService.get.mockImplementation((key: string) =>
+        Promise.resolve(key.startsWith('otp:state') ? makeState({}) : null),
+      );
+      (bcrypt.compare as jest.Mock).mockResolvedValue(true);
+
+      const first = await service.verifyMobileOtp({ identifier: '9876543210', otp: '1111' });
+      const second = await service.verifyMobileOtp({ identifier: '9876543210', otp: '1111' });
+
+      expect(second.verificationToken).not.toBe(first.verificationToken);
+    });
+
+    it('counts each send per caller IP + contact and per contact, for 24 hours, atomically', async () => {
+      await service.sendOtp({ identifier: 'new.person@example.com', purpose: 'email-verify' }, '203.0.113.5');
+
+      expect(mockRedisService.incrWithTtl).toHaveBeenCalledWith(
+        'otp:daily:email-verify:203.0.113.5:new.person@example.com',
+        86400,
+      );
+      expect(mockRedisService.incrWithTtl).toHaveBeenCalledWith(
+        'otp:daily-contact:email-verify:new.person@example.com',
+        86400,
+      );
+    });
+
+    /** Counts the two daily counters report for this send. */
+    const counts = (caller: number, contact: number) =>
+      mockRedisService.incrWithTtl.mockImplementation((key: string) =>
+        Promise.resolve(key.startsWith('otp:daily-contact:') ? contact : caller),
+      );
+
+    it('refuses an 11th OTP from one caller to one contact and sends nothing', async () => {
+      counts(11, 11);
+      mockRedisService.ttl.mockResolvedValueOnce(3600);
+
+      await expect(
+        service.sendOtp({ identifier: 'new.person@example.com', purpose: 'email-verify' }, '203.0.113.5'),
+      ).rejects.toMatchObject({
+        status: 429,
+        response: { code: 'OTP_DAILY_CAP', data: { retryAfterSeconds: 3600 } },
+      });
+      expect(mockRedisService.ttl).toHaveBeenCalledWith('otp:daily:email-verify:203.0.113.5:new.person@example.com');
+      expect(mockRedisService.set).not.toHaveBeenCalled();
+    });
+
+    it('refuses a 31st OTP to one contact even from a fresh IP, so many IPs cannot flood one inbox', async () => {
+      counts(1, 31);
+      mockRedisService.ttl.mockResolvedValueOnce(5000);
+
+      await expect(
+        service.sendOtp({ identifier: 'new.person@example.com', purpose: 'email-verify' }, '198.51.100.7'),
+      ).rejects.toMatchObject({ status: 429, response: { code: 'OTP_DAILY_CAP', data: { retryAfterSeconds: 5000 } } });
+      expect(mockRedisService.ttl).toHaveBeenCalledWith('otp:daily-contact:email-verify:new.person@example.com');
+      expect(mockRedisService.set).not.toHaveBeenCalled();
+    });
+
+    it('sends when both counters are within their limits', async () => {
+      counts(10, 30);
+
+      await expect(
+        service.sendOtp({ identifier: 'new.person@example.com', purpose: 'email-verify' }, '203.0.113.5'),
+      ).resolves.toMatchObject({ success: true });
+    });
+
+    it('does not record a pass on a wrong OTP', async () => {
+      mockRedisService.get.mockImplementation((key: string) =>
+        Promise.resolve(key.startsWith('otp:state') ? makeState({}) : null),
+      );
+      (bcrypt.compare as jest.Mock).mockResolvedValue(false);
+
+      await expect(service.verifyMobileOtp({ identifier: '9876543210', otp: '0000' })).rejects.toMatchObject({
+        status: 422,
+      });
+      expect(mockRedisService.set).not.toHaveBeenCalledWith(
+        'otp:verified:mobile-verify:9876543210',
+        expect.anything(),
+        expect.anything(),
+      );
+    });
+  });
+
+  // ─── PRACTITIONER sign-in gate ──────────────────────────────────────────────
+
+  describe('PRACTITIONER users', () => {
+    const practitioner = (status: string) => ({
+      ...mockUser,
+      role: 'PRACTITIONER',
+      status,
+      rejectReason: 'Incomplete',
+    });
+    const stateGet = (key: string) => Promise.resolve(key.startsWith('otp:state') ? makeState({}) : null);
+
+    it.each([
+      ['PENDING', 'login', "Your registration is waiting for MoHUA's review."],
+      ['PENDING', 'forgot-password', "Your registration is waiting for MoHUA's review."],
+      ['REJECTED', 'login', 'Your registration was not approved.'],
+      ['REJECTED', 'forgot-password', 'Your registration was not approved.'],
+    ])(
+      'refuses a %s practitioner a %s OTP with a clear message, no reason, and sends nothing',
+      async (status, purpose, message) => {
+        mockUsersRepository.findByIdentifier.mockResolvedValue(practitioner(status));
+
+        const sent = service.sendOtp({ identifier: 'test@example.com', purpose });
+
+        await expect(sent).rejects.toBeInstanceOf(ForbiddenException);
+        await expect(sent).rejects.toThrow(message);
+        expect(mockRedisService.set).not.toHaveBeenCalled();
+        expect(mockEmailQueueService.addEmailJob).not.toHaveBeenCalled();
+      },
+    );
+
+    it('never sets a password for a PENDING practitioner through forgot-password reset', async () => {
+      mockRedisService.get.mockImplementation((key: string) =>
+        Promise.resolve(key.startsWith('otp:state') ? makeState({}) : null),
+      );
+      mockUsersRepository.findByIdentifier.mockResolvedValue(practitioner('PENDING'));
+      (bcrypt.compare as jest.Mock).mockResolvedValue(true);
+
+      await expect(
+        service.forgotPasswordReset({
+          identifier: 'test@example.com',
+          otp: '1111',
+          newPassword: 'Secret@1234',
+          confirmPassword: 'Secret@1234',
+        }),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(mockUsersRepository.updatePassword).not.toHaveBeenCalled();
+    });
+
+    it('sends a login OTP to an APPROVED practitioner as usual', async () => {
+      mockUsersRepository.findByIdentifier.mockResolvedValue(practitioner('APPROVED'));
+
+      const result = await service.sendOtp({ identifier: 'test@example.com' });
+
+      expect(result.message).toBe('OTP sent successfully');
+    });
+
+    it('never approves a PENDING practitioner through OTP login and issues no tokens', async () => {
+      mockRedisService.get.mockImplementation(stateGet);
+      mockUsersRepository.findByIdentifier.mockResolvedValue(practitioner('PENDING'));
+      (bcrypt.compare as jest.Mock).mockResolvedValue(true);
+
+      await expect(service.verifyOtp({ identifier: 'test@example.com', otp: '1111' }, mockRes)).rejects.toThrow(
+        'Waiting for admin action on request.',
+      );
+      expect(mockUsersRepository.updateProfile).not.toHaveBeenCalled();
+      expect(mockAuthService.generateTokens).not.toHaveBeenCalled();
+    });
+
+    it('signs in an APPROVED practitioner without changing its profile flags', async () => {
+      mockRedisService.get.mockImplementation(stateGet);
+      mockUsersRepository.findByIdentifier.mockResolvedValue(practitioner('APPROVED'));
+      (bcrypt.compare as jest.Mock).mockResolvedValue(true);
+
+      const result = await service.verifyOtp({ identifier: 'test@example.com', otp: '1111' }, mockRes);
+
+      expect(result.token).toBe('mock-token');
+      expect(mockUsersRepository.updateProfile).not.toHaveBeenCalled();
+    });
+
+    it('still approves a PENDING user of another role on OTP login (unchanged behaviour)', async () => {
+      mockRedisService.get.mockImplementation(stateGet);
+      mockUsersRepository.findByIdentifier.mockResolvedValue({ ...mockUser, status: 'PENDING' });
+      (bcrypt.compare as jest.Mock).mockResolvedValue(true);
+
+      await service.verifyOtp({ identifier: 'test@example.com', otp: '1111' }, mockRes);
+
+      expect(mockUsersRepository.updateProfile).toHaveBeenCalledWith('user-id-123', {
+        isXVIFCProfileVerified: true,
+        status: 'APPROVED',
+        isActive: true,
+      });
     });
   });
 });
