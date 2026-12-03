@@ -66,6 +66,10 @@ export interface XviFcBankAccountResponse {
   ulb: string;
   state: string;
   designYear: string;
+  /** PFMS agency details; '' for forms submitted before they were added. */
+  agencyUniqueId: string;
+  agencyName: string;
+  slsCode: string;
   ifscCode: string;
   bankDetails: XviFcBankDetails;
   accountNumberMasked: string;
