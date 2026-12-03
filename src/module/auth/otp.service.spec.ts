@@ -94,6 +94,7 @@ const mockRedisService = {
   del: jest.fn(),
   ttl: jest.fn().mockResolvedValue(30),
   incrWithTtl: jest.fn().mockResolvedValue(1),
+  claimAll: jest.fn().mockResolvedValue([60000]),
 };
 
 const mockEmailQueueService = {
@@ -127,6 +128,7 @@ describe('OtpService', () => {
     mockRedisService.set.mockResolvedValue(undefined);
     mockRedisService.del.mockResolvedValue(undefined);
     mockRedisService.incrWithTtl.mockResolvedValue(1);
+    mockRedisService.claimAll.mockResolvedValue([60000]);
 
     mockAuthService.generateTokens.mockResolvedValue({ accessToken: 'mock-token', refreshToken: 'mock-refresh' });
     mockAuthService.saveRefreshToken.mockResolvedValue(undefined);
@@ -577,7 +579,7 @@ describe('OtpService', () => {
     it('sending an OTP leaves an existing pass alone, so a stranger cannot cancel it', async () => {
       await service.sendOtp({ identifier: '9876543210', purpose: 'mobile-verify' }, '203.0.113.5');
 
-      expect(mockRedisService.del).not.toHaveBeenCalled();
+      expect(mockRedisService.del).not.toHaveBeenCalledWith('otp:verified:mobile-verify:9876543210');
     });
 
     it('applies the same cooldown as login to email-verify', async () => {
@@ -591,8 +593,9 @@ describe('OtpService', () => {
     });
 
     it('returns a one-time token, stores it under otp:verified for 30 minutes and clears the OTP state', async () => {
+      const stored = makeState({}); // built once: makeState stamps the current time
       mockRedisService.get.mockImplementation((key: string) =>
-        Promise.resolve(key.startsWith('otp:state') ? makeState({}) : null),
+        Promise.resolve(key.startsWith('otp:state') ? stored : null),
       );
       (bcrypt.compare as jest.Mock).mockResolvedValue(true);
 
@@ -600,7 +603,11 @@ describe('OtpService', () => {
 
       expect(result.success).toBe(true);
       expect(result.verificationToken).toMatch(/^[0-9a-f]{48}$/);
-      expect(mockRedisService.del).toHaveBeenCalledWith('otp:state:email-verify:203.0.113.5|new.person@example.com');
+      // The OTP is used up atomically (only if it is still exactly the state that was read).
+      expect(mockRedisService.claimAll).toHaveBeenCalledWith(
+        ['otp:state:email-verify:203.0.113.5|new.person@example.com'],
+        [stored],
+      );
       expect(mockRedisService.set).toHaveBeenCalledWith(
         'otp:verified:email-verify:new.person@example.com',
         result.verificationToken,
@@ -683,6 +690,89 @@ describe('OtpService', () => {
       await expect(
         service.sendOtp({ identifier: 'new.person@example.com', purpose: 'email-verify' }, '203.0.113.5'),
       ).resolves.toMatchObject({ success: true });
+    });
+
+    it('counts each verify attempt atomically before comparing, for as long as the OTP lives', async () => {
+      mockRedisService.get.mockImplementation((key: string) =>
+        Promise.resolve(key.startsWith('otp:state') ? makeState({}) : null),
+      );
+      (bcrypt.compare as jest.Mock).mockResolvedValue(false);
+
+      await expect(
+        service.verifyMobileOtp({ identifier: '9876543210', otp: '0000' }, '203.0.113.5'),
+      ).rejects.toMatchObject({ status: 422 });
+      expect(mockRedisService.incrWithTtl).toHaveBeenCalledWith(
+        'otp:attempts:mobile-verify:203.0.113.5|9876543210',
+        expect.any(Number),
+      );
+      expect(mockRedisService.incrWithTtl.mock.invocationCallOrder[0]).toBeLessThan(
+        (bcrypt.compare as jest.Mock).mock.invocationCallOrder[0],
+      );
+      // The failure is not written back into the OTP state (which parallel requests could overwrite).
+      expect(mockRedisService.set).not.toHaveBeenCalled();
+    });
+
+    it('refuses without comparing once parallel attempts have passed the limit, and locks', async () => {
+      mockRedisService.get.mockImplementation((key: string) =>
+        Promise.resolve(key.startsWith('otp:state') ? makeState({}) : null),
+      );
+      mockRedisService.incrWithTtl.mockResolvedValue(6); // 5 other guesses already counted
+
+      await expect(
+        service.verifyMobileOtp({ identifier: '9876543210', otp: '1111' }, '203.0.113.5'),
+      ).rejects.toMatchObject({ status: 429 });
+      expect(bcrypt.compare).not.toHaveBeenCalled();
+      expect(mockRedisService.set).toHaveBeenCalledWith('otp:lock:mobile-verify:203.0.113.5|9876543210', '1', 900);
+      expect(mockRedisService.del).toHaveBeenCalledWith('otp:state:mobile-verify:203.0.113.5|9876543210');
+    });
+
+    it('locks after the 5th wrong guess', async () => {
+      mockRedisService.get.mockImplementation((key: string) =>
+        Promise.resolve(key.startsWith('otp:state') ? makeState({}) : null),
+      );
+      mockRedisService.incrWithTtl.mockResolvedValue(5);
+      (bcrypt.compare as jest.Mock).mockResolvedValue(false);
+
+      await expect(
+        service.verifyMobileOtp({ identifier: '9876543210', otp: '0000' }, '203.0.113.5'),
+      ).rejects.toMatchObject({ status: 429 });
+      expect(mockRedisService.set).toHaveBeenCalledWith('otp:lock:mobile-verify:203.0.113.5|9876543210', '1', 900);
+    });
+
+    it('issues no token when a parallel verify already used the OTP up', async () => {
+      mockRedisService.get.mockImplementation((key: string) =>
+        Promise.resolve(key.startsWith('otp:state') ? makeState({}) : null),
+      );
+      (bcrypt.compare as jest.Mock).mockResolvedValue(true);
+      mockRedisService.claimAll.mockResolvedValue(null);
+
+      await expect(
+        service.verifyMobileOtp({ identifier: '9876543210', otp: '1111' }, '203.0.113.5'),
+      ).rejects.toMatchObject({ status: 422 });
+      expect(mockRedisService.set).not.toHaveBeenCalledWith(
+        'otp:verified:mobile-verify:9876543210',
+        expect.anything(),
+        expect.anything(),
+      );
+    });
+
+    it('does not report an email OTP as sent when it could not be queued, and allows an immediate retry', async () => {
+      const original = mockConfigService.get.getMockImplementation()!;
+      // Real delivery (production), everything else as in the test config.
+      mockConfigService.get.mockImplementation((key: string) => (key === 'NODE_ENV' ? 'production' : original(key)));
+      mockEmailQueueService.addEmailJob.mockRejectedValueOnce(new Error('queue down'));
+
+      try {
+        await expect(
+          service.sendOtp({ identifier: 'new.person@example.com', purpose: 'email-verify' }, '203.0.113.5'),
+        ).rejects.toMatchObject({ status: 503 });
+        expect(mockRedisService.del).toHaveBeenCalledWith('otp:state:email-verify:203.0.113.5|new.person@example.com');
+        expect(mockRedisService.del).toHaveBeenCalledWith(
+          'otp:cooldown:email-verify:203.0.113.5|new.person@example.com',
+        );
+      } finally {
+        mockConfigService.get.mockImplementation(original);
+      }
     });
 
     it('does not record a pass on a wrong OTP', async () => {

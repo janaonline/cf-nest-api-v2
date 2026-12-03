@@ -32,6 +32,7 @@ const baseDto = (): CreateCopRegistrationDto => ({
   mobile: '9876543210',
   email: 'asha@example.com',
   consent: true,
+  consentVersion: COP_CONSENT_VERSION,
   mobileVerificationToken: MOBILE_TOKEN,
   emailVerificationToken: EMAIL_TOKEN,
 });
@@ -184,6 +185,21 @@ describe('CopRegistrationService', () => {
       expect(mockUserModel.create).not.toHaveBeenCalled();
     });
 
+    it('refuses a registration agreed to an older consent wording, before anything else', async () => {
+      await expect(service.register({ ...baseDto(), consentVersion: '2020-01-01' })).rejects.toMatchObject({
+        status: 400,
+        response: { code: COP_ERROR_CODES.CONSENT_CHANGED, data: { fields: ['consent'] } },
+      });
+      expect(mockRedis.claimAll).not.toHaveBeenCalled();
+      expect(mockUserModel.create).not.toHaveBeenCalled();
+    });
+
+    it('saves the consent version the person agreed to', async () => {
+      await service.register(baseDto());
+
+      expect(createdProfile()).toMatchObject({ consent: { accepted: true, version: COP_CONSENT_VERSION } });
+    });
+
     it('returns 400 for an unknown State without using up the passes', async () => {
       mockStateModel.exists.mockResolvedValue(null);
 
@@ -280,7 +296,7 @@ describe('CopRegistrationService', () => {
       expect(mockRedis.restoreIfAbsent).toHaveBeenCalledWith(EMAIL_KEY, EMAIL_TOKEN, TTLS[1] - 5000);
     });
 
-    it('asks to restore an already-expired pass with no time left (restoreIfAbsent then writes nothing)', async () => {
+    it('does not restore a pass whose time ran out during the save', async () => {
       mockRedis.claimAll.mockResolvedValue([3000, 900_000]);
       mockUserModel.create.mockImplementation(() => {
         now += 5000;
@@ -288,7 +304,9 @@ describe('CopRegistrationService', () => {
       });
 
       await expect(service.register(baseDto())).rejects.toThrow('database down');
-      expect(mockRedis.restoreIfAbsent).toHaveBeenCalledWith(MOBILE_KEY, MOBILE_TOKEN, -2000);
+      // The mobile pass ran out during the save: it is not restored (and never with -1, which means no expiry).
+      expect(mockRedis.restoreIfAbsent).not.toHaveBeenCalledWith(MOBILE_KEY, MOBILE_TOKEN, expect.anything());
+      expect(mockRedis.restoreIfAbsent).toHaveBeenCalledWith(EMAIL_KEY, EMAIL_TOKEN, 900_000 - 5000);
     });
 
     it('keeps the real save error when giving the passes back also fails', async () => {

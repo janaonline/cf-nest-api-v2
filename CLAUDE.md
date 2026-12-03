@@ -63,7 +63,8 @@ npm run migrate:cop-practitioner-email-index # Builds the `practitioner_email_un
                                           # Prints the MongoDB version and existing email indexes, refuses if practitioners already
                                           # share an email, and exits non-zero if MongoDB rejects the index (e.g. IndexOptionsConflict
                                           # before 5.0 when another { email: 1 } index exists). Run once per environment; re-runnable;
-                                          # `-- --dry-run` reports only. Registration stays safe without it (per-email Redis lock)
+                                          # `-- --dry-run` reports only. Without it, registration's per-email Redis lock only covers
+                                          # saves that finish within 30 s, so duplicate practitioner emails are possible
 npm run seed:xvifc-mohua-om-menu          # Adds an "OM Generation" group (after Grant Management) with "Generate OM" and "OM Generation
                                           # History" to the MoHUA sidebar for every MoHUA menu year (scripts/seed-xvifc-mohua-om-menu.ts).
                                           # Idempotent; `-- --dry-run` reports, `-- --year <id>` limits to one year. Clear the no-TTL
@@ -296,12 +297,16 @@ src/
 │                          # fails, the passes not at fault go back via RedisService.restoreIfAbsent (SET NX with the TTL
 │                          # left, never overwriting a newer pass; a failed restore is logged, never thrown). One
 │                          # registration per email runs at a time (Redis lock `cop:register-lock:{email}`, 30 s, else 409
-│                          # COP_REGISTRATION_IN_PROGRESS), so two can never save the same email; the
+│                          # COP_REGISTRATION_IN_PROGRESS), which covers saves that finish within 30 s; the
 │                          # `practitioner_email_unique` partial unique index (users.email, role PRACTITIONER, not deleted)
-│                          # is the DB backstop — build it with `npm run migrate:cop-practitioner-email-index`.
+│                          # covers the rest — build it with `npm run migrate:cop-practitioner-email-index`.
 │                          # *-verify OTPs keep their state, cooldown, resend count and lockout per caller IP + contact,
 │                          # so a stranger cannot cancel, rate-limit or lock out someone's own OTP (verify must come from
-│                          # the same IP as the send). Sends are also capped per 24 h per caller IP + contact
+│                          # the same IP as the send). Each verify counts its attempt atomically before comparing
+│                          # (`otp:attempts:*`) and uses the OTP up atomically, so parallel requests cannot exceed the
+│                          # attempt limit or get two tokens. An email-verify OTP that cannot be queued returns 503 and
+│                          # rolls back its state and cooldown. Submit must send `consentVersion` equal to the current
+│                          # COP_CONSENT_VERSION (else 400 COP_CONSENT_CHANGED); it is saved. Sends are also capped per 24 h per caller IP + contact
 │                          # (OTP_DAILY_CAP, default 10) and per contact from all callers (OTP_DAILY_CONTACT_CAP, default
 │                          # 30, bounds flooding one inbox/number; only real sends count), both via
 │                          # RedisService.incrWithTtl. Submit checks both tokens (read-only) before anything else, so it

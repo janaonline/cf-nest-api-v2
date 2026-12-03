@@ -69,3 +69,12 @@ export function otpDailyContactKey(purpose: string, identifier: string): string 
 export function callerScope(clientIp: string, identifier: string): string {
   return `${clientIp}|${identifier}`;
 }
+
+/**
+ * Wrong-guess counter for a `*-verify` OTP in flight (keyed by callerScope), raised atomically before each
+ * comparison so parallel guesses cannot overwrite each other's count. Lives as long as the OTP; a new
+ * send starts it again.
+ */
+export function otpAttemptsKey(purpose: string, scope: string): string {
+  return `otp:attempts:${purpose}:${scope}`;
+}
