@@ -16,12 +16,14 @@ export class SendOtpDto {
   identifier!: string;
 
   @ApiPropertyOptional({
-    description: 'Purpose of the OTP — controls the Redis key namespace',
-    enum: ['login', 'forgot-password'],
+    description:
+      'Purpose of the OTP — controls the Redis key namespace. mobile-verify / email-verify check that a person ' +
+      'owns a contact that need not belong to any account (no tokens; verify with verifyMobileOtp / verifyEmailOtp).',
+    enum: ['login', 'forgot-password', 'mobile-verify', 'email-verify'],
     default: 'login',
   })
   @IsOptional()
   @IsString()
-  @IsIn(['login', 'forgot-password', 'mobile-verify'])
+  @IsIn(['login', 'forgot-password', 'mobile-verify', 'email-verify'])
   purpose?: string;
 }

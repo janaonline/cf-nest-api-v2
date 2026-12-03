@@ -16,6 +16,11 @@ export enum Role {
   /** Department of Expenditure (xvi-fc module) — a read-only copy of the MoHUA dashboard. */
   XVIFC_DOE = 'XVIFC_DOE',
   AAINA = 'AAINA',
+  /**
+   * Community of Practitioners (web/cop-registration): a CA, consultant or expert who registered on the
+   * public form. Starts at status PENDING until MoHUA reviews it; has no sign-in rights yet.
+   */
+  PRACTITIONER = 'PRACTITIONER',
   ULB_EDITOR = 'ULB-EDITOR',
   ULB_VIEWER = 'ULB-VIEWER',
   STATE_EDITOR = 'STATE-EDITOR',
