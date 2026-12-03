@@ -1,8 +1,8 @@
 import { ForbiddenException, Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
-import type { ApiClientContext } from 'src/module/auth/types/api-client-context.type';
 import { Ulb, UlbDocument } from 'src/schemas/ulb.schema';
+import type { DataCollectionActor } from '../types/data-collection.types';
 
 @Injectable()
 export class DataCollectionAuthorizationService {
@@ -12,14 +12,14 @@ export class DataCollectionAuthorizationService {
   ) {}
 
   /**
-   * Validates if client can access a specific ULB.
+   * Validates if the client (API client or portal user) can access a specific ULB.
    * ULB clients may only access their own ULB.
    * STATE clients may access any active ULB under their state.
    * @param client API client context.
    * @param ulbId ULB ObjectId string.
    * @throws ForbiddenException if not allowed.
    */
-  async validateCanAccessUlb(client: ApiClientContext, ulbId: string): Promise<void> {
+  async validateCanAccessUlb(client: DataCollectionActor, ulbId: string): Promise<void> {
     if (client.actorType === 'ULB') {
       if (client.ulbId !== ulbId) {
         throw new ForbiddenException('Client is not allowed to access this ULB.');
@@ -48,7 +48,7 @@ export class DataCollectionAuthorizationService {
    * @param ulbId ULB to submit for.
    * @throws ForbiddenException if not allowed.
    */
-  validateCanSubmitForUlb(client: ApiClientContext, ulbId: string): Promise<void> {
+  validateCanSubmitForUlb(client: DataCollectionActor, ulbId: string): Promise<void> {
     return this.validateCanAccessUlb(client, ulbId);
   }
 
@@ -58,7 +58,7 @@ export class DataCollectionAuthorizationService {
    * @param ulbId ULB to modify for.
    * @throws ForbiddenException if not allowed.
    */
-  validateCanModifyForUlb(client: ApiClientContext, ulbId: string): Promise<void> {
+  validateCanModifyForUlb(client: DataCollectionActor, ulbId: string): Promise<void> {
     return this.validateCanAccessUlb(client, ulbId);
   }
 
@@ -68,7 +68,7 @@ export class DataCollectionAuthorizationService {
    * @param client API client context.
    * @returns Mongoose filter object.
    */
-  getAllowedUlbFilter(client: ApiClientContext): object {
+  getAllowedUlbFilter(client: DataCollectionActor): object {
     if (client.actorType === 'ULB') {
       return { _id: new Types.ObjectId(client.ulbId), isActive: true };
     }

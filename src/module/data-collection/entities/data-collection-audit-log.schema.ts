@@ -3,9 +3,13 @@ import { HydratedDocument, Types } from 'mongoose';
 import {
   DATA_COLLECTION_AUDIT_ACTION_VALUES,
   DATA_COLLECTION_FAILURE_REASON_VALUES,
+  DATA_COLLECTION_PERIOD_VALUES,
+  DATA_COLLECTION_SOURCE_VALUES,
   type DataCollectionAuditAction,
   type DataCollectionFailureReason,
+  type DataCollectionPeriod,
 } from '../constant';
+import type { DataCollectionSource } from '../types/data-collection.types';
 import type { ChangedLineItem } from '../types/data-collection-audit-log.types';
 
 // implements keeps this sub-schema in step with the ChangedLineItem type
@@ -18,8 +22,14 @@ export class ChangedLineItemEntry implements ChangedLineItem {
   @Prop({ type: Number })
   oldValue!: number | null;
 
-  @Prop({ type: Number, required: true })
-  newValue!: number;
+  // null when the value was removed (Excel upload left a stored item blank); a missing value is still rejected
+  @Prop({
+    type: Number,
+    required: function (this: ChangedLineItemEntry) {
+      return this.newValue !== null;
+    },
+  })
+  newValue!: number | null;
 }
 
 const ChangedLineItemSchema = SchemaFactory.createForClass(ChangedLineItemEntry);
@@ -44,8 +54,24 @@ export class DataCollectionAuditLog {
   @Prop({ type: Types.ObjectId, ref: 'ApiClient' })
   apiClientId?: Types.ObjectId;
 
+  // Portal user behind an Excel upload; apiClientId is absent then
+  @Prop({ type: Types.ObjectId, ref: 'User' })
+  userId?: Types.ObjectId;
+
   @Prop({ type: Types.ObjectId, ref: 'User' })
   adminUserId?: Types.ObjectId;
+
+  // Absent on entries written before uploads existed (= API)
+  @Prop({ type: String, enum: DATA_COLLECTION_SOURCE_VALUES })
+  source?: DataCollectionSource;
+
+  // Excel upload (DataCollectionUploadLog) this entry came from; holds the S3 copy of the file
+  @Prop({ type: Types.ObjectId, ref: 'DataCollectionUploadLog' })
+  uploadLogId?: Types.ObjectId;
+
+  // Period of the uploaded figures (Excel upload); the previous entry shows the period it replaced
+  @Prop({ type: String, enum: DATA_COLLECTION_PERIOD_VALUES })
+  period?: DataCollectionPeriod;
 
   @Prop({ type: String, trim: true })
   reason?: string;
@@ -107,3 +133,4 @@ DataCollectionAuditLogSchema.index({ ulbId: 1, yearId: 1, createdAt: -1 });
 DataCollectionAuditLogSchema.index({ action: 1, createdAt: -1 });
 DataCollectionAuditLogSchema.index({ success: 1, createdAt: -1 });
 DataCollectionAuditLogSchema.index({ adminUserId: 1, createdAt: -1 });
+DataCollectionAuditLogSchema.index({ userId: 1, createdAt: -1 });

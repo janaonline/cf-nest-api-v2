@@ -1,6 +1,7 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { HydratedDocument, Types } from 'mongoose';
-import type { ComputedValues } from '../types/data-collection.types';
+import { DATA_COLLECTION_PERIOD_VALUES, DATA_COLLECTION_SOURCE_VALUES, type DataCollectionPeriod } from '../constant';
+import type { ComputedValues, DataCollectionSource } from '../types/data-collection.types';
 
 export const CODE = 'nmamCode';
 
@@ -14,8 +15,25 @@ export class DataCollection {
   createdAt!: Date;
   updatedAt!: Date;
 
-  @Prop({ type: Types.ObjectId, ref: 'ApiClient', required: true, index: true })
-  apiClientId!: Types.ObjectId;
+  // Set when an integration API client submitted the record; absent for portal (Excel) uploads
+  @Prop({ type: Types.ObjectId, ref: 'ApiClient', index: true })
+  apiClientId?: Types.ObjectId;
+
+  // Portal user who first submitted the record (Excel upload); absent for API submissions
+  @Prop({ type: Types.ObjectId, ref: 'User' })
+  submittedBy?: Types.ObjectId;
+
+  // Portal user behind the latest Excel write; per-write history lives in the audit log
+  @Prop({ type: Types.ObjectId, ref: 'User' })
+  lastModifiedBy?: Types.ObjectId;
+
+  // Channel of the latest write; absent on records written before uploads existed (= API)
+  @Prop({ type: String, enum: DATA_COLLECTION_SOURCE_VALUES })
+  source?: DataCollectionSource;
+
+  // Period the stored (year-to-date) figures cover; set by Excel uploads, absent for API writes
+  @Prop({ type: String, enum: DATA_COLLECTION_PERIOD_VALUES })
+  period?: DataCollectionPeriod;
 
   @Prop({ type: Types.ObjectId, ref: 'Ulb', required: true })
   ulbId!: Types.ObjectId;

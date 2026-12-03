@@ -85,6 +85,7 @@ describe('DataCollectionAuditLogService', () => {
         { action: 1, createdAt: -1 },
         { success: 1, createdAt: -1 },
         { adminUserId: 1, createdAt: -1 },
+        { userId: 1, createdAt: -1 },
       ]);
     });
 
@@ -129,6 +130,14 @@ describe('DataCollectionAuditLogService', () => {
         changedLineItems: [{ code: '130', oldValue: 1 }],
       });
       expect(doc.validateSync()?.errors).toHaveProperty(['changedLineItems.0.newValue']);
+    });
+
+    it('accepts newValue null for a value removed by an Excel upload', () => {
+      const doc = makeAuditDoc({
+        action: DATA_COLLECTION_AUDIT_ACTION.MODIFIED,
+        changedLineItems: [{ code: '130', oldValue: 1, newValue: null }],
+      });
+      expect(doc.validateSync()?.errors?.['changedLineItems.0.newValue']).toBeUndefined();
     });
   });
 
