@@ -978,6 +978,59 @@ describe('AnnualAccountsService', () => {
 
       expect(result.docId).toBe('auditors-report');
     });
+
+    const withSlot = (slot: Record<string, unknown>) => ({
+      ...sectionDoc,
+      documents: [{ ...sectionDoc.documents[0], ...slot }],
+    });
+    const savedCount = () =>
+      mockAnnualAccountModel.updateOne.mock.calls[0][1].$set['documents.$.passedReplacementsUsed'];
+
+    it('counts removing a passed document against its replacement cap', async () => {
+      mockAnnualAccountModel.findById.mockReturnValue(mockQuery(withSlot({ passedReplacementsUsed: 1 })));
+      mockAnnualAccountModel.updateOne.mockResolvedValue({ modifiedCount: 1 });
+
+      await service.removeDocument(ACCOUNT_ID, 'auditedData', 'auditors-report', baseUser);
+
+      expect(savedCount()).toBe(2);
+    });
+
+    it('refuses to remove a passed document that was already replaced 3 times', async () => {
+      mockAnnualAccountModel.findById.mockReturnValue(mockQuery(withSlot({ passedReplacementsUsed: 3 })));
+
+      await expect(service.removeDocument(ACCOUNT_ID, 'auditedData', 'auditors-report', baseUser)).rejects.toThrow(
+        /replaced 3 times/,
+      );
+      expect(mockAnnualAccountModel.updateOne).not.toHaveBeenCalled();
+    });
+
+    it('lets the ULB remove a document the State returned, and resets the count', async () => {
+      mockAnnualAccountModel.findById.mockReturnValue(
+        mockQuery(
+          withSlot({
+            passedReplacementsUsed: 3,
+            stateDecision: { status: 'RETURNED', note: 'Wrong year', decidedAt: new Date() },
+            currentUpload: { uploadedAt: new Date(Date.now() - 60_000) },
+          }),
+        ),
+      );
+      mockAnnualAccountModel.updateOne.mockResolvedValue({ modifiedCount: 1 });
+
+      await service.removeDocument(ACCOUNT_ID, 'auditedData', 'auditors-report', baseUser);
+
+      expect(savedCount()).toBe(0);
+    });
+
+    it('does not count removing a document that failed validation', async () => {
+      mockAnnualAccountModel.findById.mockReturnValue(
+        mockQuery(withSlot({ processingStatus: 'FAILED', passedReplacementsUsed: 3 })),
+      );
+      mockAnnualAccountModel.updateOne.mockResolvedValue({ modifiedCount: 1 });
+
+      await service.removeDocument(ACCOUNT_ID, 'auditedData', 'auditors-report', baseUser);
+
+      expect(savedCount()).toBeUndefined();
+    });
   });
 
   describe('decideDocument — writes a single stateDecision object, not an array push', () => {
