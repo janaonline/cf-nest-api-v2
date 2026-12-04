@@ -257,7 +257,10 @@ describe('ClaimLetterAssemblyService', () => {
         { provide: ClaimLetterHistoryService, useValue: historyService },
         { provide: ClaimLetterFormJsonService, useValue: formJsonConfigService },
         { provide: ClaimLetterActiveBatchService, useValue: activeBatchService },
-        { provide: PmuUndoEligibilityService, useValue: { touchClaimUndoGuard: jest.fn().mockResolvedValue(undefined) } },
+        {
+          provide: PmuUndoEligibilityService,
+          useValue: { touchClaimUndoGuard: jest.fn().mockResolvedValue(undefined) },
+        },
       ],
     }).compile();
 
@@ -1261,6 +1264,16 @@ describe('ClaimLetterAssemblyService', () => {
 
     await expect(service.createDraft(baseInput())).rejects.toThrow(ConflictException);
     expect(batchModel.deleteOne).toHaveBeenCalled();
+  });
+
+  it('aborts the build when a ULB stops being eligible before its lock went in (e.g. an admin SLB return)', async () => {
+    eligibilityService.resolveUlbLevelEligibility
+      .mockResolvedValueOnce({ perUlbEligible: new Map(), perCriterion: [] }) // used to build
+      .mockResolvedValueOnce({ perUlbEligible: new Map([[ulbAId.toString(), false]]), perCriterion: [] }); // revalidation
+
+    await expect(service.createDraft(baseInput())).rejects.toThrow('Eligibility changed during assembly');
+    expect(batchModel.deleteOne).toHaveBeenCalled();
+    expect(batchModel.findOneAndUpdate).not.toHaveBeenCalled();
   });
 
   it('aborts when the persisted child count does not match the requested selection (incomplete assembly)', async () => {

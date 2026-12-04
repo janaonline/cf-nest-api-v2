@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import { Types } from 'mongoose';
-import { FORM_STATUS, FormHistoryAction } from 'src/common/constants/form-status.constants';
+import { FORM_STATUS, FormHistoryAction, getFormStatusLabel } from 'src/common/constants/form-status.constants';
 import { ClaimLetterFormStatusService } from './claim-letter-form-status.service';
 
 const oid = () => new Types.ObjectId();
@@ -24,6 +24,12 @@ describe('ClaimLetterFormStatusService', () => {
   };
   const stateId = oid();
   const yearId = oid();
+  // SLB's configured labels: the override for 5 shows its log rows use them, not the defaults.
+  const adminWorkflowConfig = {
+    getStatusLabelResolver: jest.fn(() =>
+      Promise.resolve((s: number) => (s === FORM_STATUS.UNDER_REVIEW_BY_MOHUA ? 'With MoHUA' : getFormStatusLabel(s))),
+    ),
+  };
 
   let updateMany: jest.Mock<Promise<{ modifiedCount: number }>, UpdateManyCall>;
   let countDocuments: jest.Mock;
@@ -114,6 +120,7 @@ describe('ClaimLetterFormStatusService', () => {
       batchModel as never,
       batchUlbModel as never,
       formJsonService as never,
+      adminWorkflowConfig as never,
     );
   };
 
@@ -349,11 +356,16 @@ describe('ClaimLetterFormStatusService', () => {
     it("moves the selected ULB's forms at 8 although the letter's evidence has no ULB-form source", async () => {
       const bank = oid();
       const slb = oid();
+      const slbYear = oid();
       withChildren([{ formId: 23, result: 'PASSED', formDocumentId: oid() }]);
       enabledSources = [bankFormJson, slbFormJson];
       findDocs = {
         xvifc_bankaccounts: [{ _id: bank, ulb: children[0].ulbId, currentFormStatus: 8 }],
-        xvifc_slb_forms: [{ _id: slb, ulb: children[0].ulbId, currentFormStatus: 8 }],
+        xvifc_slb_forms: [{ _id: slb, ulb: children[0].ulbId, year: slbYear, currentFormStatus: 8 }],
+      };
+      // What the status write reads back for the SLB document it moves.
+      storedDocs = {
+        [String(slb)]: { currentFormStatus: FORM_STATUS.APPROVED_BY_STATE, ulb: children[0].ulbId, year: slbYear },
       };
 
       const summary = await service.moveFormsToMohuaReview(claimLetterId, approval, session);
@@ -366,9 +378,22 @@ describe('ClaimLetterFormStatusService', () => {
       });
       expect(summary.moved[32]).toBe(1);
       expect(summary.moved[33]).toBe(1);
-      // SLB is deemed approved: its status moves, but it keeps no history.
-      expect(historyIn('xvifc_slb_form_logs')).toEqual([]);
+      // SLB's log keeps the From side too (8 -> 5 on the Portal Admin's timeline), with SLB's configured labels.
+      expect(historyIn('xvifc_slb_form_logs')).toEqual([
+        expect.objectContaining({
+          slbFormId: slb,
+          designYear: slbYear,
+          action: 'APPROVED',
+          actorStage: 'MOHUA',
+          fromStatus: FORM_STATUS.APPROVED_BY_STATE,
+          fromStatusLabel: 'Approved by State',
+          toStatus: FORM_STATUS.UNDER_REVIEW_BY_MOHUA,
+          toStatusLabel: 'With MoHUA',
+        }),
+      ]);
+      expect(adminWorkflowConfig.getStatusLabelResolver).toHaveBeenCalledWith(32, String(slbYear));
       expect(historyIn('xvifc_bankaccount_form_logs')).toHaveLength(1);
+      expect(historyIn('xvifc_bankaccount_form_logs')[0]).not.toHaveProperty('fromStatus');
     });
 
     it('skips a live form that is not at 8 and does not refuse the approval for it', async () => {

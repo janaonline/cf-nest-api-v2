@@ -112,6 +112,7 @@ export class FormJsonService {
       data: dto.data ?? [],
       meta: dto.meta,
       claimEligibility: dto.claimEligibility,
+      adminWorkflow: dto.adminWorkflow,
       isActive: dto.isActive ?? true,
     });
     const doc = created.toObject() as unknown as IFormJson;
@@ -144,6 +145,7 @@ export class FormJsonService {
     if (dto.data !== undefined) patch['data'] = dto.data;
     if (dto.meta !== undefined) patch['meta'] = dto.meta;
     if (dto.claimEligibility !== undefined) patch['claimEligibility'] = dto.claimEligibility;
+    if (dto.adminWorkflow !== undefined) patch['adminWorkflow'] = dto.adminWorkflow;
     if (dto.isActive !== undefined) patch['isActive'] = dto.isActive;
 
     const updated = (await this.model
