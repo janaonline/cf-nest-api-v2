@@ -42,7 +42,7 @@ export class AdminFormUlbsQueryDto {
   @IsInt()
   @Min(1)
   @Max(100)
-  pageSize = 20;
+  pageSize = 10;
 }
 
 /** Lengths are checked against the action's own config rules in the service; these are only hard caps. */

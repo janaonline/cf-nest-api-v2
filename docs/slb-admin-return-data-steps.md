@@ -3,13 +3,15 @@
 Run in each environment (dev, staging, prod) after the API and UI from `feat/slb-admin-return` are deployed there.
 
 **Preferred: load through the API.**
+
 - Formjson: the `adminWorkflow` block is in the `28Slb` entry of `xvifc-payload-26112026.json`. Send it with
   `PATCH form-json/:id` (prod SLB 2026-27 is `6a5e5b950a17952b86673dae`). The update clears that form's cache, so the
   cache step below is not needed. An API without this branch answers 400 ("property adminWorkflow should not exist")
   and writes nothing.
 - Sidebar: `POST xvi-fc/side-menu`, first the "Review" group (`sequence: 45`, after Profile at 40), then
   "ULB Submissions" (`sequence: 10`, `parentId` = the group's new `_id`). The body uses `label`, not `name`, and takes
-  no `_id` or `module`. The POST clears the side-menu cache; each environment gets its own `_id`s.
+  no `_id` or `module`. The POST clears the side-menu cache; each environment gets its own `_id`s. Write down both
+  `_id`s the POSTs return: the rollback needs them.
 
 The Compass steps below are the fallback.
 Rehearse on a throwaway local mongod first, never on perfect_prod. Start it as a single-node replica set
@@ -23,6 +25,7 @@ standalone mongod refuses.
 ```json
 { "formId": 32 }
 ```
+
 ```json
 { "design_year": 1, "isActive": 1, "adminWorkflow": 1 }
 ```
@@ -70,6 +73,7 @@ cache again.
 ```json
 { "module": "XVI-FC", "role": "ADMIN", "parentId": null }
 ```
+
 ```json
 { "year": 1, "sequence": 1 }
 ```
@@ -126,6 +130,7 @@ a hidden child renders as a bare heading), and flip both to `true` on release.
 
 ## Rollback
 
-- `sidemenus`: delete `_id` `6b080bb87e2b6118c37fb1c2` and `6b080bb87e2b6118c37fb1c3`, then clear the side-menu cache.
+- `sidemenus`: delete the two rows, then clear the side-menu cache. Loaded through the API: the two `_id`s the POSTs
+  returned in that environment. Loaded through Compass: `_id` `6b080bb87e2b6118c37fb1c2` and `6b080bb87e2b6118c37fb1c3`.
 - `formjsons`: Update Many `{ "formId": 32 }` with `{ "$unset": { "adminWorkflow": "" } }`, then clear the form-json
   cache. Forms already returned stay at 4 (the ULB can still resubmit); their log rows stay.
