@@ -59,11 +59,16 @@ export class LoginService {
 
     if (!user) throw new NotFoundException('User not found. Please check your details.');
 
-    const loginFlow: 'PASSWORD' | 'OTP' = isEmail
-      ? 'PASSWORD'
-      : user.status === 'APPROVED' && user.isXVIFCProfileVerified
-        ? 'PASSWORD'
-        : 'OTP';
+    // A PRACTITIONER registered on the public CoP form never set a password (it holds an unusable random
+    // one), so it always signs in by OTP, whatever the identifier.
+    const loginFlow: 'PASSWORD' | 'OTP' =
+      user.role === Role.PRACTITIONER
+        ? 'OTP'
+        : isEmail
+          ? 'PASSWORD'
+          : user.status === 'APPROVED' && user.isXVIFCProfileVerified
+            ? 'PASSWORD'
+            : 'OTP';
 
     return {
       status: user.status ?? '',

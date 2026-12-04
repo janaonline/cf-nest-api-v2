@@ -60,10 +60,10 @@ describe('AuthController', () => {
     expect(mockLoginService.login).toHaveBeenCalled();
   });
 
-  it('delegates sendOtp to OtpService', async () => {
+  it('delegates sendOtp to OtpService with the caller IP', async () => {
     mockOtpService.sendOtp.mockResolvedValue({ success: true, message: 'OTP sent successfully' });
-    await controller.sendOtp({ identifier: 'a@b.com' });
-    expect(mockOtpService.sendOtp).toHaveBeenCalledWith({ identifier: 'a@b.com' });
+    await controller.sendOtp({ identifier: 'a@b.com' }, '203.0.113.5');
+    expect(mockOtpService.sendOtp).toHaveBeenCalledWith({ identifier: 'a@b.com' }, '203.0.113.5');
   });
 
   it('delegates verifyOtp to OtpService', async () => {

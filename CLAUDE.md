@@ -58,6 +58,13 @@ npm run seed:xvifc-mohua-claims-menu      # Adds a "Grant Management" group (aft
                                           # `-- --year <id>` limits to one year. Clear the no-TTL side-menu cache afterwards
                                           # (DELETE xvi-fc/admin/cache/side-menu) and run it only once the UI route is deployed.
                                           # `-- --role MOHUA_PMU` adds the same row to the PMU sidebar (read-only page)
+npm run migrate:cop-practitioner-email-index # Builds the `practitioner_email_unique` partial unique index on users (no two
+                                          # non-deleted PRACTITIONER users share an email; scripts/create-practitioner-email-index.ts).
+                                          # Prints the MongoDB version and existing email indexes, refuses if practitioners already
+                                          # share an email, and exits non-zero if MongoDB rejects the index (e.g. IndexOptionsConflict
+                                          # before 5.0 when another { email: 1 } index exists). Run once per environment; re-runnable;
+                                          # `-- --dry-run` reports only. Without it, registration's per-email Redis lock only covers
+                                          # saves that finish within 30 s, so duplicate practitioner emails are possible
 npm run seed:xvifc-mohua-om-menu          # Adds an "OM Generation" group (after Grant Management) with "Generate OM" and "OM Generation
                                           # History" to the MoHUA sidebar for every MoHUA menu year (scripts/seed-xvifc-mohua-om-menu.ts).
                                           # Idempotent; `-- --dry-run` reports, `-- --year <id>` limits to one year. Clear the no-TTL
@@ -277,7 +284,45 @@ src/
 │                        # `ineligibleForGrantCycles`); calls UlbEligibilityService.invalidate() on
 │                        # every create/update/remove that touches that field
 ├── web/
-│   └── resources-section/ # Resource downloads + async ZIP generation
+│   ├── resources-section/ # Resource downloads + async ZIP generation
+│   └── cop-registration/  # Public Community of Practitioners registration (no sign-in). POST cop-registration saves
+│                          # one `users` doc (role PRACTITIONER, status PENDING, an unusable random password) with the
+│                          # form answers + consent text version/time in its `practitionerProfile` sub-document
+│                          # (schemas/user/practitioner-profile.schema.ts; absent on other users; no separate
+│                          # collection). Mobile + email must each have passed the
+│                          # existing OTP flow (auth/sendOtp purpose mobile-verify / email-verify, then
+│                          # auth/verifyMobileOtp / auth/verifyEmailOtp). A pass returns a random one-time
+│                          # `verificationToken`, also stored as the value of `otp:verified:{purpose}:{id}`
+│                          # (OTP_VERIFIED_TTL_SECONDS, default 30 min); a re-verify replaces it, but sending a new OTP
+│                          # never touches it (anyone can ask for an OTP to any contact). Submit first rejects a taken
+│                          # contact (409, no pass used), then sends both tokens and claims (deletes) both keys atomically
+│                          # (RedisService.claimAll, a Lua script that returns their remaining TTLs), so concurrent submits
+│                          # cannot reuse a pass and nobody without the token can use a verified contact. If the save then
+│                          # fails, the passes not at fault go back via RedisService.restoreIfAbsent (SET NX with the TTL
+│                          # left, never overwriting a newer pass; a failed restore is logged, never thrown). One
+│                          # registration per email runs at a time (Redis lock `cop:register-lock:{email}`, 30 s, else 409
+│                          # COP_REGISTRATION_IN_PROGRESS), which covers saves that finish within 30 s; the
+│                          # `practitioner_email_unique` partial unique index (users.email, role PRACTITIONER, not deleted)
+│                          # covers the rest — build it with `npm run migrate:cop-practitioner-email-index`.
+│                          # *-verify OTPs keep their state, cooldown, resend count and lockout per caller IP + contact,
+│                          # so a stranger cannot cancel, rate-limit or lock out someone's own OTP (verify must come from
+│                          # the same IP as the send). Each verify counts its attempt atomically before comparing
+│                          # (`otp:attempts:*`) and uses the OTP up atomically, so parallel requests cannot exceed the
+│                          # attempt limit or get two tokens. An email-verify OTP that cannot be queued returns 503 and
+│                          # rolls back its state and cooldown. Submit must send `consentVersion` equal to the current
+│                          # COP_CONSENT_VERSION (else 400 COP_CONSENT_CHANGED); it is saved. Sends are also capped per 24 h per caller IP + contact
+│                          # (OTP_DAILY_CAP, default 10) and per contact from all callers (OTP_DAILY_CONTACT_CAP, default
+│                          # 30, bounds flooding one inbox/number; only real sends count), both via
+│                          # RedisService.incrWithTtl. Submit checks both tokens (read-only) before anything else, so it
+│                          # never reveals whether a contact is registered to a caller without both passes. A mobile already in `mobile` on ANY
+│                          # user (deleted too — unique index), or in censusCode/sbCode/a contact-number field of a
+│                          # non-deleted user (what OTP login resolves a number against), or an email (ignoring case) on a
+│                          # non-deleted user or in a deleted user's `originalEmail` returns 409 COP_CONTACT_TAKEN.
+│                          # PRACTITIONER cannot be given through user CRUD (ADMIN_ASSIGNABLE_ROLES), and auth/check-user
+│                          # always returns loginFlow OTP for it (it has no usable password). GET .../options serves the option lists, the State list
+│                          # (UTs included) and the field limits; POST .../check-availability answers only for contacts
+│                          # sent with their verificationToken (no probing other people's contacts) and does not use up
+│                          # the pass. "Other" qualification requires `qualificationOther`. MoHUA review is not built yet
 ├── common/              # Global filter (HttpExceptionFilter), interceptor (ResponseTransformInterceptor)
 ├── core/                # Redis, S3, SES, email queue, nodemailer
 ├── schemas/             # All Mongoose schemas (38 total, incl. schemas/xvi-fc/ for the xvi-fc module)
@@ -307,12 +352,17 @@ When defining models that belong to the digitization DB, use `MongooseModule.for
 3. `JwtStrategy` extracts the access token from `Authorization: Bearer` or `x-access-token` header
 4. `JwtRefreshStrategy` extracts the refresh token from the `refresh_token` cookie and compares against the stored hash
 5. `JwtAuthGuard` is registered globally (APP_GUARD); routes decorated with `@Public()` bypass it
-6. OTP login: `OtpService` generates + sends OTP, stored in Redis with `OTP_TTL_SECONDS` TTL
+6. OTP login: `OtpService` generates + sends OTP, stored in Redis with `OTP_TTL_SECONDS` TTL. A successful OTP login
+   sets `status: 'APPROVED'` (approving a PENDING user) for every role **except** `PRACTITIONER`: for a practitioner
+   not yet APPROVED by MoHUA, `sendOtp` (login and forgot-password) refuses with 403 "Your registration is waiting for
+   MoHUA's review." / "Your registration was not approved." (no reason) and sends nothing — a silent reply would hide
+   nothing, as the public `auth/check-user` already returns every account's status — `verifyOtp` and
+   `forgotPasswordReset` refuse it too, and OTP login never changes a practitioner's status
 7. XVI-FC grant-cycle eligibility gate: for `Role.ULB` users logging in with `dto.type` of `16thFC`/`XVIFC`, `LoginService.login()` checks `UlbEligibilityService.isUlbEligibleForGrantCycle(ulb, 'XVIFC')` — checked only _after_ credentials are confirmed valid (never before, to avoid leaking a ULB's eligibility to an unauthenticated caller) — and rejects with `ForbiddenException` before issuing tokens if the ULB's type is excluded (e.g. Cantonment Board). `GET /auth/me` also exposes a live `isEligibleForXviFc` flag for already-authenticated sessions. `OtpService.verifyOtp()` deliberately does **not** carry this gate — it's a shared endpoint used by every grant cycle (15th FC, Ranking, etc.), and neither `VerifyOtpDto` nor the Redis OTP record carry a `type`/grant-cycle field to scope a check on the way `dto.type` lets `login()` do; a Cantonment-Board ULB that authenticates via this path is still blocked at the XVI-FC write-path guards (`assertUlbEligibleForGrantCycle`) and the frontend's `/xvifc/**` route guard (which re-derives eligibility live via `/auth/me`, independent of how the token was issued).
 
 ### Authorization
 
-16 roles defined in `src/module/auth/enum/role.enum.ts`, including `xvi-fc`-specific ones (`PMU`, `AAINA`, `ULB-EDITOR`/`ULB-VIEWER`, `STATE-EDITOR`/`STATE-VIEWER`). Protect routes with:
+Roles are defined in `src/module/auth/enum/role.enum.ts`, including `xvi-fc`-specific ones (`PMU`, `AAINA`, `ULB-EDITOR`/`ULB-VIEWER`, `STATE-EDITOR`/`STATE-VIEWER`) and `PRACTITIONER` (a Community of Practitioners registrant from `web/cop-registration`; cannot sign in until MoHUA approves the registration — see Authentication Flow step 6). Protect routes with:
 
 ```ts
 @Roles(Role.ADMIN, Role.STATE)   // applied at controller or handler level
@@ -396,6 +446,9 @@ Required variables (see `.env` for dev defaults):
 | `AWS_BUCKET_NAME` / `AWS_DIGITIZATION_BUCKET_NAME`         | S3 buckets                                                                                                                                                                                                                                                                                               |
 | `RECAPTCHA_SECRET_KEY`                                     | reCAPTCHA v3 (set `RECAPTCHA_SKIP_DEV=true` locally)                                                                                                                                                                                                                                                     |
 | `OTP_TTL_SECONDS`                                          | OTP expiry in Redis                                                                                                                                                                                                                                                                                      |
+| `OTP_VERIFIED_TTL_SECONDS`                                 | Optional (default 1800). How long a passed `mobile-verify` / `email-verify` OTP stays usable by a form submit (web/cop-registration)                                                                                                                                                                     |
+| `OTP_DAILY_CAP`                                            | Optional (default 10). Most `mobile-verify` / `email-verify` OTPs one caller IP can have sent to one contact in 24 hours (they go to contacts with no account)                                                                                                                                           |
+| `OTP_DAILY_CONTACT_CAP`                                    | Optional (default 30). Most `mobile-verify` / `email-verify` OTPs one contact can receive in 24 hours from all callers together (limits flooding one inbox or number from many IPs)                                                                                                                      |
 | `OTP_FORCE_REAL_DELIVERY`                                  | Set `true` in dev/staging to send real OTPs (random code + actual SMS/email) without flipping `NODE_ENV`                                                                                                                                                                                                 |
 | `CLIENT_URL` / `WHITELISTED_DOMAINS`                       | CORS origins                                                                                                                                                                                                                                                                                             |
 | `BANK_ACCOUNT_ENCRYPTION_KEY` / `BANK_ACCOUNT_HASH_SECRET` | `xvi-fc` ULB bank-account encryption/hashing (`module/xvi-fc/ulb/bank-account`)                                                                                                                                                                                                                          |

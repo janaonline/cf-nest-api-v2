@@ -11,7 +11,7 @@ import {
   MaxLength,
   MinLength,
 } from 'class-validator';
-import { Role } from 'src/module/auth/enum/role.enum';
+import { ADMIN_ASSIGNABLE_ROLES, Role } from 'src/module/auth/enum/role.enum';
 import type { AdminSubRole } from './create-user.dto';
 
 /**
@@ -60,7 +60,8 @@ export class AdminUpdateUserDto {
 
   @ApiProperty({ enum: Role, required: false })
   @IsOptional()
-  @IsIn(Object.values(Role))
+  // PRACTITIONER is created only by CoP registration, never through user CRUD.
+  @IsIn(ADMIN_ASSIGNABLE_ROLES)
   role?: Role;
 
   @ApiProperty({ enum: ['ADMIN', 'EDITOR', 'VIEWER'], required: false })
