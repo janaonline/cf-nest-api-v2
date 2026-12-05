@@ -41,6 +41,21 @@ export class AfsDigitizationV3QueryDto extends DigitizationReportQueryDto {
   @IsIn(AFS_DIGITIZATION_V3_OCR_ENGINES)
   ocrEngine?: AfsDigitizationV3OcrEngine;
 
+  @ApiPropertyOptional({ description: 'Enqueue endpoints only: Gemini accuracy cross-check against the PDF (default true)' })
+  @IsOptional()
+  @IsBoolean()
+  enableValidation?: boolean;
+
+  @ApiPropertyOptional({ description: 'Enqueue endpoints only: arithmetic validation (default true)' })
+  @IsOptional()
+  @IsBoolean()
+  enableArithmeticValidation?: boolean;
+
+  @ApiPropertyOptional({ description: 'Enqueue endpoints only: document classification (default true)' })
+  @IsOptional()
+  @IsBoolean()
+  enableDocumentClassification?: boolean;
+
   @ApiPropertyOptional({ description: 'Only files digitized at or after this time (ISO 8601)' })
   @IsOptional()
   @IsDateString()

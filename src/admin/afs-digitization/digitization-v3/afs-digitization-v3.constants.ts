@@ -61,6 +61,10 @@ export type AfsDigitizationV3OcrEngine = (typeof AFS_DIGITIZATION_V3_OCR_ENGINES
 export interface AfsDigitizationV3JobData {
   /** Sent to FastAPI as `ocr_engine`; absent = FastAPI's default */
   ocrEngine?: AfsDigitizationV3OcrEngine;
+  /** FastAPI pipeline stages; each defaults to on when absent */
+  enableValidation?: boolean;
+  enableArithmeticValidation?: boolean;
+  enableDocumentClassification?: boolean;
   /** Absent on jobs queued before AFS uploads could be digitized: those are ULB jobs */
   source?: AfsDigitizationV3Source;
   annualAccountsId?: string;

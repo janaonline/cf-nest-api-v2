@@ -255,9 +255,9 @@ export class AfsDigitizationV3QueueService {
     if (yearLabel) form.append('financial_year', yearLabel);
     if (data.ulbName) form.append('ulb_name', data.ulbName);
     // Run classification plus the Gemini accuracy (cross-check) and arithmetic validations.
-    form.append('enable_document_classification', 'true');
-    form.append('enable_validation', 'true');
-    form.append('enable_arithmetic_validation', 'true');
+    form.append('enable_document_classification', String(data.enableDocumentClassification ?? true));
+    form.append('enable_validation', String(data.enableValidation ?? true));
+    form.append('enable_arithmetic_validation', String(data.enableArithmeticValidation ?? true));
 
     const created = await this.request<FastApiJobCreated>(() =>
       firstValueFrom(
