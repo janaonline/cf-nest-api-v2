@@ -404,6 +404,7 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
         pdfUrl: row.pdfUrl,
         ulbName: row.ulbName,
         batchId,
+        ...(query.ocrEngine && { ocrEngine: query.ocrEngine }),
       };
 
       const claimed = await this.claim(data, query.redigitize);
@@ -483,6 +484,7 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
         pdfUrl: afsPdf.pdfUrl,
         ulbName: row.ulbName,
         batchId,
+        ...(query.ocrEngine && { ocrEngine: query.ocrEngine }),
       };
 
       if (!(await this.claim(data, query.redigitize))) {

@@ -1,6 +1,8 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { IsBoolean, IsDateString, IsEnum, IsIn, IsOptional } from 'class-validator';
 import { DigitizationV3Statuses } from 'src/schemas/afs/enums';
+import { AFS_DIGITIZATION_V3_OCR_ENGINES } from '../digitization-v3/afs-digitization-v3.constants';
+import type { AfsDigitizationV3OcrEngine } from '../digitization-v3/afs-digitization-v3.constants';
 import { DigitizationReportQueryDto } from './digitization-report-query.dto';
 
 /**
@@ -30,6 +32,14 @@ export class AfsDigitizationV3QueryDto extends DigitizationReportQueryDto {
   @IsOptional()
   @IsBoolean()
   redigitize?: boolean;
+
+  @ApiPropertyOptional({
+    description: 'Enqueue endpoints only: OCR engine FastAPI uses for the queued files. Omitted = FastAPI default',
+    enum: AFS_DIGITIZATION_V3_OCR_ENGINES,
+  })
+  @IsOptional()
+  @IsIn(AFS_DIGITIZATION_V3_OCR_ENGINES)
+  ocrEngine?: AfsDigitizationV3OcrEngine;
 
   @ApiPropertyOptional({ description: 'Only files digitized at or after this time (ISO 8601)' })
   @IsOptional()

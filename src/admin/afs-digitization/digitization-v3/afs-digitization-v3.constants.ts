@@ -54,7 +54,13 @@ export interface DigitizationV3Result {
 /** Which PDF of a record a job digitizes: the ULB's own (`ulbFile`, the default) or one an admin uploaded (`afsFile`) */
 export type AfsDigitizationV3Source = 'ULB' | 'AFS';
 
+/** OCR engines FastAPI's `/afs-digitization/jobs` accepts as `ocr_engine` */
+export const AFS_DIGITIZATION_V3_OCR_ENGINES = ['textract', 'sarvam', 'gemini'] as const;
+export type AfsDigitizationV3OcrEngine = (typeof AFS_DIGITIZATION_V3_OCR_ENGINES)[number];
+
 export interface AfsDigitizationV3JobData {
+  /** Sent to FastAPI as `ocr_engine`; absent = FastAPI's default */
+  ocrEngine?: AfsDigitizationV3OcrEngine;
   /** Absent on jobs queued before AFS uploads could be digitized: those are ULB jobs */
   source?: AfsDigitizationV3Source;
   annualAccountsId?: string;

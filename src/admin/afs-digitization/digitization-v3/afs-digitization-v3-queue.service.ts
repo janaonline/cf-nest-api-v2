@@ -243,6 +243,7 @@ export class AfsDigitizationV3QueueService {
     form.append('doc_type', fastApiDocType);
     form.append('source', '15thfc');
     if (data.batchId) form.append('batch_id', data.batchId);
+    if (data.ocrEngine) form.append('ocr_engine', data.ocrEngine);
     // Correlation id: lets a FastAPI job be traced back to this Nest call in both services' logs.
     // Format matches the legacy digitization queues, e.g. req-20261026-2505d8.
     const requestId =
