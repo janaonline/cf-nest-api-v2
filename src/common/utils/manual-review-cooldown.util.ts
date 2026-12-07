@@ -93,6 +93,27 @@ export function nextPassedReplacements(
   return { allowed: used < MAX_PASSED_REPLACEMENTS, value: used + 1 };
 }
 
+/** 409 when a slot changed between the checks and the write (e.g. OCR passed it meanwhile). */
+export const DOCUMENT_CHANGED_MESSAGE =
+  'This document changed while your request was being processed. Please refresh the page and try again.';
+
+/**
+ * Compare-and-set filter for a document slot: matches only while the slot still holds the upload
+ * (and processing status) the checks read, so a slot that changed since — say, OCR marked it PASSED,
+ * or another request replaced it — is not overwritten. Use as `{ _id, documents: { $elemMatch: … } }`
+ * with `documents.$` updates; a write that modifies nothing means the slot changed (409).
+ */
+export function unchangedSlotMatch(
+  docId: string,
+  slot: { processingStatus?: string | null; currentUpload?: { uploadId?: string | null } | null } | null | undefined,
+): Record<string, unknown> {
+  return {
+    docId,
+    'currentUpload.uploadId': slot?.currentUpload?.uploadId ?? null,
+    processingStatus: slot?.processingStatus ?? null,
+  };
+}
+
 /** Returns true while this document's `uploadBlockedUntil` cooldown is still in effect. */
 export function isUploadBlocked(uploadBlockedUntil: Date | null | undefined): boolean {
   return !!uploadBlockedUntil && uploadBlockedUntil.getTime() > Date.now();
