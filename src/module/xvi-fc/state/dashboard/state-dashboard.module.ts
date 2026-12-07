@@ -23,6 +23,7 @@ import { SlbForm, SlbFormSchema } from '../../../../schemas/xvi-fc/ulb/slb-form.
 import { XviFcDur, XviFcDurSchema } from '../../../../schemas/xvi-fc/dur.schema';
 import { UlbEligibilityModule } from '../../../ulb-eligibility/ulb-eligibility.module';
 import { StateDashboardController } from './state-dashboard.controller';
+import { AdminWorkflowModule } from '../../common/admin-workflow/admin-workflow.module';
 import { StateDashboardService } from './state-dashboard.service';
 
 @Module({
@@ -42,6 +43,7 @@ import { StateDashboardService } from './state-dashboard.service';
       { name: XviFcDur.name, schema: XviFcDurSchema },
     ]),
     UlbEligibilityModule,
+    AdminWorkflowModule,
   ],
   controllers: [StateDashboardController],
   providers: [StateDashboardService],

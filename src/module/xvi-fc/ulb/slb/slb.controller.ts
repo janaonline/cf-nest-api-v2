@@ -1,4 +1,5 @@
-import { Body, Controller, Get, Param, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
+import type { Request } from 'express';
 import { ApiBearerAuth, ApiBody, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { PermissionGuard } from 'src/module/auth/permission.guard';
 import { CurrentUser } from 'src/module/auth/decorators/current-user.decorator';
@@ -28,9 +29,9 @@ export class SlbController {
   @ApiOperation({
     summary: 'List ULB SLB submissions for STATE review',
     description:
-      'Paginated list of every ULB in the requester\'s state for a given design year, with SLB ' +
-      'form status and counts per status. STATE-scoped read-only — SLB has no approve/return ' +
-      'workflow, so this exists purely to power the same stat-tile/table UI every other form uses.',
+      "Paginated list of every ULB in the requester's state for a given design year, with SLB " +
+      'form status, its configured label and counts per status. Read-only: the State never decides an SLB; ' +
+      'only the Portal Admin can return one (xvi-fc/admin/form-actions).',
   })
   @Get('state/ulb-submissions')
   @UseGuards(PermissionGuard)
@@ -69,13 +70,13 @@ export class SlbController {
   @ApiOperation({
     summary: 'Final submit SLB form',
     description:
-      'Final-submits the SLB form for the given ULB and year. Runs full validation and transitions status ' +
-      'directly to `APPROVED_BY_STATE` — SLB has no STATE approve/return workflow.',
+      'Final-submits the SLB form for the given ULB and year (first time, or after a Portal Admin return). ' +
+      'Runs full validation and moves status directly to `APPROVED_BY_STATE` (no State review), logging the submit.',
   })
   @ApiBody({ type: SaveSlbDto })
   @Post('final-submit')
   @UseGuards(PermissionGuard)
-  finalSubmit(@Body() dto: SaveSlbDto, @CurrentUser() user: AuthUser) {
-    return this.slbService.finalSubmit(dto, user);
+  finalSubmit(@Body() dto: SaveSlbDto, @CurrentUser() user: AuthUser, @Req() req: Request) {
+    return this.slbService.finalSubmit(dto, user, req);
   }
 }
