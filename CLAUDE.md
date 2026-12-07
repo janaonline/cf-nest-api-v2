@@ -122,6 +122,9 @@ src/
 │   │                    # forms' raw status via MohuaStateConditionsService + a count of ULB forms awaiting
 │   │                    # State review + a count of claim letters MoHUA returned (16/6) with no letter submitted
 │   │                    # in the same slot since; stateless, nothing stored),
+│   │                    # state-profile (the State's own department details + PFMS SLS Code on its `states` document,
+│   │                    # `xviFcProfile` + top-level `slsCode`: GET/PUT xvi-fc/state-profile[/department|/pfms]; STATE scope only, state from the token;
+│   │                    # save needs MANAGE_USERS = the State Admin; shown on the State Team & Roles page; not yet used by the claim letter),
 │   │                    # request-exemption (discretionary STATE→MoHUA exemption requests, formId 34 — see
 │   │                    # master/form-json-config/CLAUDE.md's formId registry). Two branches share one collection
 │   │                    # (xvifc_eligibility_exemptions): per-ULB (`ulb` a real ObjectId, one document per
