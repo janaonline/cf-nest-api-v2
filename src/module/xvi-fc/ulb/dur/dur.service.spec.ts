@@ -216,18 +216,12 @@ describe('DurService', () => {
         'documents.$.passedReplacementsUsed'
       ];
 
-    it('counts uploading over a passed document against its replacement cap', async () => {
-      mockDurModel.findById.mockReturnValue(mockQuery(durWithPassedTied({}, 2)));
+    it('refuses to replace a passed document - it is locked once it passes', async () => {
+      mockDurModel.findById.mockReturnValue(mockQuery(durWithPassedTied({}, 0)));
 
-      await service.confirmUpload(dto as any, ulbUser, null, null);
-
-      expect(savedCount()).toBe(3);
-    });
-
-    it('refuses to replace a passed document a 4th time', async () => {
-      mockDurModel.findById.mockReturnValue(mockQuery(durWithPassedTied({}, 3)));
-
-      await expect(service.confirmUpload(dto as any, ulbUser, null, null)).rejects.toThrow(/replaced 3 times/);
+      await expect(service.confirmUpload(dto as any, ulbUser, null, null)).rejects.toThrow(
+        /passed validation and is locked/,
+      );
     });
 
     it('lets the ULB replace a passed document once the State returned the DUR, and resets the count', async () => {

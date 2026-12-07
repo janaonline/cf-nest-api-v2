@@ -870,8 +870,11 @@ describe('AnnualAccountsService', () => {
       documents: [{ docId: 'auditors-report', processingStatus: 'PASSED', stateDecision: null, currentUpload: null }],
     };
 
+    // A PASSED document is locked (MAX_PASSED_REPLACEMENTS = 0), so the removal-path tests use a failed one.
+    const failedDoc = { ...sectionDoc, documents: [{ ...sectionDoc.documents[0], processingStatus: 'FAILED' }] };
+
     it('removes a document slot when the section is editable and not exemption-blocked', async () => {
-      mockAnnualAccountModel.findById.mockReturnValue(mockQuery(sectionDoc));
+      mockAnnualAccountModel.findById.mockReturnValue(mockQuery(failedDoc));
       mockAnnualAccountModel.updateOne.mockResolvedValue({ modifiedCount: 1 });
 
       const result = await service.removeDocument(ACCOUNT_ID, 'auditedData', 'auditors-report', baseUser);
@@ -896,7 +899,7 @@ describe('AnnualAccountsService', () => {
     });
 
     it("does not block removal once the discretionary request has been rejected - the section's real status governs again", async () => {
-      mockAnnualAccountModel.findById.mockReturnValue(mockQuery(sectionDoc));
+      mockAnnualAccountModel.findById.mockReturnValue(mockQuery(failedDoc));
       mockAnnualAccountModel.updateOne.mockResolvedValue({ modifiedCount: 1 });
       mockExemptionResolverService.resolveDiscretionary.mockResolvedValue({
         requestId: new Types.ObjectId(),
@@ -917,21 +920,12 @@ describe('AnnualAccountsService', () => {
     const savedCount = () =>
       mockAnnualAccountModel.updateOne.mock.calls[0][1].$set['documents.$.passedReplacementsUsed'];
 
-    it('counts removing a passed document against its replacement cap', async () => {
-      mockAnnualAccountModel.findById.mockReturnValue(mockQuery(withSlot({ passedReplacementsUsed: 1 })));
-      mockAnnualAccountModel.updateOne.mockResolvedValue({ modifiedCount: 1 });
+    it('refuses to remove a passed document - it is locked once it passes', async () => {
+      mockAnnualAccountModel.findById.mockReturnValue(mockQuery(withSlot({ passedReplacementsUsed: 0 })));
 
-      await service.removeDocument(ACCOUNT_ID, 'auditedData', 'auditors-report', baseUser);
-
-      expect(savedCount()).toBe(2);
-    });
-
-    it('refuses to remove a passed document that was already replaced 3 times', async () => {
-      mockAnnualAccountModel.findById.mockReturnValue(mockQuery(withSlot({ passedReplacementsUsed: 3 })));
-
-      await expect(service.removeDocument(ACCOUNT_ID, 'auditedData', 'auditors-report', baseUser)).rejects.toThrow(
-        /replaced 3 times/,
-      );
+      const result = service.removeDocument(ACCOUNT_ID, 'auditedData', 'auditors-report', baseUser);
+      await expect(result).rejects.toBeInstanceOf(ConflictException);
+      await expect(result).rejects.toThrow(/passed validation and is locked/);
       expect(mockAnnualAccountModel.updateOne).not.toHaveBeenCalled();
     });
 
