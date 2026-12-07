@@ -5,7 +5,12 @@ import { ParseObjectIdPipe } from 'src/common/pipes/parse-object-id.pipe';
 import type { AuthUser } from 'src/module/auth/auth-user.interface';
 import { CurrentUser } from 'src/module/auth/decorators/current-user.decorator';
 import { AdminFormActionsService } from './admin-form-actions.service';
-import { AdminFormActionDto, AdminFormUlbsQueryDto } from './dto/admin-form-actions.dto';
+import {
+  AdminFormActionDto,
+  AdminFormBulkActionDto,
+  AdminFormBulkPreviewQueryDto,
+  AdminFormUlbsQueryDto,
+} from './dto/admin-form-actions.dto';
 
 /** Portal Admin only (checked in the service, like the manual-review routes). */
 @ApiTags('XVI-FC - Admin - Form Actions')
@@ -29,6 +34,37 @@ export class AdminFormActionsController {
     @CurrentUser() user: AuthUser,
   ) {
     return this.service.listUlbs(formId, yearId, query, user);
+  }
+
+  @ApiOperation({
+    summary: "A State-wide bulk preview: the State's forms the action can reach, and those excluded with the reason",
+  })
+  @Get(':formId/:yearId/bulk-preview')
+  previewBulk(
+    @Param('formId', ParseIntPipe) formId: number,
+    @Param('yearId', ParseObjectIdPipe) yearId: string,
+    @Query() query: AdminFormBulkPreviewQueryDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.service.previewBulk(formId, yearId, query, user);
+  }
+
+  @ApiOperation({
+    summary: 'Run one configured admin action on many ULBs (a selection, or a State-wide preview)',
+    description:
+      "Each ULB gets the single action's checks; one that fails is skipped with its reason, the rest are written " +
+      '(status + log row together). 400 for remark / requested-by length, before any write.',
+  })
+  @ApiBody({ type: AdminFormBulkActionDto })
+  @Post(':formId/:yearId/bulk')
+  performBulk(
+    @Param('formId', ParseIntPipe) formId: number,
+    @Param('yearId', ParseObjectIdPipe) yearId: string,
+    @Body() dto: AdminFormBulkActionDto,
+    @CurrentUser() user: AuthUser,
+    @Req() req: Request,
+  ) {
+    return this.service.performBulk(formId, yearId, dto, user, req);
   }
 
   @ApiOperation({ summary: "One ULB's form: status, available and blocked actions, and the audit log" })
