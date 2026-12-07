@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
+import { Ulb, UlbSchema } from 'src/schemas/ulb.schema';
 import { User, UserSchema } from 'src/schemas/user/user.schema';
 import { AdminWorkflowModule } from '../../common/admin-workflow/admin-workflow.module';
 import { ADMIN_FORM_ACTION_ADAPTERS } from '../../common/admin-workflow/admin-workflow.types';
@@ -12,7 +13,10 @@ import { AdminFormActionsService } from './admin-form-actions.service';
 /** A new form joins by exporting its adapter from its own module and adding it to the factory below. */
 @Module({
   imports: [
-    MongooseModule.forFeature([{ name: User.name, schema: UserSchema }]),
+    MongooseModule.forFeature([
+      { name: User.name, schema: UserSchema },
+      { name: Ulb.name, schema: UlbSchema },
+    ]),
     AdminWorkflowModule,
     XviFcCommonModule,
     SlbModule,

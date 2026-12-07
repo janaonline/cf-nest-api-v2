@@ -3,21 +3,29 @@
 Portal Admin (ADMIN scope) actions on a ULB's form, e.g. returning a submitted SLB to the ULB when the ULB asks
 (offline). Which actions a form offers is config in `formjsons.adminWorkflow`; what is safe and how it is written is
 code, in one adapter per form. Read [docs/adr/0001-config-driven-admin-actions.md](docs/adr/0001-config-driven-admin-actions.md)
-before changing either side.
+before changing either side, and [docs/adr/0002-bulk-admin-actions.md](docs/adr/0002-bulk-admin-actions.md) before
+changing the bulk path.
 
 ## Layout
 
 - `admin-form-actions.controller.ts` - `xvi-fc/admin/form-actions`: `GET :yearId/forms` (forms with at least one valid
-  action), `GET :formId/:yearId/ulbs` (list + counts + `statusLabels`; sortField `lastUpdatedAt` | `ulbName` |
+  action, each with its action views + `fromStatuses` for the list's bulk button), `GET :formId/:yearId/ulbs` (list +
+  counts + `statusLabels`; each row's `blockedReason` disables its checkbox; sortField `lastUpdatedAt` | `ulbName` |
   `formStatus`, the SLB adapter defaults to newest update first, 10 a page), `GET :formId/:yearId/ulb/:ulbId` (status,
-  `availableActions`, `blockedActions` with a reason, `history`), `POST :formId/:yearId/ulb/:ulbId` (run one action).
-  The ADMIN check is in the service, like the manual-review routes.
+  `availableActions`, `blockedActions` with a reason, `history`), `POST :formId/:yearId/ulb/:ulbId` (run one action),
+  `GET :formId/:yearId/bulk-preview?action=&stateId=` (a State's eligible and excluded ULBs) and
+  `POST :formId/:yearId/bulk` (one action on up to 1000 ULBs). The ADMIN check is in the service, like the
+  manual-review routes.
 - `admin-form-actions.service.ts` - the generic flow. POST order: validate remark / requested-by against the action's
   rules (400) -> transaction: re-read the record, check `expectedStatus` and `fromStatuses` (409), refuse a record
   with no State (409: the guard and the claim-letter check both need it; the detail lists the action as blocked),
   `touchClaimUndoGuard`, the adapter's `getBlockReason` (409), the adapter's `applyAction` (409 if its status-pinned
   write matched nothing) -> after commit, `notifyUlb`. A Mongo write conflict (a ULB submit at the same moment) is also
   409. Conflicts are 409, never 403 (a 403 logs the frontend out).
+- Bulk (`performBulk`, ADR 0002): the same checks per ULB, but a ULB that fails is skipped with its reason instead of a
+  409, and the rest are written. ULBs are grouped by their form's State and written in chunks of 200, one transaction
+  each (guard once, one lock query, one `bulkWrite` + `insertMany`). A chunk whose write matched less, or hit a write
+  conflict, rolls back alone. Every log row carries the request's `batchId`. Emails go after commit, one per ULB.
 - `../../common/admin-workflow/` - the config side, shared with any service that shows a form's status label:
   `admin-workflow.types.ts` (action allowlist, adapter interface, `ADMIN_FORM_ACTION_ADAPTERS` token),
   `admin-workflow-config.helpers.ts` (read-time parser; also the formjson DTO's shape check),
@@ -52,5 +60,6 @@ form's module and add it to the factory here, then add the config. Config alone 
 
 ## Known gaps
 
-- No undo of an admin action and no bulk action.
+- No undo of an admin action, single or bulk.
+- A bulk request takes at most 1000 ULBs, enough for the largest State; the UI sends a State-wide list in one request.
 - An admin action's email uses the neutral `form-returned-for-correction` template; the State gets no email.

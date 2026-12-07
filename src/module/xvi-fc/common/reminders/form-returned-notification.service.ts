@@ -526,6 +526,69 @@ export class FormReturnedNotificationService {
     await this.sendUlbReturnEmail(RETURNED_FOR_CORRECTION_TEMPLATE_SLUG, 'Remarks', params);
   }
 
+  /**
+   * `notifyReturnedForCorrection` for many ULBs with one remark (a Portal Admin bulk return): the same email, one per
+   * ULB. The template is read once and the recipients and names in batched queries. Never throws.
+   */
+  async notifyReturnedForCorrectionBulk(params: {
+    ulbIds: Types.ObjectId[];
+    formName: string;
+    note: string | null;
+  }): Promise<void> {
+    const { ulbIds, formName, note } = params;
+    if (!ulbIds.length) return;
+    try {
+      const [template, recipients, ulbs] = await Promise.all([
+        this.emailTemplates.findBySlug(RETURNED_FOR_CORRECTION_TEMPLATE_SLUG),
+        this.findUlbRecipients(ulbIds),
+        this.ulbModel
+          .find({ _id: { $in: ulbIds } })
+          .select('name')
+          .lean<{ _id: Types.ObjectId; name?: string }[]>()
+          .exec(),
+      ]);
+      const nameById = new Map(ulbs.map((u) => [String(u._id), u.name]));
+      const { loginUrl } = buildPortalAuthUrls(this.config, PORTAL_INVITE_LOGIN_TYPE);
+      const returnReasonBlock = note
+        ? `<div class="reason-box"><p><strong>Remarks:</strong> ${escapeHtml(note)}</p></div>`
+        : '';
+
+      let queued = 0;
+      for (const ulbId of ulbIds) {
+        const to = recipients.get(String(ulbId));
+        if (!to) {
+          this.logger.warn(
+            `No active Nodal Officer or accountant email found for ULB ${ulbId.toString()} — skipping return notification`,
+          );
+          continue;
+        }
+        const variables: Record<string, string> = {
+          ulbName: escapeHtml(nameById.get(String(ulbId)) ?? 'your ULB'),
+          formName,
+          returnReasonBlock,
+          loginLink: loginUrl,
+        };
+        try {
+          await this.emailQueue.addEmailJob({
+            to,
+            subject: interpolate(template.subject, variables),
+            html: interpolate(template.body, variables),
+          });
+          queued++;
+        } catch (err) {
+          this.logger.warn(
+            `Failed to queue return notification for ULB ${ulbId.toString()} (${formName}): ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+      this.logger.log(`Bulk return notifications queued: ${queued}/${ulbIds.length} (${formName})`);
+    } catch (err) {
+      this.logger.warn(
+        `Failed to send bulk return notifications (${formName}): ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
   private async sendUlbReturnEmail(
     slug: string,
     remarkLabel: string,
@@ -713,6 +776,43 @@ export class FormReturnedNotificationService {
       );
     }
     return fallback;
+  }
+
+  /** `findUlbRecipient` for many ULBs in two queries: the Nodal Officer, else the primary ULB user's accountant email. */
+  private async findUlbRecipients(ulbIds: Types.ObjectId[]): Promise<Map<string, string>> {
+    const officers = await this.userModel
+      .find({
+        ulb: { $in: ulbIds },
+        role: { $in: [Role.ULB, Role.ULB_EDITOR, Role.ULB_VIEWER] },
+        isNodalOfficer: true,
+        isActive: true,
+        isDeleted: false,
+        isXVIFCProfileVerified: true,
+        email: { $exists: true, $nin: ['', null] },
+      })
+      .select('ulb email')
+      .lean<{ ulb?: Types.ObjectId; email?: string }[]>()
+      .exec();
+    const byUlb = new Map<string, string>();
+    for (const officer of officers) {
+      if (officer.ulb && officer.email && !byUlb.has(String(officer.ulb))) {
+        byUlb.set(String(officer.ulb), officer.email);
+      }
+    }
+
+    const missing = ulbIds.filter((id) => !byUlb.has(String(id)));
+    if (!missing.length) return byUlb;
+    const primaries = await this.userModel
+      .find({ ulb: { $in: missing }, role: Role.ULB, isDeleted: false })
+      .select('ulb accountantEmail')
+      .lean<{ ulb?: Types.ObjectId; accountantEmail?: string }[]>()
+      .exec();
+    for (const primary of primaries) {
+      if (primary.ulb && primary.accountantEmail && !byUlb.has(String(primary.ulb))) {
+        byUlb.set(String(primary.ulb), primary.accountantEmail);
+      }
+    }
+    return byUlb;
   }
 
   /** Queues one email per recipient; one enqueue failing must not cost the rest theirs. Returns how many queued. */

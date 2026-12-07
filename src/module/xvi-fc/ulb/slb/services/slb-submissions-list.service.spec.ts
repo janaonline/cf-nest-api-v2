@@ -12,6 +12,7 @@ function chain<T>(value: T) {
 const oid = () => new Types.ObjectId();
 const yearOid = oid();
 const stateOid = oid();
+const utState = oid();
 const cantonmentType = oid();
 
 type Filter = Record<string, unknown>;
@@ -23,6 +24,7 @@ describe('SlbSubmissionsListService', () => {
   let formModel: Record<string, jest.Mock>;
   let ulbModel: Record<string, jest.Mock>;
   let yearModel: { findById: jest.Mock };
+  let stateModel: { find: jest.Mock };
   let resolveBulk: jest.Mock;
   let service: SlbSubmissionsListService;
   /** What each ulbModel.find call returns, picked by the filter's shape. */
@@ -57,11 +59,13 @@ describe('SlbSubmissionsListService', () => {
       }),
     };
     yearModel = { findById: jest.fn(() => chain({ _id: yearOid, year: '2026-27' })) };
+    stateModel = { find: jest.fn(() => chain([{ _id: utState }])) };
     resolveBulk = jest.fn().mockResolvedValue(new Map());
     service = new SlbSubmissionsListService(
       formModel as never,
       ulbModel as never,
       yearModel as never,
+      stateModel as never,
       { getIneligibleUlbTypeIds: jest.fn().mockResolvedValue([cantonmentType]) } as never,
       { resolveBulk } as never,
       { getStatusLabels: jest.fn().mockResolvedValue({ [FORM_STATUS.RETURNED_BY_STATE]: 'Returned' }) } as never,
@@ -83,7 +87,7 @@ describe('SlbSubmissionsListService', () => {
       ulbFinds.page = [
         // An empty census code falls back to the SB code too (censusCode || sbCode).
         { _id: ulbA, name: 'Agartala', code: 'TR001', censusCode: '', sbCode: 'SB1' },
-        { _id: ulbB, name: 'Khowai', code: 'TR002', censusCode: '800002' },
+        { _id: ulbB, name: 'Khowai', code: 'TR002', censusCode: '800002', state: stateOid },
       ];
       formModel.aggregate.mockReturnValue(chain([{ _id: 8, count: 25 }]));
 
@@ -107,6 +111,8 @@ describe('SlbSubmissionsListService', () => {
       expect(result.rows).toEqual([
         {
           ulbId: ulbB,
+          // From the ULB, so a form without its own `state` still shows its State.
+          stateId: stateOid,
           ulbCode: 'TR002',
           censusCode: '800002',
           ulbName: 'Khowai',
@@ -115,7 +121,13 @@ describe('SlbSubmissionsListService', () => {
           lastUpdatedAt: newer,
           slbFormId: formB,
         },
-        expect.objectContaining({ ulbId: ulbA, censusCode: 'SB1', ulbName: 'Agartala', lastUpdatedAt: older }),
+        expect.objectContaining({
+          ulbId: ulbA,
+          stateId: null,
+          censusCode: 'SB1',
+          ulbName: 'Agartala',
+          lastUpdatedAt: older,
+        }),
       ]);
       expect(result.total).toBe(25);
     });
@@ -245,27 +257,62 @@ describe('SlbSubmissionsListService', () => {
   });
 
   describe('scope', () => {
-    it("drops inactive and ineligible ULBs' documents with $nin, scoped to the state", async () => {
-      const [inactive, cantonment] = [oid(), oid()];
-      ulbFinds.excluded = [{ _id: inactive }, { _id: cantonment }];
+    it("restricts a picked State's documents to that State's ULBs, never the form's own state", async () => {
+      const [ulbA, ulbB] = [oid(), oid()];
+      ulbFinds.matched = [{ _id: ulbA }, { _id: ulbB }];
 
       await service.list(query({ stateId: stateOid, status: [8], sortField: 'lastUpdatedAt' }));
 
+      const inScope = {
+        isActive: true,
+        ulbType: { $nin: [cantonmentType] },
+        state: { $eq: stateOid, $nin: [utState] },
+      };
+      expect(findCall((f) => 'isActive' in f && !('$and' in f))?.[0]).toEqual(inScope);
+      // Forms saved before `state` existed have none: matching by ULB counts them under their State anyway.
+      expect(firstArg<{ $match: unknown }[]>(formModel.aggregate)[0].$match).toEqual({
+        year: yearOid,
+        isExemptionStub: { $ne: true },
+        ulb: { $in: [ulbA, ulbB] },
+      });
+      expect(ulbModel.countDocuments).toHaveBeenCalledWith(inScope);
+    });
+
+    it("drops inactive, ineligible and UT ULBs' documents with $nin across all States", async () => {
+      const [inactive, cantonment, utUlb] = [oid(), oid(), oid()];
+      ulbFinds.excluded = [{ _id: inactive }, { _id: cantonment }, { _id: utUlb }];
+
+      await service.list(query({ status: [8], sortField: 'lastUpdatedAt' }));
+
+      expect(stateModel.find).toHaveBeenCalledWith({ isUT: true }, { _id: 1 });
       expect(findCall((f) => '$or' in f && !('isActive' in f))?.[0]).toEqual({
-        state: stateOid,
-        $or: [{ isActive: { $ne: true } }, { ulbType: { $in: [cantonmentType] } }],
+        $or: [{ isActive: { $ne: true } }, { ulbType: { $in: [cantonmentType] } }, { state: { $in: [utState] } }],
       });
       expect(firstArg<{ $match: unknown }[]>(formModel.aggregate)[0].$match).toEqual({
         year: yearOid,
         isExemptionStub: { $ne: true },
-        state: stateOid,
-        ulb: { $nin: [inactive, cantonment] },
+        ulb: { $nin: [inactive, cantonment, utUlb] },
       });
+      // UT ULBs are outside the XVI-FC grants, like Cantonment Boards: not counted as Not Started either.
+      expect(ulbModel.countDocuments).toHaveBeenCalledWith({
+        isActive: true,
+        ulbType: { $nin: [cantonmentType] },
+        state: { $nin: [utState] },
+      });
+    });
+
+    it('keeps the plain State filter when no State is a UT', async () => {
+      stateModel.find.mockReturnValue(chain([]));
+
+      await service.list(query({ stateId: stateOid }));
+      await service.list(query());
+
       expect(ulbModel.countDocuments).toHaveBeenCalledWith({
         isActive: true,
         ulbType: { $nin: [cantonmentType] },
         state: stateOid,
       });
+      expect(ulbModel.countDocuments).toHaveBeenCalledWith({ isActive: true, ulbType: { $nin: [cantonmentType] } });
     });
 
     it('uses the matched ULB ids with a search, and keeps the search when finding exempt candidates', async () => {
@@ -298,6 +345,16 @@ describe('SlbSubmissionsListService', () => {
       expect(census.test('8015(23)+')).toBe(true);
     });
 
+    it('treats a "match everything" search as plain text', async () => {
+      await service.list(query({ search: '.*', status: [8], sortField: 'lastUpdatedAt' }));
+
+      const [scope] = findCall((f) => '$and' in f)![0]['$and'] as Filter[];
+      const name = (scope['$or'] as Filter[]).find((c) => 'name' in c)!['name'] as RegExp;
+      expect(name.source).toBe('\\.\\*');
+      expect(name.test('Agartala')).toBe(false);
+      expect(name.test('a.*b')).toBe(true);
+    });
+
     it('skips the exemption lookup when the design year is missing', async () => {
       yearModel.findById.mockReturnValue(chain(null));
 
@@ -318,5 +375,76 @@ describe('SlbSubmissionsListService', () => {
 
     expect(rows[0].formStatusLabel).toBe('Returned');
     expect(statusLabels).toEqual({ [FORM_STATUS.RETURNED_BY_STATE]: 'Returned' });
+  });
+
+  describe("listForStatuses (the admin's State-wide preview)", () => {
+    it("reads one State's documents at the given statuses within the list's scope, named, coded and sorted A-Z", async () => {
+      const [ulbA, ulbB] = [oid(), oid()];
+      const [formA, formB] = [oid(), oid()];
+      // censusCode || sbCode, as on the rows: an empty census code falls back to the SB code.
+      ulbFinds.matched = [
+        { _id: ulbA, name: 'Udaipur', censusCode: '', sbCode: 'SB1' },
+        { _id: ulbB, name: 'Agartala', censusCode: '800001', sbCode: 'SB2' },
+      ];
+      // Neither form has its own `state` (saved before the field): matching by ULB still finds them.
+      formModel.find.mockReturnValue(
+        chain([
+          { _id: formA, ulb: ulbA, year: yearOid, currentFormStatus: 8 },
+          { _id: formB, ulb: ulbB, year: yearOid, currentFormStatus: 8 },
+        ]),
+      );
+
+      const matches = await service.listForStatuses({
+        designYearId: yearOid.toString(),
+        stateId: stateOid,
+        statuses: [8],
+      });
+
+      // The same ULB scope as the tiles: active, eligible ULB type, in this State and never a UT (a UT matches none).
+      expect(findCall((f) => 'isActive' in f)?.[0]).toEqual({
+        isActive: true,
+        ulbType: { $nin: [cantonmentType] },
+        state: { $eq: stateOid, $nin: [utState] },
+      });
+      expect(firstArg<Filter>(formModel.find)).toEqual({
+        year: yearOid,
+        isExemptionStub: { $ne: true },
+        isDeleted: { $ne: true },
+        ulb: { $in: [ulbA, ulbB] },
+        currentFormStatus: { $in: [8] },
+      });
+      expect(findCall((f) => 'isActive' in f)?.[1]).toEqual({ name: 1, censusCode: 1, sbCode: 1 });
+      expect(matches).toEqual([
+        {
+          formId: formB,
+          ulbId: ulbB,
+          ulbName: 'Agartala',
+          censusCode: '800001',
+          stateId: stateOid,
+          yearId: yearOid,
+          status: 8,
+        },
+        {
+          formId: formA,
+          ulbId: ulbA,
+          ulbName: 'Udaipur',
+          censusCode: 'SB1',
+          stateId: stateOid,
+          yearId: yearOid,
+          status: 8,
+        },
+      ]);
+    });
+
+    it('reads no forms when the State has no ULB in scope', async () => {
+      const matches = await service.listForStatuses({
+        designYearId: yearOid.toString(),
+        stateId: stateOid,
+        statuses: [8],
+      });
+
+      expect(matches).toEqual([]);
+      expect(formModel.find).not.toHaveBeenCalled();
+    });
   });
 });

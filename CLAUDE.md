@@ -162,8 +162,10 @@ src/
 │   ├── admin/form-actions/ # Portal Admin (ADMIN scope only) actions on ULB forms, driven by `formjsons.adminWorkflow`
 │   │                    # (read + validated by common/admin-workflow) and bounded by a per-form adapter. SLB only today: "Return to ULB"
 │   │                    # moves 8 -> 4 (shown "Returned"), blocked while the ULB is in any claim letter (draft too), logged in
-│   │                    # xvifc_slb_form_logs. GET :yearId/forms, GET :formId/:yearId/ulbs, GET/POST :formId/:yearId/ulb/:ulbId.
-│   │                    # See admin/form-actions/CLAUDE.md and its ADR 0001
+│   │                    # xvifc_slb_form_logs. GET :yearId/forms, GET :formId/:yearId/ulbs, GET/POST :formId/:yearId/ulb/:ulbId,
+│   │                    # plus bulk: GET :formId/:yearId/bulk-preview (a State's eligible/excluded ULBs) and POST
+│   │                    # :formId/:yearId/bulk (ticked ULBs or a State; ineligible ones skipped with a reason, rows share a
+│   │                    # batchId). See admin/form-actions/CLAUDE.md and its ADRs 0001-0002
 │   ├── side-menu/, cache/, common/ # XviFcCacheService/Interceptor, form-actors, form-status-access helpers,
 │   │                     # YearAccessService (dynamic year access/exemption for new ULBs - see below),
 │   │                     # XviFcUlbOptionsService/Controller (GET xvi-fc/ulb-options?stateId=&yearId= - a
