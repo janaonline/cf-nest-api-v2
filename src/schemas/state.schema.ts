@@ -1,5 +1,5 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
-import { Document } from 'mongoose';
+import { Document, Types } from 'mongoose';
 
 @Schema({ _id: false })
 class FiscalRanking {
@@ -28,6 +28,27 @@ class FiscalRanking {
   annualBudgetsCount: number;
 }
 const FiscalRankingSchema = SchemaFactory.createForClass(FiscalRanking);
+
+/** XVI-FC department details, edited by the State Admin on Team & Roles (xvi-fc/state-profile). The keys are named like
+ *  the claim letter's letter-detail keys, so a later prefill maps one to one. */
+@Schema({ _id: false })
+export class StateXviFcProfile {
+  @Prop({ type: String, default: '' })
+  departmentName: string;
+
+  @Prop({ type: String, default: '' })
+  departmentEmail: string;
+
+  @Prop({ type: String, default: '' })
+  departmentAddress: string;
+
+  @Prop({ type: Types.ObjectId, ref: 'User', default: null })
+  updatedBy: Types.ObjectId | null;
+
+  @Prop({ type: Date, default: null })
+  updatedAt: Date | null;
+}
+const StateXviFcProfileSchema = SchemaFactory.createForClass(StateXviFcProfile);
 
 @Schema({ timestamps: { createdAt: 'createdAt', updatedAt: 'modifiedAt' } })
 export class State {
@@ -70,6 +91,14 @@ export class State {
 
   @Prop({ type: Boolean, default: true })
   accessToXVFC: boolean;
+
+  @Prop({ type: StateXviFcProfileSchema, default: undefined })
+  xviFcProfile?: StateXviFcProfile;
+
+  /** The State Linked Scheme code for XVI-FC grants on PFMS; ULBs map their PFMS agency to it (TS-1442). Edited by the
+   *  State Admin on Team & Roles (xvi-fc/state-profile/pfms). */
+  @Prop({ type: String })
+  slsCode?: string;
 
   // auditedAccounts: [yearCount],
   // annualBudgets: [yearCount],

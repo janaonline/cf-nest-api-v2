@@ -122,6 +122,15 @@ const validDto: SaveSlbDto = {
   data: { ind1_actual: 10 },
 };
 
+/** A reloadable form conflict (`errors._form` code `conflict`), not an ordinary field validation 400. */
+const expectFormConflict = async (call: Promise<unknown>) => {
+  const err: unknown = await call.catch((e: unknown) => e);
+  expect(err).toBeInstanceOf(BadRequestException);
+  expect((err as BadRequestException).getResponse()).toMatchObject({
+    errors: { _form: [expect.objectContaining({ code: 'conflict' })] },
+  });
+};
+
 // ─── Tests ───────────────────────────────────────────────────────────────────
 
 describe('SlbService', () => {
@@ -133,7 +142,6 @@ describe('SlbService', () => {
   let yearAccessService: { isFormExempt: jest.Mock };
   let submissionsList: { list: jest.Mock };
   const listResult = { total: 0, page: 1, pageSize: 20, rows: [], counts: {}, statusLabels: {} };
-  let ulbEligibilityService: { assertUlbEligibleForGrantCycle: jest.Mock; getIneligibleUlbTypeIds: jest.Mock };
   let logModel: { create: jest.Mock };
   let adminWorkflowConfig: { getStatusLabelResolver: jest.Mock; getStatusLabels: jest.Mock };
   let session: Record<string, jest.Mock>;
@@ -189,19 +197,28 @@ describe('SlbService', () => {
         { provide: SlbFormJsonConfigService, useValue: slbFormJsonConfig },
         {
           provide: UlbEligibilityService,
-          useValue: (ulbEligibilityService = {
+          useValue: {
             assertUlbEligibleForGrantCycle: jest.fn().mockResolvedValue(undefined),
             getIneligibleUlbTypeIds: jest.fn().mockResolvedValue([]),
-          }),
+          },
         },
-        { provide: getModelToken(Year.name), useValue: { findById: jest.fn().mockReturnValue(q({ _id: yearOid, year: '2026-27' })) } },
-        { provide: YearAccessService, useValue: (yearAccessService = { isFormExempt: jest.fn().mockResolvedValue(false) }) },
+        {
+          provide: getModelToken(Year.name),
+          useValue: { findById: jest.fn().mockReturnValue(q({ _id: yearOid, year: '2026-27' })) },
+        },
+        {
+          provide: YearAccessService,
+          useValue: (yearAccessService = { isFormExempt: jest.fn().mockResolvedValue(false) }),
+        },
         {
           provide: SlbSubmissionsListService,
           useValue: (submissionsList = { list: jest.fn().mockResolvedValue(listResult) }),
         },
         { provide: getModelToken(SlbFormLog.name), useValue: logModel },
-        { provide: getModelToken(User.name), useValue: { findById: jest.fn().mockReturnValue(q({ name: 'R. Debbarma' })) } },
+        {
+          provide: getModelToken(User.name),
+          useValue: { findById: jest.fn().mockReturnValue(q({ name: 'R. Debbarma' })) },
+        },
         {
           provide: AdminWorkflowConfigService,
           useValue: (adminWorkflowConfig = {
@@ -253,7 +270,12 @@ describe('SlbService', () => {
     });
 
     it('allows a PMU user to read any ULB (its Overview is the MoHUA dashboard)', async () => {
-      const pmuUser = { _id: new Types.ObjectId().toString(), role: 'MOHUA_PMU', scope: Scope.PMU, xviFcSubrole: 'viewer' };
+      const pmuUser = {
+        _id: new Types.ObjectId().toString(),
+        role: 'MOHUA_PMU',
+        scope: Scope.PMU,
+        xviFcSubrole: 'viewer',
+      };
       await expect(
         service.assertCanReadSlb(pmuUser as unknown as AuthUser, otherUlbOid.toString()),
       ).resolves.toBeUndefined();
@@ -391,7 +413,12 @@ describe('SlbService', () => {
         (slbFormJsonConfig.loadFields as jest.Mock).mockResolvedValue([]);
         yearAccessService.isFormExempt.mockResolvedValue(true);
 
-        const stub = { _id: docOid, currentFormStatus: FORM_STATUS.EXEMPTED_ACKNOWLEDGED, isExemptionStub: true, data: {} };
+        const stub = {
+          _id: docOid,
+          currentFormStatus: FORM_STATUS.EXEMPTED_ACKNOWLEDGED,
+          isExemptionStub: true,
+          data: {},
+        };
         formModel.findOne
           .mockReturnValueOnce(q(null)) // first read: no record yet
           .mockReturnValueOnce(q(stub)); // re-read after upsert
@@ -401,11 +428,16 @@ describe('SlbService', () => {
         expect(formModel.findOneAndUpdate).toHaveBeenCalledWith(
           expect.objectContaining({ ulb: ulbOid, year: yearOid }),
           expect.objectContaining({
-            $setOnInsert: expect.objectContaining({ currentFormStatus: FORM_STATUS.EXEMPTED_ACKNOWLEDGED, isExemptionStub: true }),
+            $setOnInsert: expect.objectContaining({
+              currentFormStatus: FORM_STATUS.EXEMPTED_ACKNOWLEDGED,
+              isExemptionStub: true,
+            }),
           }),
           { upsert: true },
         );
-        expect((result.data as { currentFormStatus: number }).currentFormStatus).toBe(FORM_STATUS.EXEMPTED_ACKNOWLEDGED);
+        expect((result.data as { currentFormStatus: number }).currentFormStatus).toBe(
+          FORM_STATUS.EXEMPTED_ACKNOWLEDGED,
+        );
       });
 
       it('never writes a stub for the Portal Admin, who only views (an exempt ULB shows Not Started)', async () => {
@@ -429,7 +461,12 @@ describe('SlbService', () => {
       });
 
       describe('undoing an exemption (existing stub, no longer exempt)', () => {
-        const stub = { _id: docOid, currentFormStatus: FORM_STATUS.EXEMPTED_ACKNOWLEDGED, isExemptionStub: true, data: {} };
+        const stub = {
+          _id: docOid,
+          currentFormStatus: FORM_STATUS.EXEMPTED_ACKNOWLEDGED,
+          isExemptionStub: true,
+          data: {},
+        };
 
         it('is a no-op when still exempt - the stub is returned unchanged', async () => {
           (slbFormJsonConfig.loadFields as jest.Mock).mockResolvedValue([]);
@@ -439,7 +476,9 @@ describe('SlbService', () => {
           const result = await service.getForm(ulbOid.toString(), yearOid.toString(), ulbUser(ulbOid));
 
           expect(formModel.deleteOne).not.toHaveBeenCalled();
-          expect((result.data as { currentFormStatus: number }).currentFormStatus).toBe(FORM_STATUS.EXEMPTED_ACKNOWLEDGED);
+          expect((result.data as { currentFormStatus: number }).currentFormStatus).toBe(
+            FORM_STATUS.EXEMPTED_ACKNOWLEDGED,
+          );
         });
 
         it('deletes the stub (filtered on isExemptionStub:true) when the admin has undone the exemption', async () => {
@@ -479,9 +518,9 @@ describe('SlbService', () => {
 
   describe('assertCanSubmitSlb', () => {
     it('rejects a ULB viewer from submitting', async () => {
-      await expect(
-        service.assertCanSubmitSlb(ulbUser(ulbOid, AccessLevel.VIEWER), ulbOid.toString()),
-      ).rejects.toThrow(ForbiddenException);
+      await expect(service.assertCanSubmitSlb(ulbUser(ulbOid, AccessLevel.VIEWER), ulbOid.toString())).rejects.toThrow(
+        ForbiddenException,
+      );
     });
 
     it('rejects STATE users from submitting', async () => {
@@ -572,13 +611,13 @@ describe('SlbService', () => {
       formModel.findOne.mockReturnValue(q({ _id: docOid, currentFormStatus: FORM_STATUS.IN_PROGRESS }));
       formModel.findOneAndUpdate.mockReturnValue(q(null));
 
-      await expect(service.saveDraft(validDto, ulbUser(ulbOid))).rejects.toThrow(BadRequestException);
+      await expectFormConflict(service.saveDraft(validDto, ulbUser(ulbOid)));
     });
 
     it('turns a duplicate key (two first saves at once) into a conflict, not a 500', async () => {
       formModel.create.mockRejectedValueOnce(Object.assign(new Error('E11000 duplicate key'), { code: 11000 }));
 
-      await expect(service.saveDraft(validDto, ulbUser(ulbOid))).rejects.toThrow(BadRequestException);
+      await expectFormConflict(service.saveDraft(validDto, ulbUser(ulbOid)));
     });
 
     it('strips the requiredTrue validator before validating, so an unchecked confirmation checkbox does not block a draft', async () => {
@@ -651,7 +690,7 @@ describe('SlbService', () => {
       conflict['exec'] = jest.fn().mockRejectedValue(Object.assign(new Error('WriteConflict'), { code: 112 }));
       formModel.findOneAndUpdate.mockReturnValue(conflict);
 
-      await expect(service.finalSubmit(validDto, ulbUser(ulbOid))).rejects.toThrow(BadRequestException);
+      await expectFormConflict(service.finalSubmit(validDto, ulbUser(ulbOid)));
       expect(session.abortTransaction).toHaveBeenCalled();
       expect(logModel.create).not.toHaveBeenCalled();
     });
@@ -659,7 +698,7 @@ describe('SlbService', () => {
     it('turns a duplicate key (two first submits at once) into a conflict, not a 500', async () => {
       formModel.create.mockRejectedValueOnce(Object.assign(new Error('E11000 duplicate key'), { code: 11000 }));
 
-      await expect(service.finalSubmit(validDto, ulbUser(ulbOid))).rejects.toThrow(BadRequestException);
+      await expectFormConflict(service.finalSubmit(validDto, ulbUser(ulbOid)));
       expect(session.abortTransaction).toHaveBeenCalled();
       expect(logModel.create).not.toHaveBeenCalled();
     });
@@ -668,16 +707,14 @@ describe('SlbService', () => {
       formModel.findOne.mockReturnValue(q({ _id: docOid, currentFormStatus: FORM_STATUS.RETURNED_BY_STATE }));
       formModel.findOneAndUpdate.mockReturnValue(q(null));
 
-      await expect(service.finalSubmit(validDto, ulbUser(ulbOid))).rejects.toThrow(BadRequestException);
+      await expectFormConflict(service.finalSubmit(validDto, ulbUser(ulbOid)));
       expect(logModel.create).not.toHaveBeenCalled();
       expect(session.abortTransaction).toHaveBeenCalled();
       expect(session.commitTransaction).not.toHaveBeenCalled();
     });
 
     it('blocks re-submission when status does not allow it', async () => {
-      formModel.findOne.mockReturnValue(
-        q({ _id: docOid, currentFormStatus: FORM_STATUS.APPROVED_BY_STATE }),
-      );
+      formModel.findOne.mockReturnValue(q({ _id: docOid, currentFormStatus: FORM_STATUS.APPROVED_BY_STATE }));
 
       await expect(service.finalSubmit(validDto, ulbUser(ulbOid))).rejects.toThrow(ForbiddenException);
     });
@@ -687,10 +724,11 @@ describe('SlbService', () => {
 
       const fieldsPassed = (validator.validateFinalSubmitAndBuildPayload as jest.Mock).mock.calls[0][0];
       const checkboxField = fieldsPassed.find((f: { key: string }) => f.key === 'checkboxConfirmation');
-      expect(checkboxField.validations).toEqual([{ name: 'requiredTrue', validator: null, message: 'You must confirm.' }]);
+      expect(checkboxField.validations).toEqual([
+        { name: 'requiredTrue', validator: null, message: 'You must confirm.' },
+      ]);
     });
   });
-
 
   describe('listUlbSlbForms', () => {
     const baseDto = { designYearId: yearOid.toString(), page: 1, pageSize: 20 };
@@ -700,7 +738,7 @@ describe('SlbService', () => {
       expect(submissionsList.list).not.toHaveBeenCalled();
     });
 
-    it("scopes a STATE user to their own state, whatever stateId they send", async () => {
+    it('scopes a STATE user to their own state, whatever stateId they send', async () => {
       const other = new Types.ObjectId();
 
       const result = await service.listUlbSlbForms(
