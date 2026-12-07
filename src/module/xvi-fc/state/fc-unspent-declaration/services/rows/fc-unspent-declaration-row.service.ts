@@ -166,7 +166,7 @@ export class FcUnspentDeclarationRowService {
           {
             field: `${path}.ulbId`,
             code: 'noAllocation',
-            message: 'No positive Devolution allocation found for this ULB.',
+            message: 'No positive ULB-wise allocation found for this ULB.',
           },
         ];
         return;

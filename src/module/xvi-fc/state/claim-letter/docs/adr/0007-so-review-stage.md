@@ -50,6 +50,9 @@ collection, in the same transaction, for exactly the documents the conditional w
 `SO_RETURN` on the State forms and the Elected Body / FC Unspent rows, a MOHUA-stage `APPROVED` / `RETURNED` on the
 ULB forms. SLB is deemed approved and keeps no history; Devolution rows have no history collection.
 
+Update 2026-11-26: SLB now has a log (`xvifc_slb_form_logs`), so its SO moves are written there too, with the status
+each form moved from and SLB's configured labels (admin/form-actions ADR 0001). The rest of this decision stands.
+
 **Emails on return only.** After the return commits, every verified State user gets one email listing what was
 returned, and each ULB whose own forms were reopened gets one (Nodal Officer, else the accountant contact)
 through `FormReturnedNotificationService.notifyClaimLetterReturned`. A failed email never undoes the return.
