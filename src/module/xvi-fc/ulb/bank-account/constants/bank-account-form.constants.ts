@@ -3,12 +3,72 @@ import {
   ALLOWED_BANK_ACCOUNT_PROOF_MIME_TYPES,
   MAX_BANK_ACCOUNT_PROOF_FILE_SIZE_KB,
   IFSC_REGEX,
+  PFMS_AGENCY_NAME_MAX_LENGTH,
+  PFMS_CODE_MAX_LENGTH,
 } from '../dto/submit-xvi-fc-bank-account.dto';
 
 /** formId for the bank-account (PFMS) formJson document — see the formId registry in
  *  src/master/form-json-config/CLAUDE.md (22 SFC, 23 EULB, 24 Devolution, 25 FC Unspent,
  *  26 Claim Letter, 30/31 Annual Account, 32 SLB, 33 this form). */
 export const BANK_ACCOUNT_FORM_ID = 33;
+
+/** The bank-account fields shown in the right-hand column next to the PFMS agency fields (TS-1442). */
+export const BANK_ACCOUNT_END_COLUMN_KEYS = ['ifscCode', 'accountNumber', 'confirmAccountNumber'] as const;
+
+/**
+ * PFMS agency details (TS-1442), at the top of the form in the left-hand column. The PFMS SOP asks for them; the ULB's
+ * Agency Data Administrator sees them on PFMS. Added to existing formjsons by scripts/add-xvifc-pfms-agency-fields.ts.
+ */
+export const PFMS_AGENCY_FIELDS: FieldConfig[] = [
+  {
+    key: 'agencyUniqueId',
+    label: 'Agency Unique ID',
+    formFieldType: 'text',
+    required: true,
+    column: 'start',
+    textTransform: 'upperNoSpaces',
+    placeholder: 'As shown on PFMS',
+    hintText:
+      'PFMS gives this code when it registers your ULB as an agency. Your Agency Data Administrator can see it on PFMS.',
+    validations: [
+      { name: 'required', validator: null, message: 'Agency Unique ID is required.' },
+      { name: 'maxlength', validator: PFMS_CODE_MAX_LENGTH, message: `Maximum ${PFMS_CODE_MAX_LENGTH} characters.` },
+      { name: 'api', validator: null, message: '' },
+    ],
+  },
+  {
+    key: 'agencyName',
+    label: 'Agency Name',
+    formFieldType: 'text',
+    required: true,
+    column: 'start',
+    placeholder: 'As shown on PFMS',
+    validations: [
+      { name: 'required', validator: null, message: 'Agency Name is required.' },
+      {
+        name: 'maxlength',
+        validator: PFMS_AGENCY_NAME_MAX_LENGTH,
+        message: `Maximum ${PFMS_AGENCY_NAME_MAX_LENGTH} characters.`,
+      },
+      { name: 'api', validator: null, message: '' },
+    ],
+  },
+  {
+    key: 'slsCode',
+    label: 'SLS Code mapped to',
+    formFieldType: 'text',
+    required: true,
+    column: 'start',
+    textTransform: 'upperNoSpaces',
+    placeholder: 'As shown on PFMS',
+    hintText: "Ask your State DMA for this code. It is the State's SLS Code for XVI-FC grants on PFMS.",
+    validations: [
+      { name: 'required', validator: null, message: 'SLS Code is required.' },
+      { name: 'maxlength', validator: PFMS_CODE_MAX_LENGTH, message: `Maximum ${PFMS_CODE_MAX_LENGTH} characters.` },
+      { name: 'api', validator: null, message: '' },
+    ],
+  },
+];
 
 /**
  * Field list for the bank-account form, config-driven the same way SLB's `DEFAULT_SLB_FIELDS`
@@ -24,11 +84,13 @@ export const BANK_ACCOUNT_FORM_ID = 33;
  * validation-message display — see `DynamicFormService.toFormGroup()`.
  */
 export const DEFAULT_BANK_ACCOUNT_FIELDS: FieldConfig[] = [
+  ...PFMS_AGENCY_FIELDS,
   {
     key: 'ifscCode',
     label: 'IFSC Code',
     formFieldType: 'text',
     required: true,
+    column: 'end',
     placeholder: 'e.g. SBIN0001234',
     validations: [
       { name: 'required', validator: null, message: 'IFSC code is required.' },
@@ -104,6 +166,7 @@ export const DEFAULT_BANK_ACCOUNT_FIELDS: FieldConfig[] = [
     label: 'Account Number',
     formFieldType: 'text',
     required: true,
+    column: 'end',
     digitsOnly: true,
     validations: [
       { name: 'required', validator: null, message: 'Account number is required.' },
@@ -122,6 +185,7 @@ export const DEFAULT_BANK_ACCOUNT_FIELDS: FieldConfig[] = [
     label: 'Confirm Account Number',
     formFieldType: 'text',
     required: true,
+    column: 'end',
     matchesField: 'accountNumber',
     digitsOnly: true,
     validations: [

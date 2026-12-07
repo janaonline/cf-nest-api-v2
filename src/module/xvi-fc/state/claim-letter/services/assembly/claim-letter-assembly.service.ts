@@ -1068,10 +1068,27 @@ export class ClaimLetterAssemblyService {
     yearOid: Types.ObjectId,
     installment: number,
   ): Promise<void> {
-    const [freshGate, freshAllocations] = await Promise.all([
+    // ULB-level eligibility too: this runs after the locks are committed, and a lock blocks any later return of a
+    // ULB form (e.g. the Portal Admin's SLB return), so a return that landed before the locks shows up here.
+    const [freshGate, freshAllocations, freshUlbLevel] = await Promise.all([
       this.eligibilityService.evaluateStateLevelGate(String(stateOid), String(yearOid), installment as 1 | 2),
       this.eligibilityService.resolveDevolutionAllocations(String(stateOid), String(yearOid), installment as 1 | 2),
+      this.eligibilityService.resolveUlbLevelEligibility(
+        String(stateOid),
+        String(yearOid),
+        installment as 1 | 2,
+        built.children.map((c) => c.ulbId),
+      ),
     ]);
+
+    const noLongerEligible = built.children.find((c) => freshUlbLevel.perUlbEligible.get(c.ulbId) === false);
+    if (noLongerEligible) {
+      this.logger.warn(
+        `Claim-letter build aborted: ULB ${noLongerEligible.ulbId} is no longer eligible mid-assembly ` +
+          `(state=${String(stateOid)}, year=${String(yearOid)}, installment=${installment}).`,
+      );
+      throw new ConflictException('Eligibility changed during assembly. Please retry.');
+    }
 
     if (freshGate.passed !== built.gatePassed) {
       this.logger.warn(
