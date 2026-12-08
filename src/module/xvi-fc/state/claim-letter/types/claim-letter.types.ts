@@ -98,12 +98,14 @@ export interface ClaimLetterEligibilitySummary {
     eligible: number;
     total: number;
   };
-  /** Expected ULBs in no batch, eligible or not; the final batch cannot be submitted while any remain. */
+  /** Expected ULBs in no letter, eligible or not; once every place is taken, the last draft (no other draft open)
+   *  can't be submitted while any remain (ADR 0009), or only with the State's confirmation when the rule is off. */
   remainingUlbCount: number;
-  /** The one active batch (ADR 0004); null when a new claim can start. */
-  activeBatchNumber: number | null;
   /** formjson 26 `meta.claimAmountEditable`; off means each ULB's claim is its allocation (ADR 0006). */
   claimAmountEditable: boolean;
+  /** formjson 26 `meta.lastLetterNeedsAllUlbs` (on unless `false`): false lets the last draft leave ULBs out once the
+   *  State confirms (ADR 0010). */
+  lastLetterNeedsAllUlbs: boolean;
 }
 
 /** Lean sibling of ClaimLetterEligibilitySummary for the create/edit page (no gate or ULB-level evaluation). */
@@ -112,18 +114,23 @@ export interface ClaimLetterClaimContext {
   expectedUlbCount: number;
   batchSlotsUsed: number;
   batchSlotsMax: number;
+  /** Open drafts now; a new letter that takes the last place with none open is the last draft (ADR 0009). */
+  openDraftCount: number;
   nextBatchNumber: ClaimLetterBatchNumber | null;
   financialOverview: ClaimLetterFinancialOverview;
   remainingUlbCount: number;
   /** As in ClaimLetterEligibilitySummary. */
   claimAmountEditable: boolean;
+  /** As in ClaimLetterEligibilitySummary. */
+  lastLetterNeedsAllUlbs: boolean;
   /** Claimed-vs-allocated band from formjson meta, with code fallbacks (ClaimLetterFormJsonService);
    *  applies only while claimAmountEditable is on. */
   varianceLowerPercent: number;
   varianceUpperPercent: number;
-  /** PREPARE_GRANT_LETTERS and no active batch; stands in for permissions.canEdit before a batch exists. */
+  /** PREPARE_GRANT_LETTERS and a free place under the letter cap; stands in for permissions.canEdit before a
+   *  letter exists. */
   canCreate: boolean;
-  /** Set when an active batch is what makes canCreate false. */
+  /** Set when every place is taken (formjson 26 `meta.maxClaimLetters`), for a user with PREPARE_GRANT_LETTERS only. */
   createBlockedReason: string | null;
 }
 
@@ -143,7 +150,8 @@ export interface ClaimLetterBatchSummary {
   ulbCount: number;
   isAbandoned: boolean;
   hasSignedFile: boolean;
-  /** null: no final claim letter to show (no signed letter yet, abandoned, or blocked by another batch). */
+  /** null: no final claim letter to show (no signed letter yet, or abandoned). Only getDetail also clears it while a
+   *  State-level condition fails; history doesn't read the State gate and can still show DRAFT. */
   finalClaimLetterStage: ClaimLetterFinalStage | null;
   financialSummary: ClaimLetterFinancialSummaryDisplay;
   /** Sent back as `expectedRevision` on `PATCH .../draft`. */
@@ -153,8 +161,12 @@ export interface ClaimLetterBatchSummary {
   supersedes: string | null;
   supersededBy: string | null;
   createdAt: Date;
+  /** Mongo's last write to the letter; History sorts by it and shows it as "Last activity". */
+  updatedAt: Date;
   /** The SO's (or MoHUA's) remark when the letter was returned; null otherwise. */
   mohuaRemarks: string | null;
+  /** Set when the letter was returned because another letter's State form was returned (ADR 0009). */
+  returnedWithNote: string | null;
   /** getDetail only: formjson 26 fields except the letter details (GET .../letter-details has those). */
   questions?: FieldConfig[];
   /** getDetail only. */
@@ -173,9 +185,37 @@ export interface ClaimLetterBatchSummary {
   /** getDetail only: State forms whose Entire State exemption request is still under MoHUA review
    *  (Submit confirm); empty once it is no longer a draft. */
   stateExemptionsUnderReview?: string[];
-  /** Another batch is active (ADR 0004): preview, download, letter details and submit are blocked.
-   *  Populated by `getDetail` and `listHistory`. */
-  blockedByBatchNumber?: number | null;
+  /** getDetail only, drafts: a State-level condition fails, so the detail hides letter details and preview, the
+   *  signed-letter upload, the final claim letter and submit. The API refuses the .docx, the upload and submit while
+   *  the fresh gate fails; the final-PDF GETs are a cache and still answer (ADR 0009). */
   blockedReason?: string | null;
+  /** getDetail only, drafts: banner after another letter's State form return, or while State conditions fail. */
+  stateFormNotice?: string | null;
+  /** getDetail only, drafts: every place is taken and no other draft is open, so every ULB must be in a letter
+   *  before this one can be submitted (the last-draft rule, ADR 0009), unless `lastLetterNeedsAllUlbs` is off. */
+  isLastPlace?: boolean;
+  /** getDetail only, the last draft: expected ULBs in no letter, read with `isLastPlace`; null otherwise. */
+  remainingUlbCount?: number | null;
+  /** getDetail only: as in ClaimLetterEligibilitySummary. Off, the last draft submits with
+   *  `confirmedUlbsLeftOut`, the `remainingUlbCount` the State was warned about (ADR 0010). */
+  lastLetterNeedsAllUlbs?: boolean;
+  /** getDetail only, a letter the SO returned itself: what went back. null otherwise, also for a letter returned
+   *  with another letter's State form (`returnedWithNote` explains that one). */
+  returnSummary?: ClaimLetterReturnSummary | null;
   permissions: ClaimLetterPermissions;
+}
+
+/** What a return reopened, for the State's returned-letter box and red ULB rows. */
+export interface ClaimLetterReturnSummary {
+  /** State forms reopened; `ulbCount` > 0 when the form went back through its ULB rows. */
+  stateForms: { formId: number; name: string; ulbCount: number }[];
+  /** Returned ULBs, by name: the forms (or exemptions) reopened and the SO's remark. */
+  ulbs: ClaimLetterReturnedUlb[];
+}
+
+export interface ClaimLetterReturnedUlb {
+  ulbId: string;
+  ulbName: string;
+  items: string[];
+  remark: string | null;
 }
