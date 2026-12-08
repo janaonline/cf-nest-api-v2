@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Logger, NotFoundException } from '@nestjs/common';
 import { Types } from 'mongoose';
 import { FORM_STATUS, getFormStatusLabel } from 'src/common/constants/form-status.constants';
 import type { AuthUser } from 'src/module/auth/auth-user.interface';
@@ -497,6 +497,51 @@ describe('AdminFormActionsService', () => {
           'Could not be changed because of a server error. Please try again.',
         );
         expect((mocks.notifyUlbBulk.mock.calls[0] as [AdminFormRecord[]])[0]).toEqual([]);
+      });
+
+      it('reports a busy State guard (a claim letter or undo at the same moment) as changed together, not a server error', async () => {
+        const a1 = recordFor(newUlb());
+        const b1 = recordFor(newUlb(), { stateId: stateB });
+        mocks.findRecords
+          .mockResolvedValueOnce(mapOf([a1, b1]))
+          .mockResolvedValueOnce(mapOf([a1]))
+          .mockResolvedValueOnce(mapOf([b1]));
+        // The guard turns its write conflict into a ConflictException.
+        claimGuard.touchClaimUndoGuard.mockRejectedValueOnce(
+          new ConflictException('This state is being updated by another action. Please try again.'),
+        );
+        const logError = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+
+        const { data } = await service.performBulk(
+          32,
+          yearId,
+          bulkDto([String(a1.ulbId), String(b1.ulbId)]),
+          admin,
+          req,
+        );
+
+        expect(errorOf(data?.results, String(a1.ulbId))).toBe(
+          'This form changed at the same moment. Please try again.',
+        );
+        // Only that State's chunk rolled back; the other State's still committed.
+        expect(data?.results.find((r) => r.ulbId === String(b1.ulbId))?.success).toBe(true);
+        expect(session.abortTransaction).toHaveBeenCalledTimes(1);
+        expect(logError).not.toHaveBeenCalled();
+        logError.mockRestore();
+      });
+
+      it('keeps the batchId and outcomes when the name lookup fails after the chunks committed', async () => {
+        const a1 = recordFor(newUlb());
+        mocks.findRecords.mockResolvedValueOnce(mapOf([a1])).mockResolvedValueOnce(mapOf([a1]));
+        ulbModel.find.mockReturnValue({ lean: () => ({ exec: () => Promise.reject(new Error('socket closed')) }) });
+        const logWarn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+        const { data } = await service.performBulk(32, yearId, bulkDto([String(a1.ulbId)]), admin, req);
+
+        expect(data?.batchId).toEqual(expect.any(String));
+        expect(data?.results).toEqual([{ ulbId: String(a1.ulbId), ulbName: '', success: true }]);
+        expect(logWarn).toHaveBeenCalledTimes(1);
+        logWarn.mockRestore();
       });
 
       it('400s a remark outside the configured length before reading or writing anything', async () => {
