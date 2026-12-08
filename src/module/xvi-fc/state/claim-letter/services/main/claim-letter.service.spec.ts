@@ -6,7 +6,6 @@ import { ClaimLetterService } from './claim-letter.service';
 import { ClaimLetterEligibilityService } from '../eligibility/claim-letter-eligibility.service';
 import { ClaimLetterFormJsonService } from '../form-json/claim-letter-form-json.service';
 import { ClaimLetterLetterDetailsService } from '../letter-details/claim-letter-letter-details.service';
-import { ClaimLetterFormStatusService } from '../form-status/claim-letter-form-status.service';
 import { ClaimLetterHistoryService } from '../history/claim-letter-history.service';
 import { PmuUndoEligibilityService } from 'src/module/xvi-fc/common/services/pmu-undo-eligibility.service';
 import { CLAIM_LETTER_BUSY_MESSAGE } from '../../helpers/claim-letter-concurrency.helpers';
@@ -70,7 +69,6 @@ describe('ClaimLetterService', () => {
     findById: jest.Mock;
   };
   let stateModel: { findById: jest.Mock };
-  let formStatusService: { assertStateFormsStillReady: jest.Mock };
   let undoEligibility: { touchClaimUndoGuard: jest.Mock };
   let historyService: { findLatestRejection: jest.Mock };
   let batchUlbModel: { find: jest.Mock };
@@ -106,7 +104,7 @@ describe('ClaimLetterService', () => {
       evaluateStateLevelGate: jest.fn().mockResolvedValue({ passed: true, sources: [] }),
       resolveUlbLevelEligibility: jest.fn().mockResolvedValue({ perUlbEligible: new Map() }),
       countBatchUlbsWithExemptionUnderReview: jest.fn().mockResolvedValue(0),
-      assertStateConditionsMet: jest.fn().mockResolvedValue(undefined),
+      assertStateConditionsMet: jest.fn().mockResolvedValue({ passed: true, sources: [] }),
     };
     expectedUlbSetService = { resolve: jest.fn() };
     fileInfoNormalizer = {
@@ -149,7 +147,6 @@ describe('ClaimLetterService', () => {
       findById: jest.fn(),
     };
     stateModel = { findById: jest.fn().mockReturnValue(q({ name: 'Test State' })) };
-    formStatusService = { assertStateFormsStillReady: jest.fn().mockResolvedValue(undefined) };
     undoEligibility = { touchClaimUndoGuard: jest.fn().mockResolvedValue(undefined) };
     historyService = { findLatestRejection: jest.fn().mockResolvedValue(null) };
     batchUlbModel = { find: jest.fn().mockReturnValue(q([])) };
@@ -170,7 +167,6 @@ describe('ClaimLetterService', () => {
         { provide: FileInfoNormalizerService, useValue: fileInfoNormalizer },
         { provide: ClaimLetterFormJsonService, useValue: formJsonConfigService },
         { provide: ClaimLetterLetterDetailsService, useValue: letterDetailsService },
-        { provide: ClaimLetterFormStatusService, useValue: formStatusService },
         { provide: PmuUndoEligibilityService, useValue: undoEligibility },
         { provide: ClaimLetterHistoryService, useValue: historyService },
         { provide: getConnectionToken(), useValue: connection },
@@ -977,6 +973,11 @@ describe('ClaimLetterService', () => {
         ...extra,
       });
       const adminUser: AuthUser = { ...stateUser, xviFcSubrole: 'admin' };
+      /** A failing gate, cached and confirmed fresh: a cached failure alone is re-checked before it hides anything. */
+      const failingGate = (gate: { passed: boolean; sources: unknown[] }) => {
+        eligibilityService.evaluateStateLevelGateForDisplay.mockResolvedValue(gate);
+        eligibilityService.evaluateStateLevelGate.mockResolvedValue(gate);
+      };
 
       beforeEach(() => {
         formJsonConfigService.loadFormConfig.mockResolvedValue({
@@ -991,7 +992,7 @@ describe('ClaimLetterService', () => {
 
       it('hides the letter sections and turns off submit while a State-level condition fails', async () => {
         batchModel.findOne.mockReturnValue(q(draft()));
-        eligibilityService.evaluateStateLevelGateForDisplay.mockResolvedValue({
+        failingGate({
           passed: false,
           sources: [{ formType: 'SFC_STATUS', displayLabel: 'SFC Status', result: 'FAILED' }],
         });
@@ -1009,6 +1010,20 @@ describe('ClaimLetterService', () => {
         expect(content?.actions?.every((a) => a.visible === false)).toBe(true);
       });
 
+      it('shows the actions at once when a cached failure no longer holds fresh (a form just verified)', async () => {
+        batchModel.findOne.mockReturnValue(q(draft()));
+        eligibilityService.evaluateStateLevelGateForDisplay.mockResolvedValue({
+          passed: false,
+          sources: [{ formType: 'SFC_STATUS', displayLabel: 'SFC Status', result: 'FAILED' }],
+        });
+        eligibilityService.evaluateStateLevelGate.mockResolvedValue({ passed: true, sources: [] });
+
+        const { data } = await service.getDetail(draftId.toString(), adminUser);
+
+        expect(data?.blockedReason).toBeNull();
+        expect(eligibilityService.evaluateStateLevelGate).toHaveBeenCalledTimes(1);
+      });
+
       it('names the letter the State form came back with while it is being corrected', async () => {
         batchModel.findOne.mockReturnValue(
           q(
@@ -1022,7 +1037,7 @@ describe('ClaimLetterService', () => {
             }),
           ),
         );
-        eligibilityService.evaluateStateLevelGateForDisplay.mockResolvedValue({
+        failingGate({
           passed: false,
           sources: [{ formType: 'SFC_STATUS', displayLabel: 'SFC Status', result: 'FAILED' }],
         });
@@ -1073,7 +1088,7 @@ describe('ClaimLetterService', () => {
             }),
           ),
         );
-        eligibilityService.evaluateStateLevelGateForDisplay.mockResolvedValue({
+        failingGate({
           passed: false,
           sources: [
             { formId: 22, formType: 'SFC_STATUS', displayLabel: 'SFC Status', result: 'PASSED' },
@@ -1105,7 +1120,7 @@ describe('ClaimLetterService', () => {
             }),
           ),
         );
-        eligibilityService.evaluateStateLevelGateForDisplay.mockResolvedValue({
+        failingGate({
           passed: false,
           sources: [{ formId: 22, formType: 'SFC_STATUS', displayLabel: 'SFC Status', result: 'FAILED' }],
         });
@@ -1280,23 +1295,20 @@ describe('ClaimLetterService', () => {
         const { data } = await service.getDetail(claimLetterId.toString(), stateUser);
 
         expect(historyService.findLatestRejection).toHaveBeenCalledWith(claimLetterId);
+        // Found by the history's own ULBs, not by their current SO mark.
         expect(batchUlbModel.find).toHaveBeenCalledWith({
           claimLetter: claimLetterId,
-          'soDecision.status': 'RETURNED',
+          ulbId: { $in: [mathura, agra] },
         });
+        // The remarks are the ones the return recorded on its refs.
         expect(data!.returnSummary).toEqual({
           stateForms: [
             { formId: 22, name: 'SFC Status', ulbCount: 0 },
             { formId: 23, name: 'Elected Body Status', ulbCount: 1 },
           ],
           ulbs: [
-            { ulbId: String(agra), ulbName: 'Agra', items: ['Elected Body Status'], remark: null },
-            {
-              ulbId: String(mathura),
-              ulbName: 'Mathura',
-              items: ['Annual Accounts (Audited)'],
-              remark: 'Audit report missing',
-            },
+            { ulbId: String(agra), ulbName: 'Agra', items: ['Elected Body Status'], remark: 'Row' },
+            { ulbId: String(mathura), ulbName: 'Mathura', items: ['Annual Accounts (Audited)'], remark: 'Audit' },
           ],
         });
       });
@@ -1576,12 +1588,17 @@ describe('ClaimLetterService', () => {
       expect(filter['stateFormReturnNotice.at']).toBe(at);
     });
 
-    it('takes the per-State guard and re-checks its State forms inside the transaction, before the write', async () => {
+    it('takes the per-State guard, then checks the State gate fresh, inside the transaction, before the write', async () => {
       const order: string[] = [];
       const parentId = new Types.ObjectId();
-      batchModel.findOne.mockReturnValue(q({ _id: parentId, state: stateId, year: yearId, currentFormStatus: 2 }));
+      batchModel.findOne.mockReturnValue(
+        q({ _id: parentId, state: stateId, year: yearId, installment: 1, currentFormStatus: 2 }),
+      );
       undoEligibility.touchClaimUndoGuard.mockImplementation(() => order.push('guard'));
-      formStatusService.assertStateFormsStillReady.mockImplementation(() => order.push('state forms'));
+      eligibilityService.assertStateConditionsMet.mockImplementation(() => {
+        order.push('gate');
+        return Promise.resolve({ passed: true, sources: [] });
+      });
       batchModel.findOneAndUpdate.mockImplementation(() => {
         order.push('write');
         return q({ _id: parentId, state: stateId, currentFormStatus: 2, financialSummary, createdAt: new Date() });
@@ -1589,17 +1606,18 @@ describe('ClaimLetterService', () => {
 
       await service.uploadSignedFile(String(parentId), fileRef, stateUser);
 
-      expect(order).toEqual(['guard', 'state forms', 'write']);
+      expect(order).toEqual(['guard', 'gate', 'write']);
       expect(undoEligibility.touchClaimUndoGuard).toHaveBeenCalledWith(stateId, yearId, session);
-      expect(formStatusService.assertStateFormsStillReady).toHaveBeenCalledWith(parentId, session);
+      expect(eligibilityService.assertStateConditionsMet).toHaveBeenCalledTimes(1);
       const [, , options] = batchModel.findOneAndUpdate.mock.calls[0] as [unknown, unknown, { session: unknown }];
       expect(options.session).toBe(session);
       expect(session.commitTransaction).toHaveBeenCalled();
       expect(session.endSession).toHaveBeenCalled();
     });
 
-    it('writes nothing when an SO return reopened a State form after the gate check, even if the notice still matches', async () => {
-      // A second return leaves a "signed letter removed" notice as it was, so only this re-check catches it.
+    it('writes nothing, and keeps the notice, when a return that only rejected the State exemption came first', async () => {
+      // That return leaves an older "signed letter removed" notice as it was, so the notice pin would still match:
+      // the fresh gate after the guard is what catches it.
       batchModel.findOne.mockReturnValue(
         q({
           _id: 'x',
@@ -1609,11 +1627,11 @@ describe('ClaimLetterService', () => {
           stateFormReturnNotice: { at: new Date('2026-11-19T10:00:00Z'), signedFileRemoved: true },
         }),
       );
-      formStatusService.assertStateFormsStillReady.mockRejectedValue(
-        new ConflictException('A State form changed while you were working on this letter. Reload and try again.'),
+      eligibilityService.assertStateConditionsMet.mockRejectedValue(
+        new ConflictException('SFC Status is not verified yet.'),
       );
 
-      await expect(service.uploadSignedFile('x', fileRef, stateUser)).rejects.toThrow('A State form changed');
+      await expect(service.uploadSignedFile('x', fileRef, stateUser)).rejects.toThrow('SFC Status is not verified');
       expect(batchModel.findOneAndUpdate).not.toHaveBeenCalled();
       expect(session.abortTransaction).toHaveBeenCalled();
       expect(session.endSession).toHaveBeenCalled();
@@ -1632,10 +1650,43 @@ describe('ClaimLetterService', () => {
       expect((err as ConflictException).message).toBe(CLAIM_LETTER_BUSY_MESSAGE);
     });
 
-    it('starts no transaction when the gate check or the same-file check ends the upload first', async () => {
+    it("saves what the State qualifies on now as the letter's State evidence, e.g. an SFC exemption filed later", async () => {
+      // SFC was returned and the State then asked for an SFC exemption: the gate passes on the exemption, so the
+      // upload goes through and the letter carries it for the SO to decide.
+      const exemptionId = new Types.ObjectId();
+      const sfcExempted = {
+        formId: 22,
+        formJsonId: String(new Types.ObjectId()),
+        ruleVersion: 1,
+        formType: 'STATE',
+        formDocumentId: null,
+        result: 'EXEMPTED',
+        exemptionId: String(exemptionId),
+        exemptionStatus: 5,
+        exemptionKind: 'DISCRETIONARY_STATE',
+        reasonCode: 'EXEMPTED',
+      };
+      const failed = { ...sfcExempted, formId: 35, result: 'FAILED', exemptionId: null };
+      eligibilityService.assertStateConditionsMet.mockResolvedValue({ passed: true, sources: [sfcExempted, failed] });
+      batchModel.findOne.mockReturnValue(q({ _id: 'x', state: stateId, year: yearId, currentFormStatus: 2 }));
+      batchModel.findOneAndUpdate.mockReturnValue(
+        q({ _id: 'x', state: stateId, currentFormStatus: 2, financialSummary, createdAt: new Date() }),
+      );
+
+      await service.uploadSignedFile('x', fileRef, stateUser);
+
+      const [, update] = batchModel.findOneAndUpdate.mock.calls[0] as [unknown, { $set: Record<string, unknown> }];
+      expect(update.$set['stateEligibilitySources']).toEqual([
+        expect.objectContaining({ formId: 22, result: 'EXEMPTED', exemptionId, exemptionKind: 'DISCRETIONARY_STATE' }),
+      ]);
+    });
+
+    it('starts no transaction when the same file is uploaded again, and aborts it when the gate fails', async () => {
       batchModel.findOne.mockReturnValue(q({ _id: 'x', state: stateId, currentFormStatus: 2 }));
       eligibilityService.assertStateConditionsMet.mockRejectedValueOnce(new ConflictException('blocked'));
       await expect(service.uploadSignedFile('x', fileRef, stateUser)).rejects.toThrow('blocked');
+      expect(session.abortTransaction).toHaveBeenCalled();
+      connection.startSession.mockClear();
 
       fileInfoNormalizer.normalizeInboundFileInfo.mockReturnValue({ file: undefined, errors: [] });
       await service.uploadSignedFile('x', fileRef, stateUser);

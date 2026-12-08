@@ -503,6 +503,17 @@ describe('ClaimLetterEligibilityService', () => {
       expect(result.passed).toBe(true);
       expect(redis.set).toHaveBeenCalledWith(expect.stringContaining('stateGate'), JSON.stringify(result), 30);
     });
+
+    it('computes it fresh when Redis cannot be read or written', async () => {
+      redis.get.mockRejectedValue(new Error('Redis down'));
+      redis.set.mockRejectedValue(new Error('Redis down'));
+      formJsonService.findEnabledClaimEligibilitySources.mockResolvedValue([devolutionSource()]);
+      evaluatorService.evaluate.mockResolvedValue(evaluationResult());
+
+      await expect(service.evaluateStateLevelGateForDisplay(stateId, designYearId, 1)).resolves.toEqual(
+        expect.objectContaining({ passed: true }),
+      );
+    });
   });
 
   describe('resolveUlbLevelEligibilityForDisplay', () => {

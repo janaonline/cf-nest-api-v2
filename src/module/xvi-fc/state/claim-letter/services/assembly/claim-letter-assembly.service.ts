@@ -20,6 +20,10 @@ import type {
   RowEligibilityEvidence,
 } from 'src/module/xvi-fc/common/types/claim-eligibility.type';
 import {
+  toEligibilitySourceSnapshot,
+  toStateEligibilitySources,
+} from '../../helpers/claim-letter-eligibility-snapshot.helpers';
+import {
   CLAIM_LETTER_CHILD_INSERT_CHUNK_SIZE,
   CLAIM_LETTER_EDIT_LOCK_LEASE_MINUTES,
   CLAIM_LETTER_STALE_BUILD_THRESHOLD_MINUTES,
@@ -716,9 +720,7 @@ export class ClaimLetterAssemblyService {
       requestedUlbIds: selections.map((s) => s.ulbId),
       children,
       gatePassed: gate.passed,
-      stateEligibilitySources: gate.sources
-        .filter((s) => s.result === 'PASSED' || s.result === 'EXEMPTED')
-        .map((s) => this.toEligibilitySourceSnapshot(s)),
+      stateEligibilitySources: toStateEligibilitySources(gate.sources),
       allocationByUlbId,
       maxClaimLetters: formConfig.maxClaimLetters,
     };
@@ -852,30 +854,6 @@ export class ClaimLetterAssemblyService {
   /** Only PASSED/EXEMPTED results get here. PASSED always has its document, so a missing one is an
    *  upstream bug and this fails rather than inventing an id; EXEMPTED may have none (an Entire State
    *  exemption for a form never started). */
-  private toEligibilitySourceSnapshot(result: EligibilityEvaluationResult): Record<string, unknown> {
-    if (!result.formDocumentId && result.result !== 'EXEMPTED') {
-      throw new ConflictException('Cannot snapshot an eligibility result with no source document. Please retry.');
-    }
-    return {
-      formId: result.formId,
-      formJsonId: new Types.ObjectId(result.formJsonId),
-      ruleVersion: result.ruleVersion,
-      formType: result.formType,
-      formDocumentId: result.formDocumentId ? new Types.ObjectId(result.formDocumentId) : null,
-      rowDocumentId: result.rowDocumentId ? new Types.ObjectId(result.rowDocumentId) : null,
-      statusAtEvaluation: result.statusAtEvaluation,
-      rowStatusAtEvaluation: result.rowStatusAtEvaluation ?? null,
-      revision: result.revision ?? null,
-      datasetVersion: result.datasetVersion ?? null,
-      result: result.result,
-      exemptionId: result.exemptionId ? new Types.ObjectId(result.exemptionId) : null,
-      exemptionStatusAtEvaluation: result.exemptionStatus ?? null,
-      exemptionKind: result.exemptionKind ?? null,
-      reasonCode: result.reasonCode,
-      evidence: result.evidence,
-    };
-  }
-
   /** The ULB's own discretionary requests among its entries, once each (one request holds every formId). */
   private appliedExemptionIds(eligibilitySources: Record<string, unknown>[]): Types.ObjectId[] {
     const ids = new Map<string, Types.ObjectId>();
@@ -911,13 +889,13 @@ export class ClaimLetterAssemblyService {
             reasonCode: evidence.bucket === 'EXEMPTED' ? 'ROW_EXEMPTED' : 'ROW_STATUS_ACCEPTED',
           }
         : { ...source, rowDocumentId: null, rowStatusAtEvaluation: null, reasonCode: 'ROW_DEFAULT_NO_ROW' };
-      return this.toEligibilitySourceSnapshot(merged);
+      return toEligibilitySourceSnapshot(merged);
     });
     const formEntries = ulbFormCriteria.map((criterion) => {
       const evidence = criterion.formEvidence.get(ulbId);
       const formDocumentId = evidence?.formDocumentId ?? null;
       const statusAtEvaluation = evidence?.statusAtEvaluation ?? null;
-      return this.toEligibilitySourceSnapshot({
+      return toEligibilitySourceSnapshot({
         formId: criterion.formId,
         formJsonId: criterion.formJsonId,
         ruleVersion: criterion.ruleVersion,

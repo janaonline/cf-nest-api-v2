@@ -1421,7 +1421,11 @@ describe('MohuaClaimLettersService', () => {
         );
         expect(history.recordTransition).toHaveBeenCalledWith(
           expect.objectContaining({
-            rejectedSourceRefs: [{ formId: 23, formDocumentId, rowDocumentId: null, ulbId, remark: 'No election' }],
+            // Flagged as an exemption rejection on the history row itself, so the State's summary never depends on
+            // the ULB's SO mark staying as it was.
+            rejectedSourceRefs: [
+              { formId: 23, formDocumentId, rowDocumentId: null, ulbId, remark: 'No election', exemption: true },
+            ],
           }),
           session,
         );
