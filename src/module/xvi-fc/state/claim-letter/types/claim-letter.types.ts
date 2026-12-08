@@ -185,8 +185,9 @@ export interface ClaimLetterBatchSummary {
   /** getDetail only: State forms whose Entire State exemption request is still under MoHUA review
    *  (Submit confirm); empty once it is no longer a draft. */
   stateExemptionsUnderReview?: string[];
-  /** getDetail only, drafts: a State-level condition fails, so letter details and preview, the signed-letter
-   *  upload, the final claim letter and submit are unavailable (ADR 0009). */
+  /** getDetail only, drafts: a State-level condition fails, so the detail hides letter details and preview, the
+   *  signed-letter upload, the final claim letter and submit. The API refuses the .docx, the upload and submit while
+   *  the fresh gate fails; the final-PDF GETs are a cache and still answer (ADR 0009). */
   blockedReason?: string | null;
   /** getDetail only, drafts: banner after another letter's State form return, or while State conditions fail. */
   stateFormNotice?: string | null;

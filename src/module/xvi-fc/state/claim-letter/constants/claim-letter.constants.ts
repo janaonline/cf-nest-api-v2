@@ -57,6 +57,11 @@ export const CLAIM_LETTER_SIGNED_FILE_MAX_SIZE_KB = 20 * 1024;
 /** 409 for any action on an abandoned batch (preview, .docx, signed-file upload, submit). */
 export const CLAIM_LETTER_ABANDONED_MESSAGE = 'This claim batch was discarded.';
 
+/** Stored on a returned form's history ref when the SO gave no remark (the history requires one); read as none. */
+export const CLAIM_LETTER_RETURN_DEFAULT_REMARK = 'Returned for correction';
+/** The same, for an exemption the return rejected. */
+export const CLAIM_LETTER_EXEMPTION_REJECT_DEFAULT_REMARK = 'Exemption rejected';
+
 /** Generous so no live build is taken for stale; tune from production p99 build time (ADR 0002). */
 export const CLAIM_LETTER_STALE_BUILD_THRESHOLD_MINUTES = 30;
 

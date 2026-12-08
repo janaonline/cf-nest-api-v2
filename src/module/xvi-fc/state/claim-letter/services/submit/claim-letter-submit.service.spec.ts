@@ -451,6 +451,24 @@ describe('ClaimLetterSubmitService', () => {
         expect(batchModel.findOneAndUpdate).not.toHaveBeenCalled();
       });
 
+      it('treats a draft still being built as no other draft, so this one is the last', async () => {
+        // C is mid-build: it holds a place, but its build may fail and be deleted, leaving no draft for the ULBs.
+        batchModel.find.mockImplementation(() =>
+          q([
+            { _id: 'x', currentFormStatus: 2, assemblyStatus: 'READY' },
+            { _id: 'a', currentFormStatus: 15, assemblyStatus: 'READY' },
+            { _id: 'c', currentFormStatus: 2, assemblyStatus: 'BUILDING' },
+          ]),
+        );
+        formJsonService.loadLastLetterRules.mockResolvedValue({ maxClaimLetters: 2, lastLetterNeedsAllUlbs: true });
+        batchModel.findOne.mockReturnValue(q(readyParent));
+        eligibilityService.resolveRemainingUlbIds.mockResolvedValue(['ulb-2']);
+
+        const err = await service.submit('x', stateUser, 'reviewed-key').catch((e: unknown) => e);
+
+        expect(err).toBeInstanceOf(BadRequestException);
+      });
+
       it('submits when the other draft was discarded meanwhile, since that frees a place', async () => {
         batchModel.find.mockReturnValueOnce(q(openLetters(2, 15))).mockReturnValueOnce(q(openLetters(15)));
         batchModel.findOne.mockReturnValue(q(readyParent));

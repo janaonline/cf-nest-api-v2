@@ -76,7 +76,8 @@ src/
 │                        # Board exclusion from 'XVIFC') — consumed by both module/auth (login-time gate)
 │                        # and module/xvi-fc (write-path guards, list/template/count filters). Its
 │                        # ineligible-UlbType-id cache is Redis-backed (RedisService) and purely
-│                        # event-driven — no TTL — cleared only by admin/ulb-types's CRUD (below).
+│                        # event-driven — no TTL — cleared only by admin/ulb-types's CRUD (below). A Redis
+│                        # error is logged and the answer comes from MongoDB, so an outage doesn't block login.
 │                        # `ulb-eligibility.constants.ts` holds the user-facing ineligibility message
 │                        # every call site throws — do not retype the literal string; the frontend
 │                        # (login.component.ts) matches on it verbatim to redirect instead of showing

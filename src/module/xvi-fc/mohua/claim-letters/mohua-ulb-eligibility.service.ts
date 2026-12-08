@@ -181,6 +181,8 @@ export class MohuaUlbEligibilityService {
     if (cached && (!refresh || ageSeconds < MOHUA_ULB_ELIGIBILITY_REFRESH_FLOOR_SECONDS)) return cached;
 
     const generation = await readMohuaUlbEligibilityGeneration(this.redis, key);
+    // Unknown generation: it may be a build from before a clear, so this request neither joins one nor caches.
+    if (generation === undefined) return this.build(stateId, yearId);
     const runKey = `${key}#${generation ?? ''}`;
     let pending = this.builds.get(runKey);
     if (!pending) {
@@ -308,7 +310,8 @@ export class MohuaUlbEligibilityService {
 
   /**
    * The letter holding each ULB: its lock, then the letter. Two queries; returned letters hold no locks. A return or
-   * discard can commit between the two reads, so the letter query keeps only letters that still hold ULBs.
+   * discard can commit between the two reads, so the letter query keeps only letters that still hold ULBs. A letter
+   * still being built holds locks before it is READY and may yet be rolled back, so it isn't shown as a draft.
    */
   private async resolveHoldingLetters(stateId: string, yearId: string): Promise<Map<string, MohuaUlbEligibilityBatch>> {
     const locks = await this.lockModel
@@ -329,6 +332,7 @@ export class MohuaUlbEligibilityService {
         _id: { $in: letterIds.map((id) => new Types.ObjectId(id)) },
         currentFormStatus: { $in: MOHUA_ULB_ELIGIBILITY_LETTER_STATUSES },
         isAbandoned: false,
+        assemblyStatus: 'READY',
       })
       .select('batchNumber currentFormStatus')
       .lean<{ _id: Types.ObjectId; batchNumber: number; currentFormStatus: number }[]>()

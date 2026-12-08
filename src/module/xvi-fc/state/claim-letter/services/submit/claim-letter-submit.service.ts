@@ -274,7 +274,7 @@ export class ClaimLetterSubmitService {
   }
 
   private findOpenLetters(parent: SubmitBatch, session?: ClientSession): Promise<OpenLetterStatus[]> {
-    let query = this.batchModel.find(openLettersFilter(parent)).select('_id currentFormStatus');
+    let query = this.batchModel.find(openLettersFilter(parent)).select('_id currentFormStatus assemblyStatus');
     if (session) query = query.session(session);
     return query.lean<OpenLetterStatus[]>().exec();
   }

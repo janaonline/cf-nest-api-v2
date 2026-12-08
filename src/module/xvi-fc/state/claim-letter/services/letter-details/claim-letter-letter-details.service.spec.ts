@@ -72,6 +72,7 @@ function formConfig(overrides: Partial<ClaimLetterFormConfig> = {}): ClaimLetter
     letterConfigured: true,
     mergeDocuments: [],
     maxClaimLetters: 3,
+    lastLetterNeedsAllUlbs: true,
     ...overrides,
   };
 }

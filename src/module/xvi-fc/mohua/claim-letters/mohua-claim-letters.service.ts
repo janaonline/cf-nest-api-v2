@@ -17,6 +17,7 @@ import { assertValidFormStatusTransition } from 'src/common/utils/form-status-tr
 import type { AuthUser } from 'src/module/auth/auth-user.interface';
 import {
   CLAIM_LETTER_APPROVED_STATUSES,
+  CLAIM_LETTER_EXEMPTION_REJECT_DEFAULT_REMARK,
   CLAIM_LETTER_FORM_NAMES,
 } from 'src/module/xvi-fc/state/claim-letter/constants/claim-letter.constants';
 import type { ClaimLetterStateFormReturn } from 'src/schemas/xvi-fc/state/claim-letter-batch.schema';
@@ -588,6 +589,7 @@ export class MohuaClaimLettersService {
       rowDocumentId: null,
       ulbId: null,
       remark: stateExemptionRemark,
+      exemption: true,
     }));
     const decision = buildDecisionRecord('RETURNED', stateRemark, user, ip ?? null, userAgent ?? null);
     const now = decision.decidedAt;
@@ -1232,7 +1234,8 @@ export class MohuaClaimLettersService {
             formDocumentId: exemption.formDocumentId ?? exemption.exemptionId,
             rowDocumentId: null,
             ulbId,
-            remark: remark || 'Exemption rejected',
+            remark: remark || CLAIM_LETTER_EXEMPTION_REJECT_DEFAULT_REMARK,
+            exemption: true,
           },
         });
       }

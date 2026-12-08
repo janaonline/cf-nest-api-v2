@@ -39,7 +39,7 @@ import { assertInstallmentSupported } from '../../helpers/claim-letter-installme
 import { mapClaimLetterBatchDocToSummary } from '../../helpers/claim-letter-summary.helpers';
 import { historySort, historyStatusCondition } from '../../helpers/claim-letter-history.helpers';
 import { abortIfActive, toClaimLetterBusyConflict } from '../../helpers/claim-letter-concurrency.helpers';
-import { ClaimLetterFormStatusService } from '../form-status/claim-letter-form-status.service';
+import { toStateEligibilitySources } from '../../helpers/claim-letter-eligibility-snapshot.helpers';
 import { ClaimLetterHistoryService } from '../history/claim-letter-history.service';
 import type { ClaimLetterPermissions } from '../../helpers/claim-letter-permissions.helpers';
 import { ClaimLetterEligibilityService } from '../eligibility/claim-letter-eligibility.service';
@@ -85,7 +85,6 @@ export class ClaimLetterService {
     private readonly fileInfoNormalizer: FileInfoNormalizerService,
     private readonly formJsonConfigService: ClaimLetterFormJsonService,
     private readonly letterDetailsService: ClaimLetterLetterDetailsService,
-    private readonly formStatusService: ClaimLetterFormStatusService,
     private readonly undoEligibility: PmuUndoEligibilityService,
     private readonly historyService: ClaimLetterHistoryService,
     @InjectConnection() private readonly connection: Connection,
@@ -244,12 +243,15 @@ export class ClaimLetterService {
   ): Promise<{ batchSlotsUsed: number; usedBatchNumbers: Set<ClaimLetterBatchNumber>; openDraftCount: number }> {
     const usedBatches = await this.batchModel
       .find(openLettersFilter({ state: new Types.ObjectId(stateId), year: new Types.ObjectId(yearId), installment }))
-      .select('batchNumber currentFormStatus')
-      .lean<{ batchNumber: ClaimLetterBatchNumber; currentFormStatus: number }[]>()
+      .select('batchNumber currentFormStatus assemblyStatus')
+      .lean<{ batchNumber: ClaimLetterBatchNumber; currentFormStatus: number; assemblyStatus?: string }[]>()
       .exec();
 
     const usedBatchNumbers = new Set(usedBatches.map((b) => b.batchNumber));
-    const openDraftCount = usedBatches.filter((b) => b.currentFormStatus === FORM_STATUS.IN_PROGRESS).length;
+    // A letter still being built holds its place but isn't a draft the State can use yet (countOpenLetters).
+    const openDraftCount = usedBatches.filter(
+      (b) => b.currentFormStatus === FORM_STATUS.IN_PROGRESS && b.assemblyStatus !== 'BUILDING',
+    ).length;
     return { batchSlotsUsed: usedBatchNumbers.size, usedBatchNumbers, openDraftCount };
   }
 
@@ -288,28 +290,26 @@ export class ClaimLetterService {
       return xviFcSuccess('Signed claim letter file unchanged.', mapClaimLetterBatchDocToSummary(parent, user));
     }
 
-    // A letter signed while a State form is being corrected would carry the old content (ADR 0009).
-    await this.eligibilityService.assertStateConditionsMet(
-      toObjectIdString(parent['state']) ?? '',
-      toObjectIdString(parent['year']) ?? '',
-      parent['installment'] as 1 | 2,
-    );
-
     const notice = parent['stateFormReturnNotice'] as Pick<ClaimLetterStateFormReturn, 'at'> | null | undefined;
     const session = await this.connection.startSession();
     let updated: LeanClaimLetterBatch | null = null;
     try {
       session.startTransaction();
 
-      // Serialized with the SO's approve and return through the per-State guard, as submit is: a State form returned
-      // after the gate check above refuses the upload here. The notice pin alone misses a second return, which leaves
-      // a "signed letter removed" notice as it was (ADR 0009).
+      // Serialized with the SO's approve and return through the per-State guard, as submit is. The State gate is
+      // checked fresh after it: a return that committed first is seen (also one that only rejected the State's
+      // exemption, which leaves an old "signed letter removed" notice as it was), and one after it conflicts here.
+      // A letter signed while a State form is being corrected would carry the old content (ADR 0009).
       await this.undoEligibility.touchClaimUndoGuard(
         parent['state'] as Types.ObjectId,
         parent['year'] as Types.ObjectId,
         session,
       );
-      await this.formStatusService.assertStateFormsStillReady(parent['_id'] as Types.ObjectId, session);
+      const gate = await this.eligibilityService.assertStateConditionsMet(
+        toObjectIdString(parent['state']) ?? '',
+        toObjectIdString(parent['year']) ?? '',
+        parent['installment'] as 1 | 2,
+      );
 
       updated = await this.batchModel
         .findOneAndUpdate(
@@ -321,7 +321,14 @@ export class ClaimLetterService {
             ...(notice ? { 'stateFormReturnNotice.at': notice.at ?? null } : { stateFormReturnNotice: null }),
           },
           {
-            $set: { signedClaimFile: file, stateFormReturnNotice: null, updatedBy: new Types.ObjectId(user._id) },
+            $set: {
+              signedClaimFile: file,
+              stateFormReturnNotice: null,
+              // What the State qualifies on now, e.g. an SFC exemption filed after SFC was returned; the SO's approve
+              // then decides that exemption with the letter (ADR 0009).
+              stateEligibilitySources: toStateEligibilitySources(gate.sources),
+              updatedBy: new Types.ObjectId(user._id),
+            },
           },
           { new: true, session },
         )
@@ -413,16 +420,21 @@ export class ClaimLetterService {
   }
 
   /** What the SO's return reopened (its history row) with each returned ULB's name and remark (2 reads). */
+  /** The ULB rows are found by the history's own ULBs, not by their current SO mark, which a mark changed in the same
+   *  moment as the return could have cleared. */
   private async resolveReturnSummary(claimLetter: Types.ObjectId): Promise<ClaimLetterReturnSummary | null> {
-    const [rejection, returnedRows] = await Promise.all([
-      this.historyService.findLatestRejection(claimLetter),
-      this.batchUlbModel
-        .find({ claimLetter, 'soDecision.status': 'RETURNED' })
-        .select('ulbId ulbSnapshot.name soDecision.remark soDecision.rejectExemptionFormIds')
-        .lean<ReturnedClaimUlbRow[]>()
-        .exec(),
-    ]);
-    return rejection ? buildReturnSummary(rejection.rejectedSourceRefs ?? [], returnedRows) : null;
+    const rejection = await this.historyService.findLatestRejection(claimLetter);
+    if (!rejection) return null;
+    const refs = rejection.rejectedSourceRefs ?? [];
+    const ulbIds = [...new Set(refs.filter((r) => r.ulbId).map((r) => String(r.ulbId)))];
+    const ulbRows = ulbIds.length
+      ? await this.batchUlbModel
+          .find({ claimLetter, ulbId: { $in: ulbIds.map((id) => new Types.ObjectId(id)) } })
+          .select('ulbId ulbSnapshot.name soDecision.remark soDecision.rejectExemptionFormIds')
+          .lean<ReturnedClaimUlbRow[]>()
+          .exec()
+      : [];
+    return buildReturnSummary(refs, ulbRows);
   }
 
   /**
@@ -452,15 +464,20 @@ export class ClaimLetterService {
     >;
   }> {
     const claimLetterId = String(doc['_id']);
-    const [gate, openLetters, overview] = await Promise.all([
+    const [cachedGate, openLetters, overview] = await Promise.all([
       this.eligibilityService.evaluateStateLevelGateForDisplay(stateId, yearId, installment),
       this.batchModel
         .find(openLettersFilter({ state: new Types.ObjectId(stateId), year: new Types.ObjectId(yearId), installment }))
-        .select('_id currentFormStatus')
+        .select('_id currentFormStatus assemblyStatus')
         .lean<OpenLetterStatus[]>()
         .exec(),
       this.eligibilityService.getFinancialOverview(stateId, yearId, installment, claimLetterId),
     ]);
+    // The gate hides the draft's actions, so a cached failure is confirmed fresh: a State form verified in the last
+    // 30 seconds shows its actions at once. Only a failing gate pays for the fresh check.
+    const gate = cachedGate.passed
+      ? cachedGate
+      : await this.eligibilityService.evaluateStateLevelGate(stateId, yearId, installment);
     const { openLetterCount, otherDraftCount } = countOpenLetters(openLetters, claimLetterId);
 
     const blockedReason = gate.passed ? null : stateConditionsBlockMessage(failingStateFormNames(gate.sources));

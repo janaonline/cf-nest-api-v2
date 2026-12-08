@@ -265,6 +265,21 @@ describe('MohuaUlbEligibilityService', () => {
     expect(redisStore.has(CACHE_KEY)).toBe(false);
   });
 
+  it('does not join a running build when its own generation read fails', async () => {
+    const release = holdNextBuild();
+    const running = get(); // never cleared: generation null
+    await flush();
+    redis.get.mockImplementation((key: string) =>
+      key === `${CACHE_KEY}:gen` ? Promise.reject(new Error('Redis down')) : Promise.resolve(null),
+    );
+    const unknown = get(); // may come after a clear: must not get the older build's rows
+    await flush();
+
+    expect(eligibility.resolveUlbLevelEligibility).toHaveBeenCalledTimes(2);
+    release();
+    await Promise.all([running, unknown]);
+  });
+
   it('starts a new build for a request made after a clear, rather than joining the older one', async () => {
     const release = holdNextBuild();
     const running = get();
@@ -328,12 +343,13 @@ describe('MohuaUlbEligibilityService', () => {
     expect(lockModel.find).toHaveBeenCalledTimes(2);
   });
 
-  it('reads only letters that still hold ULBs', async () => {
+  it('reads only finished letters that still hold ULBs, not one still being built', async () => {
     await get();
     expect(batchModel.find).toHaveBeenCalledWith(
       expect.objectContaining({
         currentFormStatus: { $in: [2, 15, 5, 7] },
         isAbandoned: false,
+        assemblyStatus: 'READY',
       }),
     );
   });

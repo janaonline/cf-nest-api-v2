@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { ClientSession, Connection, Model, Types } from 'mongoose';
 import { FORM_STATUS, FormHistoryAction, getFormStatusLabel } from 'src/common/constants/form-status.constants';
+import { CLAIM_LETTER_RETURN_DEFAULT_REMARK } from '../../constants/claim-letter.constants';
 import { FormJsonService } from 'src/master/form-json/form-json.service';
 import { AdminWorkflowConfigService } from 'src/module/xvi-fc/common/admin-workflow/admin-workflow-config.service';
 import type { StatusLabelResolver } from 'src/module/xvi-fc/common/admin-workflow/admin-workflow.types';
@@ -159,7 +160,7 @@ const ulbLogEntry = (ctx: HistoryContext) => ({
   action: ctx.approve ? 'APPROVED' : 'RETURNED',
   actorStage: 'MOHUA',
   userInfo: { ...ctx.decision.decidedBy },
-  note: ctx.approve ? SO_APPROVE_NOTE : ctx.remark || DEFAULT_RETURN_REMARK,
+  note: ctx.approve ? SO_APPROVE_NOTE : ctx.remark || CLAIM_LETTER_RETURN_DEFAULT_REMARK,
   ...stampedAt(ctx),
 });
 
@@ -373,9 +374,6 @@ export interface ClaimLetterReturnableStateForm {
   stateExemptionId?: Types.ObjectId | null;
 }
 
-/** Stored when the SO gave no remark: the letter history requires one per returned form. */
-const DEFAULT_RETURN_REMARK = 'Returned for correction';
-
 /** The note on a ULB form's log when the SO approves its claim letter. */
 const SO_APPROVE_NOTE = 'Approved by the MoHUA Section Officer with the claim letter.';
 
@@ -417,6 +415,8 @@ export interface ClaimLetterReturnedSource {
   rowDocumentId: Types.ObjectId | null;
   ulbId: Types.ObjectId | null;
   remark: string;
+  /** The return rejected an exemption request for this form rather than reopening it; frozen with the return. */
+  exemption?: boolean;
 }
 
 interface SourceRef {
@@ -723,7 +723,7 @@ export class ClaimLetterFormStatusService {
     ulbId: Types.ObjectId | null,
     remark: string | null,
   ): ClaimLetterReturnedSource {
-    return { formId, formDocumentId, rowDocumentId, ulbId, remark: remark || DEFAULT_RETURN_REMARK };
+    return { formId, formDocumentId, rowDocumentId, ulbId, remark: remark || CLAIM_LETTER_RETURN_DEFAULT_REMARK };
   }
 
   /**
