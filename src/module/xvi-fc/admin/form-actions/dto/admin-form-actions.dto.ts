@@ -8,6 +8,7 @@ import {
   IsIn,
   IsInt,
   IsMongoId,
+  IsObject,
   IsOptional,
   IsString,
   Max,
@@ -108,7 +109,12 @@ export class AdminFormBulkActionDto {
   @IsArray()
   @ArrayMinSize(1)
   @ArrayMaxSize(ADMIN_BULK_MAX_ITEMS)
-  @ArrayUnique((item: AdminFormBulkItemDto) => item.ulbId, { message: 'Each ULB may appear only once.' })
+  // Null-safe: a non-object item must reach @IsObject's 400, not throw here.
+  @ArrayUnique((item: AdminFormBulkItemDto | null | undefined) => item?.ulbId, {
+    message: 'Each ULB may appear only once.',
+  })
+  // @ValidateNested steps into an inner array without checking it, so `[[]]` would otherwise pass.
+  @IsObject({ each: true })
   @ValidateNested({ each: true })
   @Type(() => AdminFormBulkItemDto)
   items!: AdminFormBulkItemDto[];

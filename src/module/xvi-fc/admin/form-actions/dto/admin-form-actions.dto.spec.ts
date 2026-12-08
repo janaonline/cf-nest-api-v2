@@ -19,6 +19,21 @@ describe('AdminFormBulkActionDto', () => {
     expect(dto.items[0].ulbId).toBe(ID);
   });
 
+  it.each([[[[]]], [['x']], [[null]], [[{ ulbId: ID, expectedStatus: 8 }, []]]])(
+    'rejects an item that is not an object (%j) with a 400',
+    async (items) => {
+      const dto = plainToInstance(AdminFormBulkActionDto, {
+        action: 'RETURN_TO_ULB',
+        items,
+        remark: 'Please correct the coverage figures.',
+      });
+
+      const errors = await validate(dto);
+      expect(errors.map((e) => e.property)).toEqual(['items']);
+      expect(errors[0].constraints).toHaveProperty('isObject');
+    },
+  );
+
   it('rejects the same ULB sent twice in different cases', async () => {
     const errors = await validate(toDto([ID, ID.toUpperCase()]));
 
