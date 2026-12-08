@@ -69,6 +69,51 @@ const firstAttemptMessage = (min: number) =>
 export const FIRST_ATTEMPT_MESSAGE = firstAttemptMessage(MIN_FAILED_UPLOADS_FOR_MANUAL_REVIEW);
 export const DUR_FIRST_ATTEMPT_MESSAGE = firstAttemptMessage(DUR_MIN_FAILED_UPLOADS_FOR_MANUAL_REVIEW);
 
+/** How many times a ULB may throw away a document that already PASSED validation (remove it or upload
+ *  over it). 0: a passed document is locked as soon as it passes. A State/SO return lifts the lock.
+ *  The UI mirrors this value (upload-documents / dur components). */
+export const MAX_PASSED_REPLACEMENTS = 0;
+
+export const PASSED_REPLACEMENTS_EXHAUSTED_MESSAGE =
+  `This document has passed validation and is locked. ` +
+  `If it needs to change, please email ${MANUAL_REVIEW_SUPPORT_EMAIL}.`;
+
+/**
+ * Discarding the current upload of a slot: is it allowed, and what should `passedReplacementsUsed` become?
+ * Only a PASSED upload counts. A returned document is always replaceable and starts the count again.
+ * Returns `null` when nothing changes (the upload had not passed).
+ */
+export function nextPassedReplacements(
+  slot: { processingStatus?: string | null; passedReplacementsUsed?: number | null } | null | undefined,
+  isReturned: boolean,
+): { allowed: boolean; value: number } | null {
+  if (slot?.processingStatus !== 'PASSED') return null;
+  if (isReturned) return { allowed: true, value: 0 };
+  const used = slot.passedReplacementsUsed ?? 0;
+  return { allowed: used < MAX_PASSED_REPLACEMENTS, value: used + 1 };
+}
+
+/** 409 when a slot changed between the checks and the write (e.g. OCR passed it meanwhile). */
+export const DOCUMENT_CHANGED_MESSAGE =
+  'This document changed while your request was being processed. Please refresh the page and try again.';
+
+/**
+ * Compare-and-set filter for a document slot: matches only while the slot still holds the upload
+ * (and processing status) the checks read, so a slot that changed since — say, OCR marked it PASSED,
+ * or another request replaced it — is not overwritten. Use as `{ _id, documents: { $elemMatch: … } }`
+ * with `documents.$` updates; a write that modifies nothing means the slot changed (409).
+ */
+export function unchangedSlotMatch(
+  docId: string,
+  slot: { processingStatus?: string | null; currentUpload?: { uploadId?: string | null } | null } | null | undefined,
+): Record<string, unknown> {
+  return {
+    docId,
+    'currentUpload.uploadId': slot?.currentUpload?.uploadId ?? null,
+    processingStatus: slot?.processingStatus ?? null,
+  };
+}
+
 /** Returns true while this document's `uploadBlockedUntil` cooldown is still in effect. */
 export function isUploadBlocked(uploadBlockedUntil: Date | null | undefined): boolean {
   return !!uploadBlockedUntil && uploadBlockedUntil.getTime() > Date.now();

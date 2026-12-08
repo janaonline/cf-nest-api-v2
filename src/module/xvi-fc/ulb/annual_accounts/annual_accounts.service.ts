@@ -94,6 +94,15 @@ import {
   isUploadBlocked,
   UPLOAD_BLOCKED_MESSAGE,
 } from './annual-account-status-access.util';
+import {
+  DOCUMENT_CHANGED_MESSAGE,
+  nextPassedReplacements,
+  PASSED_REPLACEMENTS_EXHAUSTED_MESSAGE,
+  unchangedSlotMatch,
+} from 'src/common/utils/manual-review-cooldown.util';
+
+/** The document slot as assertCanUlbUpload read it (null: no slot yet) and its new passedReplacementsUsed. */
+type UploadSlotGuard = { slot: Parameters<typeof unchangedSlotMatch>[1]; passedReplacementsUsed: number | null };
 
 /** 'auditedData' | 'unauditedData' section keys as they appear in DTOs/query params, mapped to
  *  the physical-document discriminator (XviFcAnnualAccount.sectionType) below. */
@@ -254,7 +263,12 @@ export class AnnualAccountsService implements OnModuleInit {
     userAgent: string | null = null,
   ) {
     await this.validateUploadPermission(user, dto as unknown as UploadDocumentDto);
-    await this.assertCanUlbUpload(dto.ulbId, dto.designYearId, dto.section as AnnualAccountSectionKey, dto.docId);
+    const slotGuard = await this.assertCanUlbUpload(
+      dto.ulbId,
+      dto.designYearId,
+      dto.section as AnnualAccountSectionKey,
+      dto.docId,
+    );
 
     const isNoOcrDoc = NO_OCR_DOC_IDS.has(dto.docId);
     const expectedDocType = isNoOcrDoc ? null : DOC_TYPE_MAP[dto.docId];
@@ -342,6 +356,7 @@ export class AnnualAccountsService implements OnModuleInit {
       currentUpload,
       user,
       initialProcessingStatus,
+      slotGuard,
     );
 
     await this.uploadHistoryModel.create({
@@ -448,57 +463,73 @@ export class AnnualAccountsService implements OnModuleInit {
       throw new ForbiddenException(UPLOAD_BLOCKED_MESSAGE);
     }
 
+    // Only the slot's current upload can be retried: retrying an older upload from history would flip
+    // a newer (possibly PASSED, so locked) upload to PROCESSING and unlock it.
+    if (docSlot?.currentUpload?.uploadId !== uploadId) {
+      throw new ConflictException('Only the latest upload of this document can be retried.');
+    }
+    if (docSlot.processingStatus === 'PASSED') {
+      throw new BadRequestException('This document has already passed validation and cannot be retried.');
+    }
+
     const retriedAt = new Date();
 
-    await Promise.all([
-      this.uploadHistoryModel.updateOne(
-        { uploadId },
-        {
-          $set: {
-            processingStatus: 'PROCESSING',
-            error: null,
-            startedAt: null,
-            'ocrInfo.jobId': null,
-            'ocrInfo.status': null,
-            'ocrInfo.progressStep': null,
-            'ocrInfo.submittedAt': null,
-            'ocrInfo.completedAt': null,
-            'ocrInfo.validationStatus': null,
-            'ocrInfo.validationDetails': null,
-            'ocrInfo.failedChecks': [],
-            'ocrInfo.isManualReviewRequested': false,
-            'ocrInfo.manualReviewRequestedAt': null,
-            'queue.bullJobId': null,
-            'queue.status': 'waiting',
-            'queue.attempts': (historyDoc.queue?.attempts ?? 0) + 1,
+    // Slot first, conditional on it still holding this not-passed upload (compare-and-set); the
+    // history row and the OCR job follow only once that held.
+    const retried = await this.annualAccountModel.updateOne(
+      {
+        _id: sectionDoc._id,
+        documents: {
+          $elemMatch: {
+            docId: historyDoc.docId,
+            'currentUpload.uploadId': uploadId,
+            processingStatus: { $ne: 'PASSED' },
           },
         },
-      ),
+      },
+      {
+        $set: {
+          'documents.$.processingStatus': 'PROCESSING',
+          'documents.$.currentUpload.ocrInfo.jobId': null,
+          'documents.$.currentUpload.ocrInfo.status': null,
+          'documents.$.currentUpload.ocrInfo.progressStep': null,
+          'documents.$.currentUpload.ocrInfo.submittedAt': null,
+          'documents.$.currentUpload.ocrInfo.completedAt': null,
+          'documents.$.currentUpload.ocrInfo.validationStatus': null,
+          'documents.$.currentUpload.ocrInfo.validationDetails': null,
+          'documents.$.currentUpload.ocrInfo.failedChecks': [],
+          'documents.$.currentUpload.ocrInfo.isManualReviewRequested': false,
+          'documents.$.currentUpload.ocrInfo.manualReviewRequestedAt': null,
+          'documents.$.currentUpload.retryValidationAt': retriedAt,
+        },
+        $inc: { 'documents.$.currentUpload.retryValidationCount': 1 },
+      },
+    );
+    if (retried.modifiedCount === 0) throw new ConflictException(DOCUMENT_CHANGED_MESSAGE);
 
-      this.annualAccountModel.updateOne(
-        {
-          _id: sectionDoc._id,
-          'documents.docId': historyDoc.docId,
+    await this.uploadHistoryModel.updateOne(
+      { uploadId },
+      {
+        $set: {
+          processingStatus: 'PROCESSING',
+          error: null,
+          startedAt: null,
+          'ocrInfo.jobId': null,
+          'ocrInfo.status': null,
+          'ocrInfo.progressStep': null,
+          'ocrInfo.submittedAt': null,
+          'ocrInfo.completedAt': null,
+          'ocrInfo.validationStatus': null,
+          'ocrInfo.validationDetails': null,
+          'ocrInfo.failedChecks': [],
+          'ocrInfo.isManualReviewRequested': false,
+          'ocrInfo.manualReviewRequestedAt': null,
+          'queue.bullJobId': null,
+          'queue.status': 'waiting',
+          'queue.attempts': (historyDoc.queue?.attempts ?? 0) + 1,
         },
-        {
-          $set: {
-            'documents.$.processingStatus': 'PROCESSING',
-            'documents.$.currentUpload.ocrInfo.jobId': null,
-            'documents.$.currentUpload.ocrInfo.status': null,
-            'documents.$.currentUpload.ocrInfo.progressStep': null,
-            'documents.$.currentUpload.ocrInfo.submittedAt': null,
-            'documents.$.currentUpload.ocrInfo.completedAt': null,
-            'documents.$.currentUpload.ocrInfo.validationStatus': null,
-            'documents.$.currentUpload.ocrInfo.validationDetails': null,
-            'documents.$.currentUpload.ocrInfo.failedChecks': [],
-            'documents.$.currentUpload.ocrInfo.isManualReviewRequested': false,
-            'documents.$.currentUpload.ocrInfo.manualReviewRequestedAt': null,
-            'documents.$.currentUpload.retryValidationAt': retriedAt,
-          },
-          $inc: { 'documents.$.currentUpload.retryValidationCount': 1 },
-        },
-      ),
-    ]);
+      },
+    );
 
     await this.enqueueOcrJob({
       uploadId,
@@ -1173,6 +1204,7 @@ export class AnnualAccountsService implements OnModuleInit {
               }
             : null,
           postRejectionAttemptsUsed: d.postRejectionAttemptsUsed ?? 0,
+          passedReplacementsUsed: d.passedReplacementsUsed ?? 0,
           failedUploadsInARow: d.failedUploadsInARow ?? 0,
           manualReviewRejectionCount: d.manualReviewRejectionCount ?? 0,
           uploadBlockedUntil: d.uploadBlockedUntil ?? null,
@@ -1262,17 +1294,22 @@ export class AnnualAccountsService implements OnModuleInit {
       throw new ForbiddenException(UPLOAD_BLOCKED_MESSAGE);
     }
 
-    await this.annualAccountModel.updateOne(
-      { _id: sectionDoc._id, 'documents.docId': docId },
+    const passedReplacementsUsed = this.passedReplacementsAfterDiscard(docSlot);
+
+    // Compare-and-set (see upsertDocumentSlot): never removes an upload that changed since the checks.
+    const removed = await this.annualAccountModel.updateOne(
+      { _id: sectionDoc._id, documents: { $elemMatch: unchangedSlotMatch(docId, docSlot) } },
       {
         $set: {
           'documents.$.currentUpload': null,
           'documents.$.uploadStatus': 'NOT_UPLOADED',
           'documents.$.processingStatus': 'NOT_STARTED',
+          ...(passedReplacementsUsed !== null ? { 'documents.$.passedReplacementsUsed': passedReplacementsUsed } : {}),
           updatedAt: new Date(),
         },
       },
     );
+    if (removed.modifiedCount === 0) throw new ConflictException(DOCUMENT_CHANGED_MESSAGE);
 
     this.logger.log(`Document removed — annualAccountId=${id} section=${section} docId=${docId} by user=${user._id}`);
     return { annualAccountId: id, section, docId, message: 'Document removed successfully' };
@@ -1965,6 +2002,7 @@ export class AnnualAccountsService implements OnModuleInit {
     currentUpload: Record<string, unknown>,
     user: AuthUser,
     processingStatus: string = 'PROCESSING',
+    slotGuard: UploadSlotGuard | null = null,
   ) {
     const { section, docId, yearId, year } = dto;
     const wantType = SECTION_KEY_TO_TYPE[section as AnnualAccountSectionKey];
@@ -2041,24 +2079,29 @@ export class AnnualAccountsService implements OnModuleInit {
       { $set: { inProgressSince: new Date() } },
     );
 
-    const updated = await this.annualAccountModel.updateOne(
-      {
-        _id: targetObjId,
-        'documents.docId': docId,
-      },
-      {
-        $set: {
-          'documents.$.currentUpload': currentUpload,
-          'documents.$.uploadStatus': 'UPLOADED',
-          'documents.$.processingStatus': processingStatus,
-          updatedAt: new Date(),
+    // Compare-and-set: write only over the slot exactly as assertCanUlbUpload read it, so a slot that
+    // changed meanwhile (OCR passed it, a concurrent upload replaced it) is never overwritten. No
+    // slot when checked -> push one, but only if a concurrent request hasn't created it since.
+    const passedReplacementsUsed = slotGuard?.passedReplacementsUsed ?? null;
+    if (slotGuard?.slot) {
+      const updated = await this.annualAccountModel.updateOne(
+        { _id: targetObjId, documents: { $elemMatch: unchangedSlotMatch(docId, slotGuard.slot) } },
+        {
+          $set: {
+            'documents.$.currentUpload': currentUpload,
+            'documents.$.uploadStatus': 'UPLOADED',
+            'documents.$.processingStatus': processingStatus,
+            ...(passedReplacementsUsed !== null
+              ? { 'documents.$.passedReplacementsUsed': passedReplacementsUsed }
+              : {}),
+            updatedAt: new Date(),
+          },
         },
-      },
-    );
-
-    if (updated.modifiedCount === 0) {
-      await this.annualAccountModel.updateOne(
-        { _id: targetObjId },
+      );
+      if (updated.modifiedCount === 0) throw new ConflictException(DOCUMENT_CHANGED_MESSAGE);
+    } else {
+      const pushed = await this.annualAccountModel.updateOne(
+        { _id: targetObjId, 'documents.docId': { $ne: docId } },
         {
           $push: {
             documents: {
@@ -2071,6 +2114,7 @@ export class AnnualAccountsService implements OnModuleInit {
           $set: { updatedAt: new Date() },
         },
       );
+      if (pushed.modifiedCount === 0) throw new ConflictException(DOCUMENT_CHANGED_MESSAGE);
     }
   }
 
@@ -2095,14 +2139,17 @@ export class AnnualAccountsService implements OnModuleInit {
 
   /**
    * Two-layer upload gate: the section must be ULB-editable (shared FORM_STATUS gate), and
-   * this specific document must not already be individually APPROVED by STATE.
+   * this specific document must not already be individually APPROVED by STATE. Uploading over a
+   * PASSED document also counts against its replacement cap. Returns the slot as read plus its new
+   * `passedReplacementsUsed` (null = unchanged): the caller's write is conditional on that slot
+   * being unchanged (upsertDocumentSlot), which closes the race with OCR or a concurrent upload.
    */
   async assertCanUlbUpload(
     ulbId: string,
     designYearId: string,
     section: AnnualAccountSectionKey,
     docId: string,
-  ): Promise<void> {
+  ): Promise<UploadSlotGuard | null> {
     const ulbOid = new Types.ObjectId(ulbId);
     const designYearOid = new Types.ObjectId(designYearId);
 
@@ -2118,7 +2165,7 @@ export class AnnualAccountsService implements OnModuleInit {
       })
       .lean()
       .exec();
-    if (!sectionDoc) return;
+    if (!sectionDoc) return null;
 
     if (!canUlbEditForm(sectionDoc.form_status_id)) {
       throw new ForbiddenException(`This section cannot be edited while its status is ${sectionDoc.form_status}.`);
@@ -2143,6 +2190,22 @@ export class AnnualAccountsService implements OnModuleInit {
     if (isUploadBlocked(docSlot?.uploadBlockedUntil)) {
       throw new ForbiddenException(UPLOAD_BLOCKED_MESSAGE);
     }
+
+    if (!docSlot) return null;
+    return { slot: docSlot, passedReplacementsUsed: this.passedReplacementsAfterDiscard(docSlot) };
+  }
+
+  /**
+   * Throwing away this slot's current upload (remove, or upload over it): refuses once a PASSED
+   * document has used its MAX_PASSED_REPLACEMENTS, else returns the new `passedReplacementsUsed`
+   * (null when the upload had not passed, so nothing is counted). A document the State or SO
+   * returned is always replaceable and starts the count again.
+   */
+  private passedReplacementsAfterDiscard(docSlot: any): number | null {
+    const next = nextPassedReplacements(docSlot, this.resolveEffectiveDecision(docSlot ?? {})?.status === 'RETURNED');
+    if (!next) return null;
+    if (!next.allowed) throw new ConflictException(PASSED_REPLACEMENTS_EXHAUSTED_MESSAGE);
+    return next.value;
   }
 
   /**
