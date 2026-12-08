@@ -74,7 +74,6 @@ import {
 } from '../../helpers/claim-letter-letter.helpers';
 import { ClaimLetterEligibilityService } from '../eligibility/claim-letter-eligibility.service';
 import { ClaimLetterFormJsonService } from '../form-json/claim-letter-form-json.service';
-import { ClaimLetterActiveBatchService } from '../active-batch/claim-letter-active-batch.service';
 import type {
   ClaimLetterAnnexure,
   ClaimLetterAnnexureRow,
@@ -140,7 +139,7 @@ const LIST_TEXT: Record<ClaimLetterListKey, Pick<ClaimLetterListMeta, 'heading' 
     heading: '1. List of Eligible ULBs',
     subheading:
       'The table below lists eligible ULBs included in the current claim batch. ' +
-      'Other eligible ULBs may be included in subsequent claims.',
+      'Other eligible ULBs may be included in other claim letters.',
   },
   INELIGIBLE: {
     heading: '2. List of Ineligible ULBs',
@@ -160,7 +159,6 @@ export class ClaimLetterDocumentService {
     private readonly eligibilityService: ClaimLetterEligibilityService,
     private readonly expectedUlbSetService: ExpectedUlbSetService,
     private readonly formJsonConfigService: ClaimLetterFormJsonService,
-    private readonly activeBatchService: ClaimLetterActiveBatchService,
     private readonly redis: RedisService,
     private readonly exemptionResolver: ExemptionResolverService,
     config: ConfigService,
@@ -211,7 +209,6 @@ export class ClaimLetterDocumentService {
     if (!parent) throw new NotFoundException(`Claim letter ${claimLetterId} not found`);
     assertStateAccess(user, String(parent.state));
     if (parent.isAbandoned) throw new ConflictException(CLAIM_LETTER_ABANDONED_MESSAGE);
-    await this.activeBatchService.assertActive(parent);
     return parent;
   }
 
@@ -482,8 +479,9 @@ export class ClaimLetterDocumentService {
     ];
   }
 
-  /** Whole unspent rupees per ULB from the State's FC Unspent declaration; no form = empty map. */
-  private async resolveUnspentAmounts(state: Types.ObjectId, year: Types.ObjectId): Promise<Map<string, number>> {
+  /** Whole unspent rupees per ULB from the State's FC Unspent declaration; no form = empty map. MoHUA's ULB
+   *  Eligibility page reuses it. */
+  async resolveUnspentAmounts(state: Types.ObjectId, year: Types.ObjectId): Promise<Map<string, number>> {
     const form = await this.unspentFormModel
       .findOne({ state, year, formType: FC_UNSPENT_STATE_FORM_TYPE, isDeleted: false })
       .select('_id')
@@ -534,7 +532,18 @@ export class ClaimLetterDocumentService {
     const slot = (key: ClaimLetterDetailKey, opts?: { bold?: boolean; lead?: string }) =>
       slotRun(key, value(key), CLAIM_LETTER_DETAIL_PLACEHOLDERS[key], opts);
 
-    const annexureMeta: ClaimLetterAnnexure = { title: 'Annexure', columns: annexure.columns, lists: annexure.lists };
+    const annexureMeta: ClaimLetterAnnexure = {
+      title: 'Annexure',
+      // Like the page 1 note: this copy's lists are a snapshot, so say when they were generated.
+      note: para([
+        t(
+          `The Lists of Eligible and Ineligible ULBs were generated on ${annexure.asOn}. ` +
+            "A ULB's eligibility may have changed since.",
+        ),
+      ]),
+      columns: annexure.columns,
+      lists: annexure.lists,
+    };
     return {
       refNo: annexure.refNo,
       stateName: annexure.stateName,
@@ -692,7 +701,14 @@ export class ClaimLetterDocumentService {
         'Status of Compliance',
       ],
       compliance: [rowA, rowB, ...annexure.rowsCToK],
-      note: para([b('Note: '), t(`Row J and the List of Ineligible ULBs are as on ${annexure.asOn}.`)]),
+      // Each letter is a snapshot (ADR 0009): the time it was generated, and that eligibility can change after it.
+      note: para([
+        b('Note: '),
+        t(
+          `Row J and the List of Ineligible ULBs were generated on ${annexure.asOn}. ` +
+            "A ULB's eligibility may have changed since.",
+        ),
+      ]),
       closing: [
         para(
           [
