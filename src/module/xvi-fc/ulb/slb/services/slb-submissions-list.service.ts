@@ -8,6 +8,7 @@ import { AdminWorkflowConfigService } from 'src/module/xvi-fc/common/admin-workf
 import { ExemptionResolverService } from 'src/module/xvi-fc/common/services/exemption-resolver.service';
 import type { UlbAccessInput } from 'src/module/xvi-fc/common/services/year-access.service';
 import { SLB_FORM_ID, SlbForm, type SlbFormDocument } from 'src/schemas/xvi-fc/ulb/slb-form.schema';
+import { State, type StateDocument } from 'src/schemas/state.schema';
 import { Ulb, type UlbDocument } from 'src/schemas/ulb.schema';
 import { Year } from 'src/schemas/year.schema';
 
@@ -29,6 +30,8 @@ export interface SlbSubmissionsListQuery {
 
 export interface SlbSubmissionRow {
   ulbId: Types.ObjectId;
+  /** The ULB's State (from the ULB, not the form). */
+  stateId: Types.ObjectId | null;
   ulbCode: string;
   censusCode: string;
   ulbName: string;
@@ -49,6 +52,18 @@ export interface SlbSubmissionsList {
   statusLabels: Record<number, string>;
 }
 
+/** One SLB document matched by `listForStatuses`. */
+export interface SlbStatusMatch {
+  formId: Types.ObjectId;
+  ulbId: Types.ObjectId;
+  ulbName: string;
+  /** censusCode || sbCode, as on the list rows. */
+  censusCode: string;
+  stateId: Types.ObjectId | null;
+  yearId: Types.ObjectId;
+  status: number;
+}
+
 type RawRow = Omit<SlbSubmissionRow, 'formStatusLabel'>;
 type YearDoc = { _id: Types.ObjectId; year: string };
 type PageFormDoc = { _id: Types.ObjectId; ulb: Types.ObjectId; currentFormStatus: FormStatusType; updatedAt?: Date };
@@ -58,6 +73,7 @@ type PageUlbDoc = {
   code?: string;
   censusCode?: string | null;
   sbCode?: string;
+  state?: Types.ObjectId | null;
   adc?: Types.ObjectId | null;
 };
 
@@ -68,6 +84,24 @@ const COUNTED_STATUSES = Object.values(FORM_STATUS).filter(
 );
 /** Excludes exemption stubs: a stub may be stale, so those ULBs get the live exemption check instead. */
 const NOT_A_STUB = { isExemptionStub: { $ne: true } };
+
+/**
+ * The ULBs in the XVI-FC grants: active, an eligible type (no Cantonment Boards) and not in a UT, optionally of one
+ * State. A UT `stateId` matches nothing. `$nin` also matches a ULB with no `state`, as before.
+ */
+function ulbScope(
+  stateId: Types.ObjectId | null,
+  ineligibleTypeIds: Types.ObjectId[],
+  utStateIds: Types.ObjectId[],
+): Record<string, unknown> {
+  const notUt = utStateIds.length ? { $nin: utStateIds } : null;
+  const state = stateId ? (notUt ? { $eq: stateId, ...notUt } : stateId) : notUt;
+  return {
+    isActive: true,
+    ...(ineligibleTypeIds.length ? { ulbType: { $nin: ineligibleTypeIds } } : {}),
+    ...(state ? { state } : {}),
+  };
+}
 
 /** One default for both paging paths: newest first by last update, A-Z otherwise. */
 function sortDirection(query: SlbSubmissionsListQuery): 1 | -1 {
@@ -87,6 +121,7 @@ export class SlbSubmissionsListService {
     @InjectModel(SlbForm.name) private readonly formModel: Model<SlbFormDocument>,
     @InjectModel(Ulb.name) private readonly ulbModel: Model<UlbDocument>,
     @InjectModel(Year.name) private readonly yearModel: Model<Year>,
+    @InjectModel(State.name) private readonly stateModel: Model<StateDocument>,
     private readonly ulbEligibilityService: UlbEligibilityService,
     private readonly exemptionResolverService: ExemptionResolverService,
     private readonly adminWorkflowConfig: AdminWorkflowConfigService,
@@ -97,16 +132,15 @@ export class SlbSubmissionsListService {
     const statuses = query.status?.length ? [...new Set(query.status)] : null;
     const search = query.search?.trim() || null;
 
-    const [ineligibleTypeIds, yearDoc, statusLabels] = await Promise.all([
+    const [ineligibleTypeIds, utStateIds, yearDoc, statusLabels] = await Promise.all([
       this.ulbEligibilityService.getIneligibleUlbTypeIds('XVIFC'),
+      this.utStateIds(),
       this.yearModel.findById(yearOid, { year: 1 }).lean<YearDoc>().exec(),
       this.adminWorkflowConfig.getStatusLabels(SLB_FORM_ID, query.designYearId),
     ]);
 
     const scope: Record<string, unknown> = {
-      isActive: true,
-      ...(ineligibleTypeIds.length ? { ulbType: { $nin: ineligibleTypeIds } } : {}),
-      ...(query.stateId ? { state: query.stateId } : {}),
+      ...ulbScope(query.stateId, ineligibleTypeIds, utStateIds),
       ...(query.adcId ? { adc: query.adcId } : {}),
     };
     if (search) {
@@ -117,7 +151,12 @@ export class SlbSubmissionsListService {
 
     const [eligibleTotal, formUlbFilter, exemptIds] = await Promise.all([
       this.ulbModel.countDocuments(scope).exec(),
-      this.buildFormUlbFilter(scope, search !== null || !!query.adcId, query.stateId, ineligibleTypeIds),
+      this.buildFormUlbFilter(
+        scope,
+        search !== null || query.stateId !== null || !!query.adcId,
+        ineligibleTypeIds,
+        utStateIds,
+      ),
       yearDoc ? this.resolveExemptUlbIds(scope, yearDoc) : Promise.resolve<Types.ObjectId[]>([]),
     ]);
 
@@ -151,37 +190,92 @@ export class SlbSubmissionsListService {
   }
 
   /**
-   * Restricts SLB documents to the ULBs in scope without joining them. With a search or an ADC the matched ids are
-   * few, so `$in`; otherwise the inactive and ineligible ULBs (the only ones scope drops besides state) are few, so
-   * `$nin`.
+   * Every SLB document of one State at the given statuses, within this list's ULB scope (`ulbScope`, not a stub), so
+   * the count matches that State's tile. Sorted by ULB name. Backs the admin's State-wide preview.
+   */
+  async listForStatuses(query: {
+    designYearId: string;
+    stateId: Types.ObjectId;
+    statuses: number[];
+  }): Promise<SlbStatusMatch[]> {
+    const [ineligibleTypeIds, utStateIds] = await Promise.all([
+      this.ulbEligibilityService.getIneligibleUlbTypeIds('XVIFC'),
+      this.utStateIds(),
+    ]);
+    // The State's ULBs in scope, read once: they restrict the forms (never the form's own `state`) and name the rows.
+    const ulbs = await this.ulbModel
+      .find(ulbScope(query.stateId, ineligibleTypeIds, utStateIds), { name: 1, censusCode: 1, sbCode: 1 })
+      .lean<PageUlbDoc[]>()
+      .exec();
+    if (!ulbs.length) return [];
+
+    const forms = await this.formModel
+      .find(
+        {
+          year: new Types.ObjectId(query.designYearId),
+          ...NOT_A_STUB,
+          isDeleted: { $ne: true },
+          ulb: { $in: ulbs.map((u) => u._id) },
+          currentFormStatus: { $in: query.statuses },
+        },
+        { ulb: 1, year: 1, currentFormStatus: 1 },
+      )
+      .lean<{ _id: Types.ObjectId; ulb: Types.ObjectId; year: Types.ObjectId; currentFormStatus: number }[]>()
+      .exec();
+
+    const ulbById = new Map(ulbs.map((u) => [String(u._id), u]));
+    return forms
+      .map((form) => {
+        const ulb = ulbById.get(String(form.ulb));
+        return {
+          formId: form._id,
+          ulbId: form.ulb,
+          ulbName: ulb?.name ?? '',
+          censusCode: ulb?.censusCode || ulb?.sbCode || '',
+          stateId: query.stateId,
+          yearId: form.year,
+          status: form.currentFormStatus,
+        };
+      })
+      .sort((a, b) => a.ulbName.localeCompare(b.ulbName));
+  }
+
+  /**
+   * Restricts SLB documents to the ULBs in scope without joining them. With a search, a State or an ADC the in-scope
+   * ULBs are few (a State has under 800), so `$in`; across all States the inactive, ineligible and UT ULBs are few, so
+   * `$nin`. Never the form's own `state`: forms saved before that field may not have it.
    */
   private async buildFormUlbFilter(
     scope: Record<string, unknown>,
     narrowed: boolean,
-    stateId: Types.ObjectId | null,
     ineligibleTypeIds: Types.ObjectId[],
+    utStateIds: Types.ObjectId[],
   ): Promise<Record<string, unknown>> {
     if (narrowed) {
       const matched = await this.ulbModel.find(scope, { _id: 1 }).lean<{ _id: Types.ObjectId }[]>().exec();
       return { ulb: { $in: matched.map((u) => u._id) } };
     }
+    // The complement of `ulbScope` without a State.
     const excluded = await this.ulbModel
       .find(
         {
-          ...(stateId ? { state: stateId } : {}),
           $or: [
             { isActive: { $ne: true } },
             ...(ineligibleTypeIds.length ? [{ ulbType: { $in: ineligibleTypeIds } }] : []),
+            ...(utStateIds.length ? [{ state: { $in: utStateIds } }] : []),
           ],
         },
         { _id: 1 },
       )
       .lean<{ _id: Types.ObjectId }[]>()
       .exec();
-    return {
-      ...(stateId ? { state: stateId } : {}),
-      ...(excluded.length ? { ulb: { $nin: excluded.map((u) => u._id) } } : {}),
-    };
+    return excluded.length ? { ulb: { $nin: excluded.map((u) => u._id) } } : {};
+  }
+
+  /** UTs are outside the XVI-FC grants, like Cantonment Boards. */
+  private async utStateIds(): Promise<Types.ObjectId[]> {
+    const uts = await this.stateModel.find({ isUT: true }, { _id: 1 }).lean<{ _id: Types.ObjectId }[]>().exec();
+    return uts.map((s) => s._id);
   }
 
   /** Only a ULB with a start year (or a materialised entry naming SLB) can be exempt, so only those are read. */
@@ -224,7 +318,7 @@ export class SlbSubmissionsListService {
     if (!forms.length) return [];
 
     const ulbs = await this.ulbModel
-      .find({ _id: { $in: forms.map((f) => f.ulb) } }, { name: 1, code: 1, censusCode: 1, sbCode: 1, adc: 1 })
+      .find({ _id: { $in: forms.map((f) => f.ulb) } }, { name: 1, code: 1, censusCode: 1, sbCode: 1, state: 1, adc: 1 })
       .lean<PageUlbDoc[]>()
       .exec();
     const ulbById = new Map(ulbs.map((u) => [String(u._id), u]));
@@ -232,6 +326,7 @@ export class SlbSubmissionsListService {
       const ulb = ulbById.get(String(form.ulb));
       return {
         ulbId: form.ulb,
+        stateId: ulb?.state ?? null,
         ulbCode: ulb?.code ?? '',
         censusCode: ulb?.censusCode || ulb?.sbCode || '',
         ulbName: ulb?.name ?? '',
@@ -284,6 +379,7 @@ export class SlbSubmissionsListService {
         $project: {
           _id: 0,
           ulbId: '$_id',
+          stateId: { $ifNull: ['$state', null] },
           ulbCode: '$code',
           // censusCode || sbCode: an empty census code falls back too, not only a missing one.
           censusCode: {
