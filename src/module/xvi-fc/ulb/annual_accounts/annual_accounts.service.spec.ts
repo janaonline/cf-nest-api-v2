@@ -703,6 +703,72 @@ describe('AnnualAccountsService', () => {
       );
     });
 
+    const noOcrDto = {
+      ...baseDto,
+      docId: 'notes-to-accounts',
+      s3Key: `xvi-fc/annual-accounts/${ULB_ID}/${YEAR_ID}/auditedData/notes-to-accounts/upload-1.pdf`,
+    };
+    const slotWrites = () =>
+      mockAnnualAccountModel.updateOne.mock.calls.filter(([filter]) => filter.documents || filter['documents.docId']);
+
+    it('adds a new slot only if a concurrent request has not created it meanwhile', async () => {
+      await service.confirmUpload(noOcrDto as any, baseUser);
+
+      expect(slotWrites()).toEqual([
+        [{ _id: ACCOUNT_ID, 'documents.docId': { $ne: 'notes-to-accounts' } }, expect.anything()],
+      ]);
+    });
+
+    it('returns 409 with no history or job when a concurrent upload created the slot first', async () => {
+      mockAnnualAccountModel.updateOne.mockImplementation((filter: Record<string, any>) =>
+        Promise.resolve({ modifiedCount: filter['documents.docId'] ? 0 : 1 }),
+      );
+
+      const result = service.confirmUpload(noOcrDto as any, baseUser);
+      await expect(result).rejects.toBeInstanceOf(ConflictException);
+      await expect(result).rejects.toThrow(/changed while your request was being processed/);
+      expect(mockUploadHistoryModel.create).not.toHaveBeenCalled();
+    });
+
+    it('overwrites an existing slot only while it is unchanged, else 409 (e.g. OCR passed it meanwhile)', async () => {
+      mockAnnualAccountModel.findOne.mockReturnValue(
+        mockQuery({
+          _id: ACCOUNT_ID,
+          form_status_id: FORM_STATUS.IN_PROGRESS,
+          documents: [
+            { docId: 'balance-sheet', processingStatus: 'PROCESSING', currentUpload: { uploadId: 'upload-0' } },
+          ],
+        }),
+      );
+      mockAnnualAccountModel.updateOne.mockImplementation((filter: Record<string, any>) =>
+        Promise.resolve({ modifiedCount: filter.documents ? 0 : 1 }),
+      );
+      const dto = {
+        ...baseDto,
+        docId: 'balance-sheet',
+        s3Key: `xvi-fc/annual-accounts/${ULB_ID}/${YEAR_ID}/auditedData/balance-sheet/upload-1.pdf`,
+      };
+
+      await expect(service.confirmUpload(dto as any, baseUser)).rejects.toBeInstanceOf(ConflictException);
+      expect(slotWrites()).toEqual([
+        [
+          {
+            _id: ACCOUNT_ID,
+            documents: {
+              $elemMatch: {
+                docId: 'balance-sheet',
+                'currentUpload.uploadId': 'upload-0',
+                processingStatus: 'PROCESSING',
+              },
+            },
+          },
+          expect.anything(),
+        ],
+      ]);
+      expect(mockUploadHistoryModel.create).not.toHaveBeenCalled();
+      expect(mockOcrQueue.add).not.toHaveBeenCalled();
+    });
+
     it('still enqueues OCR and stays PROCESSING for a regular (OCR-backed) docId', async () => {
       const dto = {
         ...baseDto,
@@ -941,8 +1007,11 @@ describe('AnnualAccountsService', () => {
       documents: [{ docId: 'auditors-report', processingStatus: 'PASSED', stateDecision: null, currentUpload: null }],
     };
 
+    // A PASSED document is locked (MAX_PASSED_REPLACEMENTS = 0), so the removal-path tests use a failed one.
+    const failedDoc = { ...sectionDoc, documents: [{ ...sectionDoc.documents[0], processingStatus: 'FAILED' }] };
+
     it('removes a document slot when the section is editable and not exemption-blocked', async () => {
-      mockAnnualAccountModel.findById.mockReturnValue(mockQuery(sectionDoc));
+      mockAnnualAccountModel.findById.mockReturnValue(mockQuery(failedDoc));
       mockAnnualAccountModel.updateOne.mockResolvedValue({ modifiedCount: 1 });
 
       const result = await service.removeDocument(ACCOUNT_ID, 'auditedData', 'auditors-report', baseUser);
@@ -967,7 +1036,7 @@ describe('AnnualAccountsService', () => {
     });
 
     it("does not block removal once the discretionary request has been rejected - the section's real status governs again", async () => {
-      mockAnnualAccountModel.findById.mockReturnValue(mockQuery(sectionDoc));
+      mockAnnualAccountModel.findById.mockReturnValue(mockQuery(failedDoc));
       mockAnnualAccountModel.updateOne.mockResolvedValue({ modifiedCount: 1 });
       mockExemptionResolverService.resolveDiscretionary.mockResolvedValue({
         requestId: new Types.ObjectId(),
@@ -988,21 +1057,12 @@ describe('AnnualAccountsService', () => {
     const savedCount = () =>
       mockAnnualAccountModel.updateOne.mock.calls[0][1].$set['documents.$.passedReplacementsUsed'];
 
-    it('counts removing a passed document against its replacement cap', async () => {
-      mockAnnualAccountModel.findById.mockReturnValue(mockQuery(withSlot({ passedReplacementsUsed: 1 })));
-      mockAnnualAccountModel.updateOne.mockResolvedValue({ modifiedCount: 1 });
+    it('refuses to remove a passed document - it is locked once it passes', async () => {
+      mockAnnualAccountModel.findById.mockReturnValue(mockQuery(withSlot({ passedReplacementsUsed: 0 })));
 
-      await service.removeDocument(ACCOUNT_ID, 'auditedData', 'auditors-report', baseUser);
-
-      expect(savedCount()).toBe(2);
-    });
-
-    it('refuses to remove a passed document that was already replaced 3 times', async () => {
-      mockAnnualAccountModel.findById.mockReturnValue(mockQuery(withSlot({ passedReplacementsUsed: 3 })));
-
-      await expect(service.removeDocument(ACCOUNT_ID, 'auditedData', 'auditors-report', baseUser)).rejects.toThrow(
-        /replaced 3 times/,
-      );
+      const result = service.removeDocument(ACCOUNT_ID, 'auditedData', 'auditors-report', baseUser);
+      await expect(result).rejects.toBeInstanceOf(ConflictException);
+      await expect(result).rejects.toThrow(/passed validation and is locked/);
       expect(mockAnnualAccountModel.updateOne).not.toHaveBeenCalled();
     });
 
@@ -1032,6 +1092,77 @@ describe('AnnualAccountsService', () => {
       await service.removeDocument(ACCOUNT_ID, 'auditedData', 'auditors-report', baseUser);
 
       expect(savedCount()).toBeUndefined();
+    });
+
+    it('returns 409 when the slot changed since it was read (compare-and-set)', async () => {
+      mockAnnualAccountModel.findById.mockReturnValue(mockQuery(failedDoc));
+      mockAnnualAccountModel.updateOne.mockResolvedValue({ modifiedCount: 0 });
+
+      await expect(service.removeDocument(ACCOUNT_ID, 'auditedData', 'auditors-report', baseUser)).rejects.toThrow(
+        /changed while your request was being processed/,
+      );
+      expect(mockAnnualAccountModel.updateOne.mock.calls[0][0]).toEqual({
+        _id: ACCOUNT_ID,
+        documents: {
+          $elemMatch: { docId: 'auditors-report', 'currentUpload.uploadId': null, processingStatus: 'FAILED' },
+        },
+      });
+    });
+  });
+
+  describe('retryUpload — only the current, not-passed upload', () => {
+    const user: AuthUser = {
+      _id: '507f1f77bcf86cd799439099',
+      role: 'ULB-EDITOR',
+      scope: 'ULB',
+      ulb: '507f1f77bcf86cd799439011',
+    } as AuthUser;
+    const ACCOUNT_ID = '507f1f77bcf86cd799439014';
+    const anchorWith = (slot: Record<string, unknown>) => ({
+      _id: ACCOUNT_ID,
+      ulb: '507f1f77bcf86cd799439011',
+      sectionType: 'audited',
+      documents: [{ docId: 'balance-sheet', ...slot }],
+    });
+
+    beforeEach(() => {
+      mockUploadHistoryModel.findOne.mockReturnValue(
+        mockQuery({ uploadId: 'upload-A', docId: 'balance-sheet', section: 'auditedData', processingStatus: 'FAILED' }),
+      );
+    });
+
+    it('refuses an older upload from history when a newer one is current', async () => {
+      mockAnnualAccountModel.findById.mockReturnValue(
+        mockQuery(anchorWith({ processingStatus: 'PASSED', currentUpload: { uploadId: 'upload-B' } })),
+      );
+
+      await expect(service.retryUpload(ACCOUNT_ID, 'upload-A', user)).rejects.toBeInstanceOf(ConflictException);
+      expect(mockAnnualAccountModel.updateOne).not.toHaveBeenCalled();
+      expect(mockUploadHistoryModel.updateOne).not.toHaveBeenCalled();
+      expect(mockOcrQueue.add).not.toHaveBeenCalled();
+    });
+
+    it('returns 409 and leaves history and the queue alone when the slot changed meanwhile', async () => {
+      mockAnnualAccountModel.findById.mockReturnValue(
+        mockQuery(anchorWith({ processingStatus: 'FAILED', currentUpload: { uploadId: 'upload-A' } })),
+      );
+      mockAnnualAccountModel.updateOne.mockResolvedValue({ modifiedCount: 0 });
+
+      await expect(service.retryUpload(ACCOUNT_ID, 'upload-A', user)).rejects.toThrow(
+        /changed while your request was being processed/,
+      );
+      expect(mockAnnualAccountModel.updateOne.mock.calls[0][0]).toEqual({
+        _id: ACCOUNT_ID,
+        documents: {
+          $elemMatch: {
+            docId: 'balance-sheet',
+            'currentUpload.uploadId': 'upload-A',
+            processingStatus: { $ne: 'PASSED' },
+          },
+        },
+      });
+      expect(mockUploadHistoryModel.updateOne).not.toHaveBeenCalled();
+      expect(mockOcrQueue.add).not.toHaveBeenCalled();
     });
   });
 
