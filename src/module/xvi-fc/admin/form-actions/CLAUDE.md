@@ -24,8 +24,10 @@ changing the bulk path.
   409. Conflicts are 409, never 403 (a 403 logs the frontend out).
 - Bulk (`performBulk`, ADR 0002): the same checks per ULB, but a ULB that fails is skipped with its reason instead of a
   409, and the rest are written. ULBs are grouped by their form's State and written in chunks of 200, one transaction
-  each (guard once, one lock query, one `bulkWrite` + `insertMany`). A chunk whose write matched less, or hit a write
-  conflict, rolls back alone. Every log row carries the request's `batchId`. Emails go after commit, one per ULB.
+  each (guard once, one lock query, one `bulkWrite` + `insertMany`). A chunk whose write matched less, hit a write
+  conflict, or found the State's claim guard busy (the guard's `ConflictException`) rolls back alone, its ULBs marked
+  "changed at the same moment". Every log row carries the request's `batchId`. Emails go after commit, one per ULB;
+  names are looked up last, and a failed lookup leaves them blank rather than losing the committed results.
 - `../../common/admin-workflow/` - the config side, shared with any service that shows a form's status label:
   `admin-workflow.types.ts` (action allowlist, adapter interface, `ADMIN_FORM_ACTION_ADAPTERS` token),
   `admin-workflow-config.helpers.ts` (read-time parser; also the formjson DTO's shape check),

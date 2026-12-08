@@ -304,7 +304,11 @@ export class AdminFormActionsService {
     void adapter.notifyUlbBulk(returned, input).catch(() => undefined);
 
     const returnedIds = new Set(returned.map((r) => String(r.ulbId)));
-    const names = await this.ulbNames(ulbOids);
+    // The chunks have committed: a failed name lookup must not lose the batchId and outcomes, so names go blank.
+    const names = await this.ulbNames(ulbOids).catch((err: unknown) => {
+      this.logger.warn(`Bulk ${action.action} name lookup failed (batchId=${input.batchId})`, err);
+      return new Map<string, string>();
+    });
     const results = dto.items.map((item) => {
       const success = returnedIds.has(item.ulbId);
       return {
@@ -357,7 +361,12 @@ export class AdminFormActionsService {
     if (!candidates.length) return [];
 
     // Serialises with claim-letter lock inserts for this State + year, so a letter can't take a ULB mid-action.
-    await this.claimGuard.touchClaimUndoGuard(new Types.ObjectId(stateKey), candidates[0].yearId, session);
+    // The guard reports a write conflict as a ConflictException: here that means the State changed together.
+    await this.claimGuard
+      .touchClaimUndoGuard(new Types.ObjectId(stateKey), candidates[0].yearId, session)
+      .catch((err: unknown) => {
+        throw err instanceof ConflictException ? new BulkChunkChangedError() : err;
+      });
     const blocked = await adapter.getBlockReasons(action.action, candidates, session);
     const eligible = candidates.filter((record) => {
       const reason = blocked.get(String(record.ulbId));

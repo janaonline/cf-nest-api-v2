@@ -22,7 +22,8 @@ too slow for a whole State inside one HTTP request.
 - **Each write is its own record's.** `applyActionBulk` sends one `updateOne` per form, filtered by its own `_id` and
   the status just checked, and builds each log row from that form alone (ids, From, the values read in the same
   transaction). If the write matches fewer forms than it sent, the whole chunk rolls back and its ULBs come back as
-  "changed at the same moment"; earlier chunks stay committed. A write conflict is treated the same way.
+  "changed at the same moment"; earlier chunks stay committed. A write conflict is treated the same way, including
+  one on the claim guard (which the guard reports as a `ConflictException`).
 - **`batchId`** (a UUID per request) goes on every log row and `adminDecision`, matching the other forms' log rows, so
   the audit shows which returns came together. The timeline shows "(bulk)".
 - **State-wide = preview, then the same POST.** `GET bulk-preview` lists the State's forms at the action's
