@@ -96,4 +96,11 @@ when the draft was last saved.
   try again." (the same guard).
 - A draft's saved per-ULB data (the exemption each ULB relies on, the evidence) is still not refreshed while its ULBs
   stay the same; unchanged by this ADR.
+- Amended 2026-12-08: the State-level evidence (`stateEligibilitySources`) is refreshed by the signed-letter upload.
+  The upload checks the State gate fresh after the per-State guard and saves the gate's PASSED/EXEMPTED sources with
+  the file:
+  - A State that answers a returned State form with an exemption request (SFC at 16, request at 5) can upload; before,
+    every upload failed on the old saved SFC source. The SO then decides that request with the letter.
+  - A return that landed just before the upload, including one that only rejected the State's exemption and so left
+    an older "signed letter removed" notice untouched, makes the gate fail and refuses the upload.
 - MoHUA's own return (6), when built, must close the letter like 16 and follow the same rules.

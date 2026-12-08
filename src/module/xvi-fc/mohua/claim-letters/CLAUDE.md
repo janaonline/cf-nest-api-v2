@@ -40,14 +40,16 @@ can read it (`assertViewScope`), the same as the other claim letter reads.
   saved, and a Redis outage must not hold its response. A build reads the generation before its queries and caches its
   rows only if it is unchanged after; it reads it once more after the write and deletes what it wrote if a clear
   landed in between. A failed generation read counts as a change (it can't tell "never cleared" from "just
-  cleared"), so nothing is cached and a written entry is dropped. The in-process share is keyed by generation too. So a build that was running at the decision, on
+  cleared"), so nothing is cached and a written entry is dropped; a request whose first read fails builds on its own,
+  without joining a build in progress. The in-process share is keyed by generation too. So a build that was running at the decision, on
   any instance, is returned but never left cached, and later requests don't join it. Every other change (ULB and State
   forms, PMU decisions) waits for Refresh. Removing the cache was weighed on 2026-12-03 and kept: the page filters and
   pages on the server, so without it every click would re-check the whole State.
 - **Live part:** the ULB locks and their letters are read on every request (two queries), so a new draft, submit or
   return shows at once. Returned letters hold no locks, so their ULBs show as in no letter. The letter query keeps
   only letters still holding ULBs (`MOHUA_ULB_ELIGIBILITY_LETTER_STATUSES`, not abandoned), since a return can commit
-  between the two reads. A draft (2) is not
+  between the two reads, and only READY ones: a letter mid-build already holds locks but may yet be rolled back. A
+  draft (2) is not
   `linkable`: MoHUA's letter pages list only `MOHUA_CLAIM_LETTERS_LISTED_STATUSES`.
 - **Entry points (UI):** the State page's Claim Letters panel, the State's claim letters header, and the claim letter
   header (filtered to its `batchNumber` via `?batch=N`; a returned letter opens the whole State).

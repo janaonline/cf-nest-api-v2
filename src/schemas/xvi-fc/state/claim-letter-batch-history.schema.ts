@@ -46,6 +46,11 @@ export class ClaimLetterRejectedSourceRef {
 
   @Prop({ type: String, required: true })
   remark!: string;
+
+  // The return rejected an exemption request for this form rather than reopening it. Frozen with the return, so the
+  // State's summary doesn't depend on the ULB's SO mark staying as it was; absent on rows written before it existed.
+  @Prop({ type: Boolean, default: undefined })
+  exemption?: boolean;
 }
 
 export const ClaimLetterRejectedSourceRefSchema = SchemaFactory.createForClass(ClaimLetterRejectedSourceRef);

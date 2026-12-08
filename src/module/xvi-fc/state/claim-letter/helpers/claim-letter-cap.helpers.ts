@@ -38,15 +38,21 @@ export function firstFreeBatchNumber(used: ReadonlySet<number>, maxClaimLetters:
 }
 
 /** An open letter as the last-draft rule reads it. */
-export type OpenLetterStatus = { _id: unknown; currentFormStatus: number };
+export type OpenLetterStatus = { _id: unknown; currentFormStatus: number; assemblyStatus?: string };
 
-/** Open letters, and the drafts among them other than `claimLetterId`. */
+/**
+ * Open letters, and the drafts among them other than `claimLetterId` that could still take a ULB. A letter still being
+ * built holds its place (it counts as open), but isn't one of those drafts: its build may yet fail and be deleted.
+ */
 export function countOpenLetters(
   openLetters: readonly OpenLetterStatus[],
   claimLetterId: string,
 ): { openLetterCount: number; otherDraftCount: number } {
   const otherDraftCount = openLetters.filter(
-    (l) => l.currentFormStatus === FORM_STATUS.IN_PROGRESS && String(l._id) !== claimLetterId,
+    (l) =>
+      l.currentFormStatus === FORM_STATUS.IN_PROGRESS &&
+      l.assemblyStatus !== 'BUILDING' &&
+      String(l._id) !== claimLetterId,
   ).length;
   return { openLetterCount: openLetters.length, otherDraftCount };
 }

@@ -629,6 +629,7 @@ describe('ClaimLetterFormStatusService.assertStateFormsStillReady (submit, ADR 0
       { findById: () => query } as never,
       {} as never,
       {} as never,
+      {} as never,
     );
     return { run: () => service.assertStateFormsStillReady(letterId, session), countDocuments };
   };
@@ -691,6 +692,7 @@ describe('ClaimLetterFormStatusService.describeReturnableStateForms (ADR 0009)',
     const service = new ClaimLetterFormStatusService(
       connection as never,
       batchModel as never,
+      {} as never,
       {} as never,
       {} as never,
     );
