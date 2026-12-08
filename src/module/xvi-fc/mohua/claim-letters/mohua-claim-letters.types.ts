@@ -2,6 +2,7 @@ import type {
   MOHUA_CLAIM_LETTERS_FIRST_CLAIM_STATUS,
   MOHUA_CLAIM_LETTERS_ULB_STATUS,
 } from './mohua-claim-letters.constants';
+import type { ClaimLetterColumnKind } from 'src/module/xvi-fc/state/claim-letter/types/claim-letter-document.types';
 
 /** All money is whole Rupees, as everywhere else in xvi-fc; the UI converts to crore for display. */
 export interface MohuaClaimLettersStateRow {
@@ -67,6 +68,34 @@ export interface MohuaClaimLetterListItem {
   amount: number;
   status: number;
   statusLabel: string;
+  /** Set when the letter was returned because another letter's State form was returned (ADR 0009). */
+  returnedWith: MohuaClaimLetterReturnedWith | null;
+}
+
+/** The letter whose return reopened a State form this letter relied on, and those forms. */
+export interface MohuaClaimLetterReturnedWith {
+  letterId: string;
+  /** That letter's reference, e.g. CF_TR_2026-27_1-1. */
+  number: string;
+  formNames: string[];
+}
+
+/** SFC or GTC as the return dialog offers them: returnable only while at 15 (ADR 0009). */
+export interface MohuaClaimLetterReturnableStateForm {
+  formId: number;
+  name: string;
+  returnable: boolean;
+  /** Why it can't be returned: ACCEPTED (an approval moved it to 5/7), EXEMPTED, NOT_IN_REVIEW; null while returnable. */
+  lockReason: 'ACCEPTED' | 'EXEMPTED' | 'NOT_IN_REVIEW' | null;
+  /** The letter whose approval moved it on, e.g. "Claim Letter 1"; null unless ACCEPTED and found. */
+  acceptedWithLetter: string | null;
+  /**
+   * The letter relied on the State's own exemption request for this form, still under review (5): ticking the form
+   * rejects that request instead of reopening a form (there is none).
+   */
+  rejectsExemption: boolean;
+  /** Live status of that State exemption request (5, 6 or 7); null when the letter relied on none. */
+  exemptionStatus: number | null;
 }
 
 /** The band under a state's claim letters. Money is whole Rupees. */
@@ -106,6 +135,8 @@ export interface MohuaClaimLetterDetail {
   /** Sent back with an approval so a letter changed in the meantime is not approved blind. */
   revision: number;
   number: string;
+  /** As on the list item; the Claim Eligibility CTA filters to it. */
+  batchNumber: number;
   state: { id: string; name: string };
   yearId: string;
   installment: number;
@@ -132,6 +163,15 @@ export interface MohuaClaimLetterDetail {
   returnedUlbCount: number;
   /** ULB exemptions the letter relied on that are still under MoHUA review; approving the letter approves them. */
   pendingExemptionCount: number;
+  /** Under SO review only: SFC and GTC as the return dialog offers them. */
+  stateForms: MohuaClaimLetterReturnableStateForm[];
+  /** Under SO review only: the State's other letters under SO review. A return that reopens a State form returns
+   *  them too; the dialog lists them and sends their ids back as `affectedLetterIds`. */
+  otherLettersUnderReview: { id: string; number: string }[];
+  /** Under SO review only: ULBs marked returned with a State-form row picked; each reopens that whole form. */
+  returnedRowUlbCount: number;
+  /** As on the list item. */
+  returnedWith: MohuaClaimLetterReturnedWith | null;
 }
 
 /** A form the return reopened; `ulbCount` is how many ULBs' forms/rows it covers (0 for a State form with no rows). */
@@ -189,5 +229,116 @@ export interface MohuaClaimLetterSoDecision {
 
 export interface MohuaClaimLetterUlbs {
   items: MohuaClaimLetterUlbRow[];
+  pagination: { page: number; limit: number; total: number; totalPages: number };
+}
+
+// ─── ULB Eligibility page ───────────────────────────────────────────────────
+
+/** One condition column, in the letter's annexure order. `key` is the criterion type. */
+export interface MohuaUlbEligibilityColumn {
+  key: string;
+  /** The criterion's display label, for the Failed condition filter. */
+  label: string;
+  header: string;
+  kind: ClaimLetterColumnKind;
+}
+
+/** One ULB in the cached State-wide build. Whole Rupees. */
+export interface MohuaUlbEligibilityBuildRow {
+  ulbId: string;
+  name: string;
+  censusCode: string | null;
+  sbCode: string | null;
+  /** Devolution allocation for the installment; null when the ULB has none. */
+  allocation: number | null;
+  /** One cell per column: the letter's text, or the ULB form's own status where the letter says "No". For an amount
+   *  column, only its note (e.g. "Exempted"); the figure is in `amounts`. */
+  cells: string[];
+  /** Whole Rupees for an amount column (14th FC unspent, 0 = Nil), null for the others. */
+  amounts: (number | null)[];
+  eligible: boolean;
+  /** Criterion types the ULB fails, plus NO_ALLOCATION. */
+  failedConditions: string[];
+  /** Its exemption requests' distinct statuses (5, 6, 7), ascending; any puts the ULB in the Exemption bucket. */
+  exemptionStatuses: number[];
+}
+
+/** A State condition that fails, for the page banner. */
+export interface MohuaUlbEligibilityStateCondition {
+  label: string;
+  statusLabel: string;
+}
+
+/** The condition check for one State, cached 15 minutes. */
+export interface MohuaUlbEligibilityBuild {
+  /** ISO time the check ran. */
+  asOn: string;
+  stateName: string;
+  designYearLabel: string;
+  stateGate: { passed: boolean; failedConditions: MohuaUlbEligibilityStateCondition[] };
+  /** No ULB has a ULB-owned form past Not Started. */
+  noneStarted: boolean;
+  columns: MohuaUlbEligibilityColumn[];
+  rows: MohuaUlbEligibilityBuildRow[];
+}
+
+/** The letter holding a ULB, read live. Drafts are not linkable: MoHUA can't open them. */
+export interface MohuaUlbEligibilityBatch {
+  claimLetterId: string;
+  batchNumber: number;
+  status: number;
+  statusLabel: string;
+  linkable: boolean;
+}
+
+export interface MohuaUlbEligibilityRow {
+  slNo: number;
+  ulbId: string;
+  name: string;
+  censusCode: string | null;
+  sbCode: string | null;
+  /** Half the allocation each; null when the ULB has none. */
+  tied: number | null;
+  untied: number | null;
+  cells: string[];
+  amounts: (number | null)[];
+  eligible: boolean;
+  failedConditions: string[];
+  exemptionStatuses: number[];
+  batch: MohuaUlbEligibilityBatch | null;
+}
+
+/** State-wide counts, before filters. */
+export interface MohuaUlbEligibilityCounts {
+  total: number;
+  /** Claimable or not, whatever the exemptions: the page summary's figures. */
+  eligible: number;
+  ineligible: number;
+  /** The toggle's split: a ULB with any exemption request counts under `exemption` only, so these add up to `total`. */
+  buckets: { eligible: number; exemption: number; ineligible: number };
+  /** ULBs per exemption request status; a ULB with two statuses counts in each. */
+  exemptionStatuses: { status: number; count: number }[];
+  inLetter: number;
+  notInLetter: number;
+  /** Eligible ULBs no letter holds yet, for the page summary. */
+  eligibleNotInLetter: number;
+  batches: { batchNumber: number; count: number }[];
+  letterStatuses: { status: number; count: number }[];
+}
+
+export interface MohuaUlbEligibility {
+  asOn: string;
+  stateName: string;
+  designYearLabel: string;
+  installment: number;
+  stateGate: MohuaUlbEligibilityBuild['stateGate'];
+  noneStarted: boolean;
+  columns: MohuaUlbEligibilityColumn[];
+  /** Options for the Failed condition filter. */
+  conditions: { key: string; label: string }[];
+  counts: MohuaUlbEligibilityCounts;
+  /** Over every row matching the filters, across pages. */
+  totals: { tied: number; untied: number };
+  items: MohuaUlbEligibilityRow[];
   pagination: { page: number; limit: number; total: number; totalPages: number };
 }

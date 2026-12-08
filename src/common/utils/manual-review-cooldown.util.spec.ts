@@ -1,4 +1,5 @@
 import {
+  MAX_PASSED_REPLACEMENTS,
   MAX_POST_REJECTION_ATTEMPTS,
   MIN_FAILED_UPLOADS_FOR_MANUAL_REVIEW,
   DUR_MIN_FAILED_UPLOADS_FOR_MANUAL_REVIEW,
@@ -6,10 +7,30 @@ import {
   computeUploadBlockedUntil,
   isAwaitingManualReviewDecision,
   isUploadBlocked,
+  nextPassedReplacements,
   nextPostRejectionAttempts,
   failedUploadRunUpdate,
   hasEnoughFailedUploads,
 } from './manual-review-cooldown.util';
+
+describe('nextPassedReplacements', () => {
+  it('counts nothing when the current upload had not passed', () => {
+    expect(nextPassedReplacements({ processingStatus: 'FAILED', passedReplacementsUsed: 3 }, false)).toBeNull();
+    expect(nextPassedReplacements(undefined, false)).toBeNull();
+  });
+
+  it('locks a passed document: no removal or replacement at all', () => {
+    expect(MAX_PASSED_REPLACEMENTS).toBe(0);
+    expect(nextPassedReplacements({ processingStatus: 'PASSED' }, false)?.allowed).toBe(false);
+  });
+
+  it('always allows a returned document and resets its count', () => {
+    expect(nextPassedReplacements({ processingStatus: 'PASSED', passedReplacementsUsed: 1 }, true)).toEqual({
+      allowed: true,
+      value: 0,
+    });
+  });
+});
 
 describe('nextPostRejectionAttempts', () => {
   it('increments by one', () => {

@@ -10,12 +10,11 @@ Each decision below is cited from several files; read the ADR, not just the loca
 
 - [docs/adr/0001-idempotent-retry.md](docs/adr/0001-idempotent-retry.md) - retry safety for create,
   edit and submit, and the concurrency model of each later mutation.
-- [docs/adr/0002-batching-and-locks.md](docs/adr/0002-batching-and-locks.md) - the 3 batch slots,
+- [docs/adr/0002-batching-and-locks.md](docs/adr/0002-batching-and-locks.md) - the batch slots (up to the cap),
   per-ULB locks, the build stages, stale-`BUILDING` recovery and the edit-lock lease.
 - [docs/adr/0003-workflow-transitions.md](docs/adr/0003-workflow-transitions.md) - which mutations
   write history, when the signed letter is cleared, and the submit preconditions.
-- [docs/adr/0004-one-active-batch.md](docs/adr/0004-one-active-batch.md) - one batch in progress per
-  State/year/installment, and why lifting it brings back stale letters.
+- [docs/adr/0004-one-active-batch.md](docs/adr/0004-one-active-batch.md) - superseded by ADR 0009; history only.
 - [docs/adr/0005-exemptions-under-review.md](docs/adr/0005-exemptions-under-review.md) - an exemption
   request under MoHUA review or approved counts; how the claim follows a later decision.
 - [docs/adr/0006-claim-amount-switch.md](docs/adr/0006-claim-amount-switch.md) - the claim is the
@@ -24,6 +23,13 @@ Each decision below is cited from several files; read the ADR, not just the loca
   and return: the fresh re-check, exemptions in the letter's transaction, frozen rows, form history, emails.
 - [docs/adr/0008-ref-no-after-a-return.md](docs/adr/0008-ref-no-after-a-return.md) - a letter built in a slot a
   returned letter held gets `-R<n>` in its Ref No and file names (`resubmissionNumber`).
+- [docs/adr/0009-parallel-claim-letters.md](docs/adr/0009-parallel-claim-letters.md) - several letters in draft and under
+  review at once, up to formjson 26 `meta.maxClaimLetters`; what a State form return does to the other letters; the
+  last-letter rule; one State's submits and SO decisions one at a time.
+- [docs/adr/0010-last-letter-rule-switch.md](docs/adr/0010-last-letter-rule-switch.md) - formjson 26
+  `meta.lastLetterNeedsAllUlbs` (on unless `false`) switches the last-letter rule off; then the last draft submits
+  with the State's confirmation (`confirmedUlbsLeftOut`, the count it was warned about; more left out is a 409
+  `ULBS_LEFT_OUT_NOT_CONFIRMED`), and the history row keeps the ULBs left out (`ulbsLeftOut`).
 
 ## Layout
 
@@ -38,7 +44,8 @@ Each decision below is cited from several files; read the ADR, not just the loca
   totals. Its cached `*ForDisplay` methods serve read-only display paths only; create, edit, submit
   and the letter always evaluate fresh.
 - `services/main/claim-letter.service.ts` - read paths (eligibility summary, claim context, detail,
-  history) and the signed-file upload.
+  history) and the signed-file upload. The history filters by Status (in the State's terms) and batch, and sorts by
+  column (`helpers/claim-letter-history.helpers.ts`); Last activity, newest first, by default.
 - `services/ulb-options/` - the ULB picker: every expected ULB with its ineligibility reason. A ULB
   locked in another batch carries that batch's number (`claimedInBatch`), whatever its eligibility;
   order is eligible, ineligible, then in another batch. `limit` goes up to `CLAIM_LETTER_MAX_ULBS`
@@ -51,7 +58,7 @@ Each decision below is cited from several files; read the ADR, not just the loca
   first) and its checks (ADR 0003).
 - `services/form-status/` - `ClaimLetterFormStatusService`, called by the SO's approve (mohua/claim-letters): in the
   caller's transaction it moves the letter's forms to 5. State forms (and the selected ULBs' Elected Body / FC Unspent rows, plus their Devolution
-  rows: `rowStatus` is null until this move, then 5)  come from the
+  rows: `rowStatus` is null until this move, then 5) come from the
   evidence frozen on the letter, from 15; each selected ULB's forms (Annual Accounts, Bank Account, SLB, DUR) are found
   live from 8 through the enabled ULB-level form-json sources, so a letter built before a ULB form became a condition
   still moves it (a ULB the letter recorded as exempt for a form is skipped). One conditional `updateMany` per
@@ -74,8 +81,9 @@ Each decision below is cited from several files; read the ADR, not just the loca
   rows' 16 back to null (no PMU row review there). The returned letter itself is closed: status 16 plus
   `isAbandoned: true`, so its batch slot and ULB locks are free and the State builds a new letter; MoHUA still lists
   it, and the State summary labels it by status, not "Abandoned". Each reopened form or row is in the history row's
-  `rejectedSourceRefs`.
-- `services/active-batch/` - the one-active-batch rule (ADR 0004); no other file decides it.
+  `rejectedSourceRefs`. The State's `getDetail` turns them into `returnSummary` (State forms, returned ULBs with
+  their forms and remark; `buildReturnSummary`) for a letter the SO returned itself, never for one returned with
+  another letter (`returnedWith`). Form names: `CLAIM_LETTER_FORM_NAMES`, shared with the MoHUA return emails.
 - `services/history/` - the only writer of `ClaimLetterBatchHistory` (ADR 0003).
 - `services/recovery/` - the hourly stale-`BUILDING` cleanup (cron) and `detectAnomalies`, a
   read-only report.
@@ -88,10 +96,10 @@ Each decision below is cited from several files; read the ADR, not just the loca
 - `services/letter-details/` - the State-entered letter details (see "Letter details").
 - `services/final-pdf/` - the final claim letter that goes to MoHUA (see "Final claim letter").
 - `services/form-json/` - this feature's own formjson (formId 26, `CLAIM_LETTER_FORM_ID`): the
-  `signedClaimFile` field, the claim-amount switch `meta.claimAmountEditable` (off unless `true`; ADR
-  0006) with its claimed-vs-allocated band (`meta.varianceLowerPercent` / `varianceUpperPercent`, else
+  `signedClaimFile` field, the claim-amount switch `meta.claimAmountEditable` (off unless `true`; ADR 0006) with its claimed-vs-allocated band (`meta.varianceLowerPercent` / `varianceUpperPercent`, else
   `CLAIM_LETTER_VARIANCE_*_PERCENT`, used only while the switch is on), `meta.letterDetailKeys`,
-  `meta.letterDetailSkipPrefill` and `meta.mergeDocuments`. Invalid entries are logged and skipped.
+  `meta.letterDetailSkipPrefill`, `meta.mergeDocuments`, `meta.maxClaimLetters` and `meta.lastLetterNeedsAllUlbs`
+  (ADR 0010). Invalid entries are logged and skipped.
   `loadFormConfig` fetches the document once per call and derives all of it; never add a second
   fetch for another part of the same document.
 - `helpers/` - pure functions (amount arithmetic, content hash, summary mapping, permissions, letter
@@ -126,9 +134,14 @@ two can never disagree; the frontend renders the backend's text verbatim.
   that is not enabled prints "Not applicable").
 - Cell text is decided only in `buildAnnexureCell` (`helpers/claim-letter-letter.helpers.ts`), whose
   comment lists the rules. A discretionary exemption prints "Exemption requested" while under MoHUA
-  review and "Exempted" once approved (ADR 0005).
+  review and "Exempted" once approved (ADR 0005). MoHUA's ULB Eligibility page reuses it and
+  `ClaimLetterDocumentService.resolveUnspentAmounts`, and only swaps a failed ULB form's "No" for that form's status
+  (`mohua/claim-letters/mohua-ulb-eligibility.helpers.ts`).
 - Dates the State picks are stored as UTC-midnight ISO strings and printed "07 Oct 2026" with UTC
   getters (fixed month names, no locale); the as-on stamp is IST ("07 Oct 2026, 14:30").
+- Each copy prints its own as-on stamp twice: the page 1 note (Row J and the ineligible list) and the annexure's
+  `note` above the first list (both lists). The preview's stamp is its cached build, the .docx's its download; the
+  MoHUA OM copies only the lists and prints its own footnote.
 - Names: each one names the State, FY, installment and batch. `fileBaseName` is
   `CF_TR_2026-27_1-1`, the printed Ref No `CL/TR/2026-27/1-1`, and the .docx, the final PDF download
   and its stored `originalName` `CF_Tripura_Claim-letter-1-1_2026-27`. A letter built in a slot a returned
@@ -170,7 +183,7 @@ Unspent Declaration, ATR), merged with `pdf-lib`.
   never stored) and blocks Submit (400 `FINAL_PDF_INCOMPLETE`, naming the document and its form). An
   unreadable one is a 422 naming the form to fix.
 - Both GETs need only VIEW_STATE_FORMS; a viewer may trigger a build, since it is only a cache. A
-  submitted batch serves its stored copy, with no rebuild and no active-batch guard.
+  submitted batch serves its stored copy, with no rebuild.
 - Submit sends the key the page showed and gets 409 `FINAL_PDF_OUTDATED` when it is stale, also
   when an older merge replaced the reviewed one after the check (the update filter pins the key). The
   summary's `finalClaimLetterStage` (DRAFT / SUBMITTED / null) tells the UI which copy to show.
@@ -178,22 +191,28 @@ Unspent Declaration, ATR), merged with `pdf-lib`.
 
 ## Invariants worth knowing before you change adjacent code
 
-- At most `CLAIM_LETTER_MAX_BATCH_NUMBER` (3) logical batches per (state, year, installment), and
-  each ULB locked into one batch; both are enforced by unique indexes, not just application checks
-  (ADR 0002).
+- At most formjson 26 `meta.maxClaimLetters` (default 3, at most `CLAIM_LETTER_MAX_LETTERS_LIMIT` 10) open letters
+  per (state, year, installment), and each ULB locked into one letter; uniqueness is enforced by unique indexes,
+  the cap by `allocateBatchNumber` and the schema's `batchNumber` bounds (ADR 0002, ADR 0009).
+- Several letters may be drafts or under review at once (ADR 0009). They share the State forms only: an SO return
+  that reopens one (SFC, GTC, or a ULB's Elected Body / FC Unspent / Devolution row) returns every other letter at
+  15 in the same transaction and clears the drafts' signed letters (`stateFormReturnNotice`); SFC and GTC are
+  returnable only at 15. A draft's download and signed upload wait while the State gate fails
+  (`assertStateConditionsMet`), and `getDetail` reports it as `blockedReason`.
 - A frozen claim version is immutable: `createNewVersion` builds a new parent rather than mutating a
   READY one (ADR 0002, ADR 0003).
 - The claimed amount is decided only in `resolveClaimedAmount` (ADR 0006). Switch off (the default):
   the request may omit `claimedAmount`, the server stores the allocation, and a different amount is
   rejected, so every child has `claimedAmount === allocatedAmount` and zero difference. Switch on: the
   request's amount, within the band.
-- Money is whole Rupees throughout, like every other xvi-fc form; `claimedAmount` is `@IsInt()`. The
-  feature went Crore decimals -> whole Rupees -> Rupees with decimals -> whole Rupees, all before
-  launch, so no stored-data migration exists. Decimals were dropped because splitting an allocation
-  across many ULBs never divides evenly and real sums drifted from the target total (one State's rows
-  summed ₹2.08 off); whole numbers make that drift impossible. `helpers/claim-letter-financial.helpers.ts`
-  does all amount arithmetic with plain integers; the variance band cross-multiplies instead of
-  dividing so it stays exact.
+- Money is Rupees with at most 50 paise: `allocatedAmount` is the ULB's Devolution instalment, always
+  Total / 2, so it and `claimedAmount` can end in .50 (devolution-formula's
+  `docs/adr/0002-installments-derived-as-half-of-total.md`). Multiples of 0.5 add exactly, so
+  `helpers/claim-letter-financial.helpers.ts` stays exact with plain arithmetic; the variance band
+  cross-multiplies instead of dividing. The letter's amount in words uses `amountToIndianWords`.
+  `claimedAmount` on the request may carry 50 paise: with the switch off it must equal the allocation,
+  with it on it must be whole Rupees within the band (`resolveClaimedAmount`). Accepting .50 with the
+  switch on is still open (that resolver rule and the UI's decimal check).
 - Each child's `eligibilitySources` holds one snapshot per ULB condition, all already fetched: each
   `FORM_AND_ROW` source (Elected Body, FC Unspent) as its State-level result plus this ULB's row
   evidence (`rowEvidenceByFormId`), and each ULB-owned form (`perCriterion[].formEvidence`). The
@@ -203,12 +222,17 @@ Unspent Declaration, ATR), merged with `pdf-lib`.
   `appliedExemptionIds` is the child's own requests (ADR 0005).
 - Exemption notes (`perUlbExemptionNotes`: under review, or rejected and now failing) feed the ULB row
   badges and the detail summary's `exemptionUnderReviewUlbCount`; they are display-only.
-- Submit's checks all run before its transaction and are listed in ADR 0003; the update filter also
-  pins `signedClaimFile.path`, `letterDetailsUpdatedAt` and `finalClaimPdf.sourceKey` as read.
+- Submit's checks run before its transaction and are listed in ADR 0003; the update filter also
+  pins `signedClaimFile.path`, `letterDetailsUpdatedAt` and `finalClaimPdf.sourceKey` as read. Inside the
+  transaction it writes the per-State guard (`touchClaimUndoGuard`, as the SO's approve and return do) and
+  re-checks its State forms (`assertStateFormsStillReady`); a lost race is a 409 (`toClaimLetterBusyConflict`).
+  The signed-letter upload writes the same way: guard, then the fresh State gate, then the write, which also saves
+  the gate's sources as the letter's `stateEligibilitySources`. So an SO return never slips between its gate check
+  and its write, and a State form answered with an exemption request after a return can still be signed (ADR 0009).
 - Abandon only sets `isAbandoned` (the status stays `IN_PROGRESS`) and releases the locks, so every
   path that acts on a batch checks the flag itself: preview, .docx, signed-file upload and submit
-  reply 409 `CLAIM_LETTER_ABANDONED_MESSAGE`, and the one-active-batch rule ignores an abandoned
-  batch (ADR 0004). Users see it as "Discard" (button, messages, the "Discarded" status label);
+  reply 409 `CLAIM_LETTER_ABANDONED_MESSAGE`, and an abandoned batch frees its place under the cap.
+  Users see it as "Discard" (button, messages, the "Discarded" status label);
   code, the `/abandon` route and the `isAbandoned` field keep "abandon".
 - An edit never frees a removed ULB before it succeeds: validation first, added locks next, removed
   locks released in the final write's transaction (ADR 0002).
