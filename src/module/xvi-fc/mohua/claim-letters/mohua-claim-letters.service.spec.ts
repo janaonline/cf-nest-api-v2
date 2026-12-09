@@ -42,6 +42,7 @@ describe('MohuaClaimLettersService', () => {
   let exemptionModel: { find: jest.Mock };
   let exemptionService: { approve: jest.Mock; reject: jest.Mock };
   let omUlbModel: { countDocuments: jest.Mock; insertMany: jest.Mock; find: jest.Mock };
+  let omModel: { findOne: jest.Mock };
   let grantAllocationModel: { find: jest.Mock };
   let lockModel: { deleteMany: jest.Mock };
   let fileTokens: { signFileUrlForSession: jest.Mock };
@@ -161,6 +162,7 @@ describe('MohuaClaimLettersService', () => {
 
     returnNotifications = { notifyClaimLetterReturned: jest.fn().mockResolvedValue(undefined) };
     ulbEligibility = { clearCache: jest.fn() };
+    omModel = { findOne: jest.fn().mockReturnValue(q(null)) };
     service = new MohuaClaimLettersService(
       stateModel as never,
       yearModel as never,
@@ -180,6 +182,7 @@ describe('MohuaClaimLettersService', () => {
       returnNotifications as never,
       undoEligibility as never,
       ulbEligibility as never,
+      omModel as never,
     );
   });
 
@@ -472,6 +475,19 @@ describe('MohuaClaimLettersService', () => {
       });
       expect(detail.state).toEqual({ id: String(tripura._id), name: 'Tripura' });
       expect(detail.batchNumber).toBe(1);
+      expect(detail.om).toBeNull();
+    });
+
+    it("carries the letter's OM once it is generated", async () => {
+      omModel.findOne.mockReturnValue(q({ status: 'GENERATED', refNo: 'OM/TR/2026-27/1' }));
+
+      const detail = await service.getClaimLetter(String(batchId));
+
+      expect(detail.om).toEqual({ status: 'GENERATED', refNo: 'OM/TR/2026-27/1' });
+      expect(omModel.findOne).toHaveBeenCalledWith({
+        claimLetter: batchId,
+        status: { $in: ['GENERATED', 'SIGNED_UPLOADED'] },
+      });
     });
 
     it("under SO review, offers SFC and GTC as the dialog shows them and lists the State's other letters there", async () => {

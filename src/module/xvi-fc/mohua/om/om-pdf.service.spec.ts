@@ -1,11 +1,14 @@
 import { PDFDocument } from 'pdf-lib';
 import type { ClaimLetterFullDocument } from 'src/module/xvi-fc/state/claim-letter/types/claim-letter-document.types';
 import { buildOmContent } from './om-content.builder';
+import { buildOmDocument } from './om-document.builder';
 import { OmPdfService } from './om-pdf.service';
 
 const row = (key: string) => ({
   key,
-  condition: [{ runs: [{ text: 'Number of duly constituted ULBs with elected bodies in place as on the date of claim' }] }],
+  condition: [
+    { runs: [{ text: 'Number of duly constituted ULBs with elected bodies in place as on the date of claim' }] },
+  ],
   status: [{ runs: [{ text: 'Complied: ', bold: true }, { text: '107/123 (87%) ULBs as per the State certificate' }] }],
 });
 
@@ -69,9 +72,90 @@ describe('OmPdfService', () => {
 
   it("prints the claim letter's ULB lists after the OM on landscape pages, continuing a long list", async () => {
     const pages = (await PDFDocument.load(await service.render(content(11, 200)))).getPages();
-    const withoutLists = (await PDFDocument.load(await service.render({ ...content(11), ulbLists: undefined }))).getPageCount();
+    const withoutLists = (
+      await PDFDocument.load(await service.render({ ...content(11), ulbLists: undefined }))
+    ).getPageCount();
 
     expect(pages.length).toBeGreaterThan(withoutLists + 1);
     pages.slice(withoutLists).forEach((page) => expect(page.getWidth()).toBeGreaterThan(page.getHeight()));
+  });
+
+  it('prints the edited document: the system OM as a document, with the ULB lists after it', async () => {
+    const c = content(11, 200);
+    const values = { omNumber: 'F-1/2026', omDate: '2026-11-04' };
+    const pages = (
+      await PDFDocument.load(await service.render(c, { document: buildOmDocument(c), values }))
+    ).getPages();
+
+    expect(pages[0].getHeight()).toBeGreaterThan(pages[0].getWidth());
+    expect(pages[pages.length - 1].getWidth()).toBeGreaterThan(pages[pages.length - 1].getHeight());
+  });
+
+  it('draws every node and mark the editor has, across pages', async () => {
+    const t = (text: string, marks: { type: string; attrs?: Record<string, unknown> }[] = []) => ({
+      type: 'text',
+      text,
+      marks,
+    });
+    const p = (...content: object[]) => ({ type: 'paragraph', attrs: { textAlign: 'justify' }, content });
+    const cell = (type: string, text: string, colspan = 1) => ({ type, attrs: { colspan }, content: [p(t(text))] });
+    const document = {
+      type: 'doc',
+      content: [
+        { type: 'heading', attrs: { level: 1, textAlign: 'center' }, content: [t('Heading')] },
+        p(
+          { type: 'omField', attrs: { key: 'omNumber' } },
+          t(' bold ', [{ type: 'bold' }]),
+          t('italic ', [{ type: 'italic' }]),
+          t('under ', [{ type: 'underline' }]),
+          t('strike ', [{ type: 'strike' }]),
+          t('code ', [{ type: 'code' }]),
+          t('link ', [{ type: 'link', attrs: { href: 'https://cityfinance.in' } }]),
+          t('₹ coloured', [
+            { type: 'textStyle', attrs: { color: '#c00000', backgroundColor: '#ffff00', fontSize: '16pt' } },
+          ]),
+          { type: 'hardBreak' },
+          t('x'.repeat(400)),
+        ),
+        {
+          type: 'bulletList',
+          content: [
+            {
+              type: 'listItem',
+              content: [
+                p(t('bullet')),
+                {
+                  type: 'orderedList',
+                  attrs: { start: 3 },
+                  content: [{ type: 'listItem', content: [p(t('nested'))] }],
+                },
+              ],
+            },
+          ],
+        },
+        { type: 'blockquote', content: [p(t('quoted'))] },
+        { type: 'codeBlock', content: [t('const a = 1;')] },
+        { type: 'horizontalRule' },
+        {
+          type: 'table',
+          content: [
+            { type: 'tableRow', content: [cell('tableHeader', 'A'), cell('tableHeader', 'B')] },
+            ...Array.from({ length: 80 }, (_, i) => ({
+              type: 'tableRow',
+              content: [cell('tableCell', `row ${i}`, 2)],
+            })),
+          ],
+        },
+      ],
+    };
+    const buffer = await service.render(
+      { ...content(1), ulbLists: undefined },
+      {
+        document: document as never,
+        values: { omNumber: 'F-1', omDate: null },
+      },
+    );
+
+    expect((await PDFDocument.load(buffer)).getPageCount()).toBeGreaterThan(1);
   });
 });
