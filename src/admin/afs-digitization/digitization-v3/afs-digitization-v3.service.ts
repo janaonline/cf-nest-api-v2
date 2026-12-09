@@ -508,6 +508,8 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
         pdfUrl: row.pdfUrl,
         ulbName: row.ulbName,
         batchId,
+        ...(query.ocrEngine && { ocrEngine: query.ocrEngine }),
+        ...this.pipelineOptions(query),
       };
 
       const claimed = await this.claim(data, query.redigitize);
@@ -587,6 +589,8 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
         pdfUrl: afsPdf.pdfUrl,
         ulbName: row.ulbName,
         batchId,
+        ...(query.ocrEngine && { ocrEngine: query.ocrEngine }),
+        ...this.pipelineOptions(query),
       };
 
       if (!(await this.claim(data, query.redigitize))) {
@@ -608,6 +612,16 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
 
     this.logger.log(`AFS digitization v3 enqueue-afs: ${JSON.stringify(summary)}`);
     return { success: true, ...summary };
+  }
+
+  /** Only the stages / engine the caller set; absent ones fall back to FastAPI's defaults (stages on). */
+  private pipelineOptions(query: AfsDigitizationV3QueryDto) {
+    const { enableValidation, enableArithmeticValidation, enableDocumentClassification } = query;
+    return {
+      ...(enableValidation !== undefined && { enableValidation }),
+      ...(enableArithmeticValidation !== undefined && { enableArithmeticValidation }),
+      ...(enableDocumentClassification !== undefined && { enableDocumentClassification }),
+    };
   }
 
   /** Adds one job to Redis. The job id is per file and source, so a ULB file and its AFS upload can run side by side. */
