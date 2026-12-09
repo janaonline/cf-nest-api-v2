@@ -1,6 +1,9 @@
 import * as ExcelJS from 'exceljs';
+import { PassThrough } from 'stream';
 import {
   buildDumpWorkbook,
+  createDumpAllWriter,
+  dumpAllFileName,
   contentsText,
   DumpContext,
   dumpFileName,
@@ -213,6 +216,60 @@ describe('afs-digitization-v3 dump', () => {
       const buffer = await buildDumpWorkbook([], baseContext);
       const { ws } = await readSheet(buffer, 'City Documents');
       expect(ws.rowCount).toBe(1);
+    });
+  });
+
+  describe('createDumpAllWriter', () => {
+    async function writeAll(fill: (writer: ReturnType<typeof createDumpAllWriter>) => void) {
+      const out = new PassThrough();
+      const chunks: Buffer[] = [];
+      out.on('data', (c: Buffer) => chunks.push(c));
+      const done = new Promise((resolve) => out.on('end', resolve));
+      const writer = createDumpAllWriter(out, baseContext.generatedAt);
+      fill(writer);
+      await writer.finish();
+      await done;
+      return Buffer.concat(chunks);
+    }
+
+    it('names the file with the IST date', () => {
+      expect(dumpAllFileName(baseContext.generatedAt)).toBe('afs_dump_all_years_docs_20261209.xlsx');
+    });
+
+    it('streams rows of every slice, each with its own year / audit / document, and a summary', async () => {
+      const buffer = await writeAll((writer) => {
+        writer.addSlice([row()], { yearLabel: '2022-23', auditType: 'audited', docType: 'bal_sheet' });
+        writer.addSlice([], { yearLabel: '2022-23', auditType: 'unAudited', docType: 'bal_sheet' });
+        writer.addSlice([row({ ulbCode: 'KA002' }), row({ ulbCode: 'KA003' })], {
+          yearLabel: '2023-24',
+          auditType: 'unAudited',
+          docType: 'inc_exp',
+        });
+      });
+
+      const { ws, cell } = await readSheet(buffer, 'City Documents');
+      expect(ws.rowCount).toBe(4);
+      expect([cell(2, 'Year'), cell(2, 'Audit Type'), cell(2, 'Document')]).toEqual([
+        '2022-23',
+        'Audited',
+        'Balance Sheet',
+      ]);
+      expect([cell(4, 'ULB Code'), cell(4, 'Year'), cell(4, 'Audit Type'), cell(4, 'Document')]).toEqual([
+        'KA003',
+        '2023-24',
+        'Unaudited',
+        'Income and Expenditure',
+      ]);
+      expect((cell(2, 'PDF Link') as ExcelJS.CellHyperlinkValue).hyperlink).toBe(
+        'https://api/file/download?signature=pdf',
+      );
+
+      const summary = await readSheet(buffer, 'Summary');
+      // Empty slices are left out of the summary
+      expect(summary.cell(2, 'Rows')).toBe(1);
+      expect(summary.cell(3, 'Document')).toBe('Income and Expenditure');
+      expect(summary.cell(3, 'Rows')).toBe(2);
+      expect([summary.cell(4, 'Year'), summary.cell(4, 'Rows')]).toEqual(['Total', 3]);
     });
   });
 });

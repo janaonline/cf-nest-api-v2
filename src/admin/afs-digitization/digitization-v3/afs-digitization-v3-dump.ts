@@ -1,5 +1,6 @@
 import { Buffer } from 'buffer';
 import * as ExcelJS from 'exceljs';
+import type { Writable } from 'stream';
 import { documentTypes } from '../constants/docTypes';
 
 /**
@@ -204,9 +205,120 @@ function scoreCells(info: DumpDigitization | null | undefined) {
 }
 
 const LINK_KEYS = ['pdfLink', 'excelLink', 'afsPdfLink', 'afsExcelLink'] as const;
+const LINK_FONT: Partial<ExcelJS.Font> = { color: { argb: 'FF0563C1' }, underline: true };
+const DATE_FORMAT = 'dd mmm yyyy, hh:mm AM/PM';
 
 function linkCell(url: string | null | undefined, text: string): ExcelJS.CellHyperlinkValue | null {
   return url ? { text, hyperlink: url } : null;
+}
+
+/** Columns of the "City Documents" sheet, shared by the filtered dump and the all-years dump */
+const DUMP_COLUMNS: Partial<ExcelJS.Column>[] = [
+  { header: 'ULB Code', key: 'ulbCode', width: 14 },
+  { header: 'ULB Name', key: 'ulbName', width: 32 },
+  { header: 'State', key: 'stateName', width: 20 },
+  { header: 'Year', key: 'year', width: 10 },
+  { header: 'Audit Type', key: 'auditType', width: 12 },
+  { header: 'Document', key: 'docType', width: 24 },
+  // The ULB's own PDF
+  { header: 'PDF Pages', key: 'pdfPages', width: 10 },
+  { header: 'PDF Size (MB)', key: 'pdfSize', width: 12, style: { numFmt: '0.00' } },
+  { header: 'PDF Link', key: 'pdfLink', width: 12 },
+  { header: 'Job Status', key: 'status', width: 14 },
+  { header: 'Digitized At (IST)', key: 'digitizedAt', width: 20, style: { numFmt: DATE_FORMAT } },
+  { header: 'Duration', key: 'duration', width: 12 },
+  { header: 'OCR Confidence (%)', key: 'ocrConfidence', width: 14, style: { numFmt: '0.0' } },
+  { header: 'Doc Match', key: 'docMatch', width: 10 },
+  { header: 'Confidence (%)', key: 'confidence', width: 14, style: { numFmt: '0.0' } },
+  { header: 'Accuracy', key: 'accuracy', width: 12 },
+  { header: 'Overall', key: 'overall', width: 12 },
+  { header: 'What the file contains', key: 'contents', width: 40 },
+  { header: 'Flags', key: 'flags', width: 28 },
+  { header: 'Excel Link', key: 'excelLink', width: 12 },
+  { header: 'Error', key: 'error', width: 40 },
+  { header: 'Job ID', key: 'jobId', width: 38 },
+  // A PDF uploaded by the AFS team from the page (blank when there is none)
+  { header: 'AFS PDF Pages', key: 'afsPdfPages', width: 12 },
+  { header: 'AFS PDF Size (MB)', key: 'afsPdfSize', width: 14, style: { numFmt: '0.00' } },
+  { header: 'AFS PDF Link', key: 'afsPdfLink', width: 12 },
+  { header: 'AFS Job Status', key: 'afsStatus', width: 14 },
+  { header: 'AFS Digitized At (IST)', key: 'afsDigitizedAt', width: 20, style: { numFmt: DATE_FORMAT } },
+  { header: 'AFS Duration', key: 'afsDuration', width: 12 },
+  { header: 'AFS OCR Confidence (%)', key: 'afsOcrConfidence', width: 14, style: { numFmt: '0.0' } },
+  { header: 'AFS Doc Match', key: 'afsDocMatch', width: 12 },
+  { header: 'AFS Confidence (%)', key: 'afsConfidence', width: 14, style: { numFmt: '0.0' } },
+  { header: 'AFS Accuracy', key: 'afsAccuracy', width: 12 },
+  { header: 'AFS Overall', key: 'afsOverall', width: 12 },
+  { header: 'AFS What the file contains', key: 'afsContents', width: 40 },
+  { header: 'AFS Flags', key: 'afsFlags', width: 20 },
+  { header: 'AFS Excel Link', key: 'afsExcelLink', width: 14 },
+  { header: 'AFS Error', key: 'afsError', width: 40 },
+];
+
+/** The year / audit type / doc type a batch of rows belongs to */
+export interface DumpSlice {
+  yearLabel: string;
+  auditType: string;
+  docType: string;
+}
+
+/** Sets the columns, header style, frozen panes and auto filter of a "City Documents" sheet */
+function setUpDocumentsSheet(ws: ExcelJS.Worksheet) {
+  ws.columns = DUMP_COLUMNS;
+  const header = ws.getRow(1);
+  header.font = { bold: true };
+  header.alignment = { vertical: 'middle', wrapText: true };
+  ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: DUMP_COLUMNS.length } };
+}
+
+/** One sheet row: the values the page shows for this ULB in this slice */
+function rowValues(row: DumpRow, slice: DumpSlice) {
+  const info = row.digitization;
+  const afs = row.afsDigitization;
+  const afsScores = scoreCells(afs);
+  return {
+    ulbCode: row.ulbCode ?? null,
+    ulbName: row.ulbName,
+    stateName: row.stateName,
+    year: slice.yearLabel,
+    auditType: auditTypeName(slice.auditType),
+    docType: docTypeName(slice.docType),
+    pdfPages: row.pdfPageCount ?? info.noOfPages ?? null,
+    pdfSize: sizeMb(row.pdfSizeBytes),
+    pdfLink: linkCell(row.pdfUrlSigned, 'Open PDF'),
+    status: STATUS_LABELS[info.status] ?? info.status,
+    digitizedAt: istCell(info.digitizedAt),
+    duration: formatElapsed(info.elapsedMs),
+    ...scoreCells(info),
+    contents: contentsText(info),
+    flags: flagsText(row, info),
+    excelLink: linkCell(row.excelUrlSigned, 'Open Excel'),
+    error: info.status === 'failed' ? (info.error ?? null) : null,
+    jobId: info.jobId ?? null,
+
+    afsPdfPages: row.afsPdfPageCount ?? null,
+    afsPdfSize: sizeMb(row.afsPdfSizeBytes),
+    afsPdfLink: linkCell(row.afsPdfUrlSigned, 'Open PDF'),
+    afsStatus: afs ? (STATUS_LABELS[afs.status] ?? afs.status) : null,
+    afsDigitizedAt: istCell(afs?.digitizedAt),
+    afsDuration: formatElapsed(afs?.elapsedMs),
+    afsOcrConfidence: afsScores.ocrConfidence,
+    afsDocMatch: afsScores.docMatch,
+    afsConfidence: afsScores.confidence,
+    afsAccuracy: afsScores.accuracy,
+    afsOverall: afsScores.overall,
+    afsContents: contentsText(afs),
+    afsFlags: flagsText(null, afs),
+    afsExcelLink: linkCell(row.afsExcelUrlSigned, 'Open Excel'),
+    afsError: afs?.status === 'failed' ? (afs.error ?? null) : null,
+  };
+}
+
+function styleLinks(row: ExcelJS.Row) {
+  for (const key of LINK_KEYS) {
+    const cell = row.getCell(key);
+    if (cell.value) cell.font = LINK_FONT;
+  }
 }
 
 export async function buildDumpWorkbook(rows: DumpRow[], ctx: DumpContext): Promise<Buffer> {
@@ -214,113 +326,77 @@ export async function buildDumpWorkbook(rows: DumpRow[], ctx: DumpContext): Prom
   workbook.created = ctx.generatedAt;
 
   const ws = workbook.addWorksheet('City Documents', { views: [{ state: 'frozen', ySplit: 1, xSplit: 3 }] });
-  ws.columns = [
-    { header: 'ULB Code', key: 'ulbCode', width: 14 },
-    { header: 'ULB Name', key: 'ulbName', width: 32 },
-    { header: 'State', key: 'stateName', width: 20 },
-    { header: 'Year', key: 'year', width: 10 },
-    { header: 'Audit Type', key: 'auditType', width: 12 },
-    { header: 'Document', key: 'docType', width: 24 },
-    // The ULB's own PDF
-    { header: 'PDF Pages', key: 'pdfPages', width: 10 },
-    { header: 'PDF Size (MB)', key: 'pdfSize', width: 12, style: { numFmt: '0.00' } },
-    { header: 'PDF Link', key: 'pdfLink', width: 12 },
-    { header: 'Job Status', key: 'status', width: 14 },
-    { header: 'Digitized At (IST)', key: 'digitizedAt', width: 20, style: { numFmt: 'dd mmm yyyy, hh:mm AM/PM' } },
-    { header: 'Duration', key: 'duration', width: 12 },
-    { header: 'OCR Confidence (%)', key: 'ocrConfidence', width: 14, style: { numFmt: '0.0' } },
-    { header: 'Doc Match', key: 'docMatch', width: 10 },
-    { header: 'Confidence (%)', key: 'confidence', width: 14, style: { numFmt: '0.0' } },
-    { header: 'Accuracy', key: 'accuracy', width: 12 },
-    { header: 'Overall', key: 'overall', width: 12 },
-    { header: 'What the file contains', key: 'contents', width: 40 },
-    { header: 'Flags', key: 'flags', width: 28 },
-    { header: 'Excel Link', key: 'excelLink', width: 12 },
-    { header: 'Error', key: 'error', width: 40 },
-    { header: 'Job ID', key: 'jobId', width: 38 },
-    // A PDF uploaded by the AFS team from the page (blank when there is none)
-    { header: 'AFS PDF Pages', key: 'afsPdfPages', width: 12 },
-    { header: 'AFS PDF Size (MB)', key: 'afsPdfSize', width: 14, style: { numFmt: '0.00' } },
-    { header: 'AFS PDF Link', key: 'afsPdfLink', width: 12 },
-    { header: 'AFS Job Status', key: 'afsStatus', width: 14 },
-    {
-      header: 'AFS Digitized At (IST)',
-      key: 'afsDigitizedAt',
-      width: 20,
-      style: { numFmt: 'dd mmm yyyy, hh:mm AM/PM' },
-    },
-    { header: 'AFS Duration', key: 'afsDuration', width: 12 },
-    { header: 'AFS OCR Confidence (%)', key: 'afsOcrConfidence', width: 14, style: { numFmt: '0.0' } },
-    { header: 'AFS Doc Match', key: 'afsDocMatch', width: 12 },
-    { header: 'AFS Confidence (%)', key: 'afsConfidence', width: 14, style: { numFmt: '0.0' } },
-    { header: 'AFS Accuracy', key: 'afsAccuracy', width: 12 },
-    { header: 'AFS Overall', key: 'afsOverall', width: 12 },
-    { header: 'AFS What the file contains', key: 'afsContents', width: 40 },
-    { header: 'AFS Flags', key: 'afsFlags', width: 20 },
-    { header: 'AFS Excel Link', key: 'afsExcelLink', width: 14 },
-    { header: 'AFS Error', key: 'afsError', width: 40 },
-  ];
-  const header = ws.getRow(1);
-  header.font = { bold: true };
-  header.alignment = { vertical: 'middle', wrapText: true };
-  ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: ws.columns.length } };
-
-  const yearLabel = ctx.yearLabel;
-  const auditType = auditTypeName(ctx.auditType);
-  const docType = docTypeName(ctx.docType);
-
-  for (const row of rows) {
-    const info = row.digitization;
-    const afs = row.afsDigitization;
-    const scores = scoreCells(info);
-    const afsScores = scoreCells(afs);
-
-    const added = ws.addRow({
-      ulbCode: row.ulbCode ?? null,
-      ulbName: row.ulbName,
-      stateName: row.stateName,
-      year: yearLabel,
-      auditType,
-      docType,
-      pdfPages: row.pdfPageCount ?? info.noOfPages ?? null,
-      pdfSize: sizeMb(row.pdfSizeBytes),
-      pdfLink: linkCell(row.pdfUrlSigned, 'Open PDF'),
-      status: STATUS_LABELS[info.status] ?? info.status,
-      digitizedAt: istCell(info.digitizedAt),
-      duration: formatElapsed(info.elapsedMs),
-      ...scores,
-      contents: contentsText(info),
-      flags: flagsText(row, info),
-      excelLink: linkCell(row.excelUrlSigned, 'Open Excel'),
-      error: info.status === 'failed' ? (info.error ?? null) : null,
-      jobId: info.jobId ?? null,
-
-      afsPdfPages: row.afsPdfPageCount ?? null,
-      afsPdfSize: sizeMb(row.afsPdfSizeBytes),
-      afsPdfLink: linkCell(row.afsPdfUrlSigned, 'Open PDF'),
-      afsStatus: afs ? (STATUS_LABELS[afs.status] ?? afs.status) : null,
-      afsDigitizedAt: istCell(afs?.digitizedAt),
-      afsDuration: formatElapsed(afs?.elapsedMs),
-      afsOcrConfidence: afsScores.ocrConfidence,
-      afsDocMatch: afsScores.docMatch,
-      afsConfidence: afsScores.confidence,
-      afsAccuracy: afsScores.accuracy,
-      afsOverall: afsScores.overall,
-      afsContents: contentsText(afs),
-      afsFlags: flagsText(null, afs),
-      afsExcelLink: linkCell(row.afsExcelUrlSigned, 'Open Excel'),
-      afsError: afs?.status === 'failed' ? (afs.error ?? null) : null,
-    });
-
-    for (const key of LINK_KEYS) {
-      const cell = added.getCell(key);
-      if (cell.value) cell.font = { color: { argb: 'FF0563C1' }, underline: true };
-    }
-  }
+  setUpDocumentsSheet(ws);
+  for (const row of rows) styleLinks(ws.addRow(rowValues(row, ctx)));
 
   addFiltersSheet(workbook, ctx, rows.length);
 
   return Buffer.from((await workbook.xlsx.writeBuffer()) as ArrayBuffer);
+}
+
+/** e.g. `afs_dump_all_years_docs_20261209.xlsx` */
+export function dumpAllFileName(generatedAt: Date): string {
+  return `afs_dump_all_years_docs_${istDay(generatedAt)}.xlsx`;
+}
+
+/**
+ * The all-years dump: too big to hold in memory, so rows are written to `stream` slice by slice as they are loaded
+ * (and bytes keep flowing to the client, so a proxy does not time the request out). Call `addSlice` for each
+ * year / audit type / doc type, then `finish` once: it adds a Summary sheet (rows per slice) and ends the stream.
+ */
+export function createDumpAllWriter(stream: Writable, generatedAt: Date) {
+  const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({ stream, useStyles: true, useSharedStrings: false });
+  workbook.created = generatedAt;
+  const ws = workbook.addWorksheet('City Documents', { views: [{ state: 'frozen', ySplit: 1, xSplit: 3 }] });
+  setUpDocumentsSheet(ws);
+  ws.getRow(1).commit();
+
+  const counts: (DumpSlice & { rows: number })[] = [];
+
+  return {
+    addSlice(rows: DumpRow[], slice: DumpSlice) {
+      for (const row of rows) {
+        const added = ws.addRow(rowValues(row, slice));
+        styleLinks(added);
+        added.commit();
+      }
+      if (rows.length) counts.push({ ...slice, rows: rows.length });
+    },
+
+    async finish() {
+      ws.commit();
+      const summary = workbook.addWorksheet('Summary');
+      summary.columns = [
+        { header: 'Year', key: 'year', width: 10 },
+        { header: 'Audit Type', key: 'auditType', width: 12 },
+        { header: 'Document', key: 'docType', width: 30 },
+        { header: 'Rows', key: 'rows', width: 10 },
+      ];
+      summary.getRow(1).font = { bold: true };
+      for (const c of counts) {
+        summary
+          .addRow({
+            year: c.yearLabel,
+            auditType: auditTypeName(c.auditType),
+            docType: docTypeName(c.docType),
+            rows: c.rows,
+          })
+          .commit();
+      }
+      const total = summary.addRow({ year: 'Total', rows: counts.reduce((sum, c) => sum + c.rows, 0) });
+      total.font = { bold: true };
+      total.commit();
+      summary.addRow({}).commit();
+      summary
+        .addRow({ year: 'Every year, audit type and document; only rows with a ULB or AFS-uploaded PDF' })
+        .commit();
+      const at = summary.addRow({ year: 'Generated at (IST)', docType: istCell(generatedAt) });
+      at.getCell('docType').numFmt = DATE_FORMAT;
+      at.commit();
+      summary.commit();
+      await workbook.commit();
+    },
+  };
 }
 
 /** Second sheet: which filters produced the rows, how many, and when */

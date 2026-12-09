@@ -5,6 +5,7 @@ import {
   HttpCode,
   HttpStatus,
   InternalServerErrorException,
+  Logger,
   Param,
   Post,
   Query,
@@ -19,6 +20,7 @@ import { RolesGuard } from 'src/module/auth/guards/roles.guard';
 import { AfsDigitizationV3QueryDto } from '../dto/afs-digitization-v3-query.dto';
 import { AfsDigitizationV3QueueService } from './afs-digitization-v3-queue.service';
 import { AfsDigitizationV3Service } from './afs-digitization-v3.service';
+import { dumpAllFileName } from './afs-digitization-v3-dump';
 import { Public } from 'src/module/auth/decorators/public.decorator';
 
 @ApiBearerAuth()
@@ -26,6 +28,8 @@ import { Public } from 'src/module/auth/decorators/public.decorator';
 @Roles([Role.ADMIN, Role.AFS_ADMIN])
 @Controller('afs-digitization-v3')
 export class AfsDigitizationV3Controller {
+  private readonly logger = new Logger(AfsDigitizationV3Controller.name);
+
   constructor(
     private readonly digitizationV3Service: AfsDigitizationV3Service,
     private readonly queueService: AfsDigitizationV3QueueService,
@@ -50,6 +54,30 @@ export class AfsDigitizationV3Controller {
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
     return res.send(buffer);
+  }
+
+  /**
+   * "Download All": every year, audit type and doc type in one Excel (rows with a PDF only), ignoring the page's filters.
+   * Streamed as it is built, so a large export neither holds the whole file in memory nor idles past a proxy timeout.
+   */
+  @Post('dump-all')
+  @HttpCode(HttpStatus.OK)
+  async dumpAll(@Res() res: Response) {
+    const generatedAt = new Date();
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${dumpAllFileName(generatedAt)}"`);
+    // A client / proxy hang-up throws nothing here, so log it: it is the only trace of a cut-off download
+    res.on('close', () => {
+      if (!res.writableFinished) this.logger.warn('Download All: connection closed before the file was complete');
+    });
+    try {
+      await this.digitizationV3Service.dumpAll(res, generatedAt);
+    } catch (error) {
+      // Once bytes are on the wire the status cannot change: cut the response so the client sees a failed download
+      if (!res.headersSent) throw error;
+      this.logger.error('Download All failed mid-stream', error instanceof Error ? error.stack : String(error));
+      res.destroy(error instanceof Error ? error : undefined);
+    }
   }
 
   /** Overall cards (total / digitized / queued / processing / failed) across every year and doc type, from `afs_metrics`. */

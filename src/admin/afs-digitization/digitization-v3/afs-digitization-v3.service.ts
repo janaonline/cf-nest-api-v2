@@ -20,7 +20,14 @@ import { DUPLICATE_SLOT_ORDER, DuplicateCheckPdf, findDuplicateSlots } from '../
 import { AfsDigitizationV3QueryDto } from '../dto/afs-digitization-v3-query.dto';
 import { buildPopulationMatch } from 'src/core/helpers/populationCategory.helper';
 import { getUlbsLookupPipeline } from '../queries/afs-excel-files.query';
-import { buildDumpWorkbook, DUMP_LINK_VALIDITY_MS, DumpContext, dumpFileName } from './afs-digitization-v3-dump';
+import {
+  buildDumpWorkbook,
+  createDumpAllWriter,
+  DUMP_LINK_VALIDITY_MS,
+  DumpContext,
+  dumpFileName,
+} from './afs-digitization-v3-dump';
+import type { Writable } from 'stream';
 import {
   AfsDigitizationV3JobData,
   DigitizationV3Result,
@@ -356,6 +363,48 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
       generatedAt: new Date(),
     };
     return { buffer: await buildDumpWorkbook(rows, context), fileName: dumpFileName(context) };
+  }
+
+  /**
+   * "Download All": every year, audit type and v3 doc type in one workbook, ignoring the page's filters. Only rows with
+   * a PDF (the ULB's own or one the AFS team uploaded) are written: an empty slot has nothing to review, and including
+   * them would add every ULB for every year and doc type. Streams to `out` one slice at a time, so memory stays flat.
+   */
+  async dumpAll(out: Writable, generatedAt = new Date()) {
+    const writer = createDumpAllWriter(out, generatedAt);
+    const started = Date.now();
+    let total = 0;
+    this.logger.log('Download All: started');
+    for (const [yearId, yearLabel] of Object.entries(YearIdToLabel)) {
+      if (out.destroyed) {
+        this.logger.warn(`Download All: connection closed before ${yearLabel}, stopping (${total} rows written)`);
+        return;
+      }
+      for (const auditType of UNIQUENESS_AUDIT_TYPES) {
+        for (const docType of V3_DOC_TYPES) {
+          const query = { yearId, auditType, docType } as unknown as AfsDigitizationV3QueryDto;
+          const { rows, records, afsPdfs, afsRecords } = await this.loadSelection(query, false);
+          const shaped = rows
+            .filter((row) => row.pdfUrl || afsPdfs.has(row.ulb.toString()))
+            .map((row) => {
+              const key = row.ulb.toString();
+              return this.shapeRow(
+                row,
+                docType,
+                records.get(key),
+                afsPdfs.get(key),
+                afsRecords.get(key),
+                DUMP_LINK_VALIDITY_MS,
+              );
+            });
+          writer.addSlice(shaped, { yearLabel, auditType, docType });
+          total += shaped.length;
+        }
+      }
+      this.logger.log(`Download All: ${yearLabel} done, ${total} rows so far (${Math.round((Date.now() - started) / 1000)} s)`);
+    }
+    await writer.finish();
+    this.logger.log(`Download All: finished, ${total} rows in ${Math.round((Date.now() - started) / 1000)} s`);
   }
 
   /** The whole selection plus the rows that pass the page's digitization filters, in the requested order. */

@@ -151,6 +151,16 @@ Sheet **Filters** records the filters, the row count and when it was generated. 
 date, e.g. `afs_dump_2023-24_CashflowStatement_Audited_Failed_20261209.xlsx`. Building the workbook is in
 `afs-digitization-v3-dump.ts` (no Mongo, unit-tested); about 3 s for 6,000 rows.
 
+### `POST /dump-all`
+
+**Download All (Years & Docs)** on the page. No body; ignores every filter. One workbook covering every year in
+`YearIdToLabel`, both audit types and every v3 doc type, with the same columns as `/dump`. Only rows with a PDF (the
+ULB's own or an AFS upload) are written: empty slots would add every ULB for every year and doc type. A **Summary** sheet
+counts the rows per year / audit type / document. The workbook is streamed to the response one slice at a time
+(`createDumpAllWriter`), so memory stays flat and bytes keep flowing past proxy timeouts; about 25 s of writing per
+100,000 rows, plus one `loadSelection` per slice. An error after the first bytes cuts the response (logged) since the
+status can no longer change. File name: `afs_dump_all_years_docs_<yyyymmdd IST>.xlsx`.
+
 ### `GET /metrics` and `POST /metrics/rebuild`
 
 The overall cards (`total`, `totalPages`, `digitized`, `queued`, `processing`, `failed`) across every year, audit type and doc
@@ -228,7 +238,7 @@ Route `/afs-digitization-v3` (`authGuard`; no nav menu entry). Table styled like
 
 - Filters: the shared AFS filter sidebar, plus status, contents (consolidated / single) and uploaded type (mismatch / matches)
   in the same sidebar. The extra three apply as soon as picked.
-- Row checkbox, **Queue Selected**, **Queue All Matching**, **Download Dump** (Excel of all matching rows, see `/dump`), **Reload**. The list does **not** auto-refresh; press Reload to see
+- Row checkbox, **Queue Selected**, **Queue All Matching**, **Download Dump** (Excel of all matching rows, see `/dump`), **Download All (Years & Docs)** (see `/dump-all`), **Reload**. The list does **not** auto-refresh; press Reload to see
   queued files move on. Selection is kept across pages and cleared when a filter changes.
 - Uploaded PDF shows a PDF link with page count and size. The Excel icon sits beside the status badge.
 - Three-dot menu: **View log** (dialog, via the log endpoint) and **View job** (opens
