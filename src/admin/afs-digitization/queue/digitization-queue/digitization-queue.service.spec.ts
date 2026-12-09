@@ -6,6 +6,7 @@ import { ConfigService } from '@nestjs/config';
 import { DigitizationQueueService } from './digitization-queue.service';
 import { AfsDigitizationService } from '../../afs-digitization.service';
 import { AfsExcelFile } from 'src/schemas/afs/afs-excel-file.schema';
+import { AfsExcelFileData } from 'src/schemas/afs/afs-excel-file-data.schema';
 import { AfsMetric } from 'src/schemas/afs/afs-metrics.schema';
 import { S3Service } from 'src/core/s3/s3.service';
 
@@ -65,6 +66,13 @@ describe('DigitizationQueueService', () => {
         {
           provide: getModelToken(AfsExcelFile.name),
           useValue: mockAfsExcelFileModel,
+        },
+        {
+          provide: getModelToken(AfsExcelFileData.name),
+          useValue: {
+            deleteOne: jest.fn().mockResolvedValue({ acknowledged: true }),
+            updateOne: jest.fn().mockResolvedValue({ acknowledged: true }),
+          },
         },
         {
           provide: getModelToken(AfsMetric.name),

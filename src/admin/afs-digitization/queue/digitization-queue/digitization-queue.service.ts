@@ -12,6 +12,7 @@ import { firstValueFrom, map } from 'rxjs';
 import { YearIdToLabel } from 'src/core/constants/years';
 import { S3Service } from 'src/core/s3/s3.service';
 import { AfsExcelFile, AfsExcelFileDocument } from 'src/schemas/afs/afs-excel-file.schema';
+import { AfsExcelFileData, AfsExcelFileDataDocument } from 'src/schemas/afs/afs-excel-file-data.schema';
 import { AfsMetric, AfsMetricDocument } from 'src/schemas/afs/afs-metrics.schema';
 import { v4 as uuidv4 } from 'uuid';
 import * as XLSX from 'xlsx';
@@ -64,6 +65,8 @@ export class DigitizationQueueService {
     private readonly digitizationQueue: Queue<DigitizationJobDto>,
     @InjectModel(AfsExcelFile.name)
     private readonly afsExcelFileModel: Model<AfsExcelFileDocument>,
+    @InjectModel(AfsExcelFileData.name)
+    private readonly afsExcelFileDataModel: Model<AfsExcelFileDataDocument>,
     @InjectModel(AfsMetric.name)
     private readonly afsMetricModel: Model<AfsMetricDocument>,
     private readonly http: HttpService,
@@ -184,7 +187,7 @@ export class DigitizationQueueService {
       docType: job.docType,
     };
 
-    const filePath = job.uploadedBy === DigitizationUploadedBy.ULB ? 'ulbFile' : 'afsFile';
+    const filePath: 'ulbFile' | 'afsFile' = job.uploadedBy === DigitizationUploadedBy.ULB ? 'ulbFile' : 'afsFile';
 
     // Build the embedded object (store only what you need)
     const embedded = {
@@ -192,7 +195,6 @@ export class DigitizationQueueService {
       uploadedBy: job.uploadedBy,
       pdfUrl: job.pdfUrl,
       digitizationStatus: isQueue ? QueueStatus.QUEUED : QueueStatus.NOT_STARTED,
-      data: [],
       queue,
       noOfPages: job.noOfPages || 0,
       fileSizeBytes,
@@ -208,11 +210,40 @@ export class DigitizationQueueService {
       },
     };
 
-    return this.afsExcelFileModel.findOneAndUpdate(filter, update, {
+    const file = await this.afsExcelFileModel.findOneAndUpdate(filter, update, {
       upsert: true,
       new: true,
       setDefaultsOnInsert: true,
     });
+
+    // A re-run replaces the file's record, so rows from the previous run must not linger
+    if (file?._id) {
+      await this.afsExcelFileDataModel.deleteOne({ afsExcelFileId: file._id, source: filePath });
+    }
+    return file;
+  }
+
+  /** Stores (or replaces) the parsed rows of one file slot in `afs_xl_file_data`. */
+  private async saveFileData(job: DigitizationJobDto, source: 'ulbFile' | 'afsFile', rows: any[]) {
+    const filter = {
+      ulb: new Types.ObjectId(job.ulb),
+      year: new Types.ObjectId(job.year),
+      auditType: job.auditType,
+      docType: job.docType,
+    };
+    const parent = await this.afsExcelFileModel.findOne(filter, { _id: 1 }).lean();
+    if (!parent) {
+      this.logger.warn(`No afs_xl_files record for ${job.ulb}/${job.year}/${job.docType}; rows not stored`);
+      return;
+    }
+    await this.afsExcelFileDataModel.updateOne(
+      { afsExcelFileId: parent._id, source },
+      {
+        $set: { ...filter, requestId: job.requestId, data: rows },
+        $setOnInsert: { afsExcelFileId: parent._id, source },
+      },
+      { upsert: true },
+    );
   }
 
   async updateAfsExcelFile(job: DigitizationJobDto, updateData: Partial<AfsExcelFile>) {
@@ -262,7 +293,7 @@ export class DigitizationQueueService {
 
   async markJobCompleted(job: DigitizationJobDto, digitizationResp: DigitizationResponse) {
     // mongoose.set('debug', true);
-    const filePath = job.uploadedBy === DigitizationUploadedBy.ULB ? 'ulbFile' : 'afsFile';
+    const filePath: 'ulbFile' | 'afsFile' = job.uploadedBy === DigitizationUploadedBy.ULB ? 'ulbFile' : 'afsFile';
     let parsedData: any[] = [];
     let digitizationStatus = 'failed';
     if (job.digitizedExcelUrl) {
@@ -279,11 +310,14 @@ export class DigitizationQueueService {
     };
     await this.updateAfsMetrics(metrics);
 
-    // this.logger.log('Parsed data rows count:', job, filter);
+    // Rows go to their own collection; the file record keeps only the summary
+    if (parsedData.length) {
+      await this.saveFileData(job, filePath, parsedData);
+    }
+
     return await this.updateAfsExcelFile(job, {
       [`${filePath}.digitizationStatus`]: digitizationStatus,
       [`${filePath}.noOfPages`]: job.noOfPages,
-      [`${filePath}.data`]: parsedData,
       [`${filePath}.excelUrl`]: job.digitizedExcelUrl || '',
       // [`${filePath}.requestId`]: digitizationResp.request_id,
       [`${filePath}.overallConfidenceScore`]: digitizationResp.overall_confidence_score,

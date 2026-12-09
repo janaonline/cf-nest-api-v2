@@ -1,6 +1,6 @@
 // afs-excel-file.schema.ts
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
-import { HydratedDocument, Types, Schema as MongooseSchema } from 'mongoose';
+import { HydratedDocument, Types } from 'mongoose';
 import { Queue, QueueSchema } from '../queue.schema';
 import { DigitizationStatuses, UploadedBy, AuditType } from './enums';
 
@@ -136,9 +136,7 @@ export class AfsExcelFileItem {
   @Prop({ type: String })
   excelUrl: string;
 
-  // data is an array; content is dynamic, so use Mixed
-  @Prop({ type: [MongooseSchema.Types.Mixed], default: [] })
-  data: any[];
+  // Parsed rows live in the `afs_xl_file_data` collection (AfsExcelFileData), not on this document.
 
   // ---- AFS digitization v3 (summary only; the full extraction stays in FastAPI) ----
   // default: undefined keeps these absent on items that were not digitized by v3.
