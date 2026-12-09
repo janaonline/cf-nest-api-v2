@@ -29,7 +29,10 @@ import { ClaimLetterBatchUlb } from 'src/schemas/xvi-fc/state/claim-letter-batch
 import type { FileInfo } from 'src/schemas/common/file.schema';
 import { buildXviFcDownloadFileName } from 'src/shared/utils/xvi-fc-download-file-name.util';
 import { buildOmContent, todayIso } from './om-content.builder';
-import { OmPdfService } from './om-pdf.service';
+import { buildOmDocument } from './om-document.builder';
+import type { ResetOmDocumentDto, SaveOmDocumentDto } from './om-document.dto';
+import { sanitizeOmDocument } from './om-document.sanitizer';
+import { OmPdfService, type OmEditedDocument } from './om-pdf.service';
 import type { SaveOmDraftDto } from './om-draft.dto';
 import { copyClaimLetterUlbsToOm } from './om-ulbs.helper';
 import { allocationRupees } from '../overview/mohua-overview.util';
@@ -43,6 +46,7 @@ import {
 import type {
   OmClaimLetterRow,
   OmContent,
+  OmDocNode,
   OmEditorView,
   OmGeneratedFile,
   OmHistoryRow,
@@ -68,11 +72,27 @@ type LeanOm = {
   ulbCount: number;
   totalAmount: number;
   content: OmContent | null;
+  document: OmDocNode | null;
+  documentRevision?: number;
   signedFile: FileInfo | null;
   generatedAt: Date | null;
 };
 
+/** What an OM document save returns: the new revision for the next save. */
+export interface OmDocumentSaved {
+  documentRevision: number;
+  document: OmDocNode;
+}
+
 const ISSUED_STATUSES: OmStatus[] = [OM_STATUS.GENERATED, OM_STATUS.SIGNED_UPLOADED];
+const OM_EDITED_SINCE_DOWNLOAD =
+  'This Office Memorandum was edited after it was downloaded. Download it again, get that copy signed and upload it.';
+/** A document revision as a filter: 0 also matches an OM saved before revisions existed. */
+function revisionFilter(revision: number | undefined): number | { $in: (number | null)[] } {
+  return revision ? revision : { $in: [0, null] };
+}
+const OM_DOCUMENT_STALE_MESSAGE =
+  'This Office Memorandum was changed in another window or by another user. Reload it to see the latest version.';
 const DUPLICATE_KEY = 11000;
 
 /**
@@ -169,12 +189,13 @@ export class OmService {
     const letter = await this.loadVerifiedLetter(claimLetterId);
     const om = await this.findOm(letter._id);
     const values = { omNumber: om?.omNumber ?? null, omDate: om?.omDate ?? todayIso() };
-    const [{ ulbLists: _printedOnly, ...content }, ulbs] = await Promise.all([
+    const [fullContent, ulbs] = await Promise.all([
       om?.content && om.status !== OM_STATUS.DRAFT
         ? Promise.resolve(om.content)
         : this.buildContent(letter, values.omNumber, values.omDate),
       this.loadLetterUlbs(letter._id),
     ]);
+    const { ulbLists: _printedOnly, ...content } = fullContent;
     return {
       omId: om ? String(om._id) : null,
       status: om?.status ?? OM_STATUS.DRAFT,
@@ -182,6 +203,9 @@ export class OmService {
       fields: OM_FIELDS,
       values,
       content,
+      // Not edited yet (or generated before editing existed): the system OM, saved on its first edit.
+      document: om?.document ?? buildOmDocument(fullContent),
+      documentRevision: om?.documentRevision ?? 0,
       // An OM always covers every ULB on its letter: none is excluded at this step.
       counts: { noActionRecorded: letter.ulbCount, excluded: 0, included: letter.ulbCount },
       ulbs,
@@ -240,13 +264,14 @@ export class OmService {
   }
 
   /**
-   * Issues the OM: checks the "No.", numbers it (OM/<STATE>/<FY>/<n>), freezes its content and stamps it on every ULB
-   * of the letter, in one transaction, then renders the PDF. Calling it again returns the issued OM's file.
+   * Issues the OM: checks the "No.", numbers it (OM/<STATE>/<FY>/<n>), freezes its content, seeds the editable
+   * document from it and stamps it on every ULB of the letter, in one transaction. Returns the editor view, where the
+   * SO edits the OM and downloads its PDF. Calling it again returns the issued OM's view.
    */
-  async generate(claimLetterId: string, user: AuthUser, ip?: string, userAgent?: string): Promise<OmGeneratedFile> {
+  async generate(claimLetterId: string, user: AuthUser, ip?: string, userAgent?: string): Promise<OmEditorView> {
     const letter = await this.loadVerifiedLetter(claimLetterId);
     const existing = await this.findOm(letter._id);
-    if (existing?.content && existing.status !== OM_STATUS.DRAFT) return this.render(existing.content, letter._id);
+    if (existing?.content && existing.status !== OM_STATUS.DRAFT) return this.getEditor(claimLetterId);
 
     const omNumber = existing?.omNumber?.trim() || null;
     if (!omNumber) throw new BadRequestException('Fill in the OM No. before generating the Office Memorandum.');
@@ -277,7 +302,12 @@ export class OmService {
 
       const om = await this.omModel
         .findOneAndUpdate(
-          { claimLetter: letter._id, status: OM_STATUS.DRAFT },
+          // Pinned on the draft's revision too: an edit saved while Generate ran must not be overwritten (-> 409).
+          {
+            claimLetter: letter._id,
+            status: OM_STATUS.DRAFT,
+            documentRevision: revisionFilter(existing?.documentRevision),
+          },
           {
             $set: {
               status: OM_STATUS.GENERATED,
@@ -288,6 +318,8 @@ export class OmService {
               ulbCount: letter.ulbCount,
               totalAmount: content.totalAmount,
               content,
+              // The SO's draft edits carry over (same revision, so the open page keeps saving); else the system OM.
+              document: existing?.document ?? buildOmDocument(content),
               generatedBy: userOid,
               generatedAt: now,
               updatedBy: userOid,
@@ -331,22 +363,148 @@ export class OmService {
       await session.endSession();
     }
 
-    return this.render(content, letter._id);
+    return this.getEditor(claimLetterId);
   }
 
-  /** The issued OM's PDF again, from its frozen content and the letter's frozen annexures. */
+  /**
+   * The issued OM's PDF: the document as the SO edited it (the frozen system OM for one generated before editing
+   * existed), its ULB lists and the letter's frozen annexures. Always the latest edit, so it is also the preview.
+   */
   async downloadPdf(omId: string): Promise<OmGeneratedFile> {
     const om = await this.findIssuedOm(omId);
-    return this.render(om.content as OmContent, om.claimLetter);
+    const edited: OmEditedDocument | null = om.document
+      ? { document: om.document, values: { omNumber: om.omNumber, omDate: om.omDate } }
+      : null;
+    return this.render(om.content as OmContent, om.claimLetter, edited);
   }
 
-  /** Saves the signed copy back from e-Office (PDF up to 5 MB); a new upload replaces the previous one. */
+  /**
+   * Saves the SO's edit of the OM, as a draft or once generated (refused once the signed copy is uploaded). The
+   * document is checked and cleaned first, then written only if nobody saved since the revision the page edited
+   * (compare-and-set; a draft with no OM row yet is created), and logged with the document before and after, in one
+   * transaction. An unchanged document writes nothing. Generate keeps a draft's edits.
+   */
+  async saveDocument(
+    claimLetterId: string,
+    dto: SaveOmDocumentDto,
+    user: AuthUser,
+    ip?: string,
+    userAgent?: string,
+  ): Promise<OmDocumentSaved> {
+    return this.writeDocument(claimLetterId, sanitizeOmDocument(dto.document), dto.revision, user, ip, userAgent);
+  }
+
+  /** Puts the system OM back (the SO's edits are dropped), as a logged edit like any other. */
+  async resetDocument(
+    claimLetterId: string,
+    dto: ResetOmDocumentDto,
+    user: AuthUser,
+    ip?: string,
+    userAgent?: string,
+  ): Promise<OmDocumentSaved> {
+    return this.writeDocument(claimLetterId, null, dto.revision, user, ip, userAgent);
+  }
+
+  /**
+   * `document` null = the system OM (reset). A draft stores null then, so the system OM keeps following the letter
+   * until Generate freezes it; a generated OM stores the system OM built from its frozen content.
+   */
+  private async writeDocument(
+    claimLetterId: string,
+    document: OmDocNode | null,
+    revision: number,
+    user: AuthUser,
+    ip?: string,
+    userAgent?: string,
+  ): Promise<OmDocumentSaved> {
+    const letter = await this.loadVerifiedLetter(claimLetterId);
+    const om = await this.findOm(letter._id);
+    const status = om?.status ?? OM_STATUS.DRAFT;
+    if (status === OM_STATUS.SIGNED_UPLOADED) {
+      throw new ConflictException(
+        'The signed OM has been uploaded, so this Office Memorandum can no longer be edited.',
+      );
+    }
+    const current = om?.documentRevision ?? 0;
+    if (revision !== current) throw new ConflictException(OM_DOCUMENT_STALE_MESSAGE);
+
+    const system = (): Promise<OmDocNode> =>
+      status === OM_STATUS.GENERATED
+        ? Promise.resolve(buildOmDocument(om?.content as OmContent))
+        : this.buildContent(letter, om?.omNumber ?? null, om?.omDate ?? todayIso()).then(buildOmDocument);
+    const before = om?.document ?? (await system());
+    const after = document ?? (await system());
+    if (JSON.stringify(before) === JSON.stringify(after)) return { documentRevision: current, document: after };
+    const stored = document === null && status === OM_STATUS.DRAFT ? null : after;
+
+    const userOid = new Types.ObjectId(user._id);
+    const session = await this.connection.startSession();
+    try {
+      session.startTransaction();
+      // No OM row yet (a draft never saved): the upsert creates it. If another tab created it meanwhile, the upsert
+      // hits the one-OM-per-letter index -> 409, like a stale revision.
+      const written = await this.omModel
+        .updateOne(
+          { claimLetter: letter._id, status, documentRevision: revisionFilter(current) },
+          {
+            $set: { document: stored, documentRevision: current + 1, updatedBy: userOid },
+            $setOnInsert: { state: letter.state, year: letter.year, installment: letter.installment },
+          },
+          { upsert: !om, session },
+        )
+        .exec();
+      if (written.matchedCount === 0 && !written.upsertedId) throw new ConflictException(OM_DOCUMENT_STALE_MESSAGE);
+      // The draft row may have been created meanwhile by a box save (PATCH draft): the filter then matched it.
+      const omId =
+        om?._id ??
+        (written.upsertedId as Types.ObjectId | null) ??
+        (
+          await this.omModel
+            .findOne({ claimLetter: letter._id })
+            .select('_id')
+            .session(session)
+            .lean<{ _id: Types.ObjectId }>()
+            .exec()
+        )?._id;
+      if (!omId) throw new ConflictException(OM_DOCUMENT_STALE_MESSAGE);
+      await this.omLogModel.create(
+        [
+          {
+            om: omId,
+            action: 'DOCUMENT_EDITED',
+            before,
+            after,
+            changedBy: userOid,
+            changedAt: new Date(),
+            ipAddress: ip ?? null,
+            userAgent: userAgent ?? null,
+          },
+        ],
+        { session },
+      );
+      await session.commitTransaction();
+    } catch (err) {
+      await session.abortTransaction();
+      if (isDuplicateKey(err)) throw new ConflictException(OM_DOCUMENT_STALE_MESSAGE);
+      throw err;
+    } finally {
+      await session.endSession();
+    }
+    return { documentRevision: current + 1, document: after };
+  }
+
+  /**
+   * Saves the signed copy back from e-Office (PDF up to 5 MB); a new upload replaces the previous one. With
+   * `documentRevision` (the revision of the PDF that was downloaded for signature) the upload is refused (409) if the
+   * OM was edited since, so the signed copy and the OM the portal prints always match.
+   */
   async uploadSignedFile(
     omId: string,
     fileRef: XviFcFileRefDto,
     user: AuthUser,
     ip?: string,
     userAgent?: string,
+    documentRevision?: number,
   ): Promise<OmHistoryRow> {
     const om = await this.findIssuedOm(omId);
     const { file, errors } = this.fileInfoNormalizer.normalizeInboundFileInfo(
@@ -355,13 +513,20 @@ export class OmService {
       { allowedExtensions: ['pdf'], maxSizeKb: OM_SIGNED_FILE_MAX_SIZE_KB, fieldKey: 'signedFile' },
     );
     if (errors.length) throw new BadRequestException({ message: 'Validation failed.', errors: { signedFile: errors } });
+    const pinned = documentRevision !== undefined;
+    if (pinned && documentRevision !== (om.documentRevision ?? 0))
+      throw new ConflictException(OM_EDITED_SINCE_DOWNLOAD);
 
     if (file !== undefined) {
       const userOid = new Types.ObjectId(user._id);
       const now = new Date();
-      await this.omModel
+      const written = await this.omModel
         .updateOne(
-          { _id: om._id, status: { $in: ISSUED_STATUSES } },
+          {
+            _id: om._id,
+            status: { $in: ISSUED_STATUSES },
+            ...(pinned && { documentRevision: revisionFilter(documentRevision) }),
+          },
           {
             $set: {
               signedFile: file,
@@ -373,6 +538,7 @@ export class OmService {
           },
         )
         .exec();
+      if (pinned && written.matchedCount === 0) throw new ConflictException(OM_EDITED_SINCE_DOWNLOAD);
       await this.omLogModel.create({
         om: om._id,
         action: 'SIGNED_UPLOADED',
@@ -400,8 +566,15 @@ export class OmService {
   // ─── Helpers ──────────────────────────────────────────────────────────────
 
   /** The OM, then the claim letter's annexure pages, as one PDF. */
-  private async render(content: OmContent, claimLetter: Types.ObjectId): Promise<OmGeneratedFile> {
-    const [omPdf, annexures] = await Promise.all([this.pdfService.render(content), this.loadAnnexures(claimLetter)]);
+  private async render(
+    content: OmContent,
+    claimLetter: Types.ObjectId,
+    edited: OmEditedDocument | null = null,
+  ): Promise<OmGeneratedFile> {
+    const [omPdf, annexures] = await Promise.all([
+      this.pdfService.render(content, edited),
+      this.loadAnnexures(claimLetter),
+    ]);
     const out = await PDFDocument.load(omPdf);
     if (annexures) {
       const pages = await out.copyPages(annexures.doc, annexures.pageIndices);
@@ -477,6 +650,7 @@ export class OmService {
         // Issued = the signed OM is back; its date is the "Dated" printed on it, which MoHUA typed in the OM.
         issuedOn: signed ? om.omDate : null,
         status: om.status,
+        documentRevision: om.documentRevision ?? 0,
         signedFile: file?.path
           ? {
               name: file.originalName || file.name || 'signed-om.pdf',

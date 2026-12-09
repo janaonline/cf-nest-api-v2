@@ -58,6 +58,9 @@ const fullDocument = {
   rowsByList: { ELIGIBLE: [], INELIGIBLE: [] },
 };
 
+const omContent = { stateName: 'Tripura', installment: 1, designYearLabel: '2026-27' };
+const editedDoc = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Edited' }] }] };
+
 describe('OmService', () => {
   let omModel: {
     findOne: jest.Mock;
@@ -153,13 +156,14 @@ describe('OmService', () => {
 
   describe('generate', () => {
     it('numbers the OM, freezes its content and stamps every ULB of the letter, in one transaction', async () => {
-      const file = await service.generate(String(letterId), user, '1.2.3.4', 'jest');
+      await service.generate(String(letterId), user, '1.2.3.4', 'jest');
 
       const [filter, update] = omModel.findOneAndUpdate.mock.calls[0] as [
         Record<string, unknown>,
         { $set: Record<string, unknown> },
       ];
-      expect(filter).toEqual({ claimLetter: letterId, status: OM_STATUS.DRAFT });
+      // Pinned on the draft's revision, so an edit saved while Generate ran is not overwritten.
+      expect(filter).toEqual({ claimLetter: letterId, status: OM_STATUS.DRAFT, documentRevision: { $in: [0, null] } });
       expect(update.$set).toMatchObject({
         status: OM_STATUS.GENERATED,
         omNumber: 'F-1/2026',
@@ -168,6 +172,8 @@ describe('OmService', () => {
         ulbCount: 2,
         totalAmount: 60_000_000,
       });
+      // The editable document is seeded from the frozen content.
+      expect(update.$set.document).toMatchObject({ type: 'doc' });
       expect(omUlbModel.updateMany).toHaveBeenCalledWith(
         { claimLetter: letterId, om: null },
         { $set: { om: omId } },
@@ -177,28 +183,8 @@ describe('OmService', () => {
         session,
       });
       expect(session.commitTransaction).toHaveBeenCalled();
-      expect(file.fileName).toMatch(/\.pdf$/);
-    });
-
-    it("returns one PDF: the OM's pages, then the claim letter's annexures without its signed covering letter", async () => {
-      const file = await service.generate(String(letterId), user);
-
-      // 2 OM pages + (3 final-PDF pages - 1 signed-letter page).
-      expect(await pageCount(file.buffer)).toBe(4);
-    });
-
-    it('issues the OM alone for a letter that has no stored final PDF', async () => {
-      batchModel.findById.mockReturnValue(q({ finalClaimPdf: null, signedClaimFile: { path: 'signed.pdf' } }));
-
-      const file = await service.generate(String(letterId), user);
-
-      expect(await pageCount(file.buffer)).toBe(2);
-    });
-
-    it('refuses (422) when the stored annexures cannot be read', async () => {
-      s3Service.getPdfBufferFromS3.mockResolvedValue(Buffer.from('not a pdf'));
-
-      await expect(service.generate(String(letterId), user)).rejects.toThrow(UnprocessableEntityException);
+      // Generate opens the editor; the PDF is downloaded separately.
+      expect(pdfService.render).not.toHaveBeenCalled();
     });
 
     it('needs the OM No., and only for a letter the SO verified', async () => {
@@ -210,13 +196,27 @@ describe('OmService', () => {
       expect(session.startTransaction).not.toHaveBeenCalled();
     });
 
-    it('returns the issued OM again, from its frozen content, without writing', async () => {
-      const content = { stateName: 'Tripura', installment: 1, designYearLabel: '2026-27' };
-      omModel.findOne.mockReturnValue(q({ _id: omId, status: OM_STATUS.GENERATED, content }));
+    it("keeps the draft's edited document", async () => {
+      omModel.findOne.mockReturnValue(
+        q({ _id: omId, status: OM_STATUS.DRAFT, omNumber: 'F-1/2026', document: editedDoc, documentRevision: 3 }),
+      );
 
       await service.generate(String(letterId), user);
 
-      expect(pdfService.render).toHaveBeenCalledWith(content);
+      const [, update] = omModel.findOneAndUpdate.mock.calls[0] as [unknown, { $set: Record<string, unknown> }];
+      expect(update.$set.document).toEqual(editedDoc);
+      expect(update.$set).not.toHaveProperty('documentRevision');
+    });
+
+    it('returns the issued OM again, with its edited document, without writing', async () => {
+      const content = { stateName: 'Tripura', installment: 1, designYearLabel: '2026-27' };
+      omModel.findOne.mockReturnValue(
+        q({ _id: omId, status: OM_STATUS.GENERATED, content, document: editedDoc, documentRevision: 3 }),
+      );
+
+      const view = await service.generate(String(letterId), user);
+
+      expect(view).toMatchObject({ status: OM_STATUS.GENERATED, document: editedDoc, documentRevision: 3 });
       expect(session.startTransaction).not.toHaveBeenCalled();
     });
 
@@ -229,6 +229,200 @@ describe('OmService', () => {
     });
   });
 
+  describe('downloadPdf', () => {
+    const issued = (extra: Record<string, unknown> = {}) =>
+      q({
+        _id: omId,
+        claimLetter: letterId,
+        status: OM_STATUS.GENERATED,
+        omNumber: 'F-1',
+        omDate: '2026-11-04',
+        content: omContent,
+        ...extra,
+      });
+
+    it("returns one PDF: the OM's pages, then the claim letter's annexures without its signed covering letter", async () => {
+      omModel.findOne.mockReturnValue(issued());
+
+      const file = await service.downloadPdf(String(omId));
+
+      // 2 OM pages + (3 final-PDF pages - 1 signed-letter page).
+      expect(await pageCount(file.buffer)).toBe(4);
+      expect(pdfService.render).toHaveBeenCalledWith(omContent, null);
+    });
+
+    it('prints the edited document when there is one, with the OM boxes', async () => {
+      omModel.findOne.mockReturnValue(issued({ document: editedDoc }));
+
+      await service.downloadPdf(String(omId));
+
+      expect(pdfService.render).toHaveBeenCalledWith(omContent, {
+        document: editedDoc,
+        values: { omNumber: 'F-1', omDate: '2026-11-04' },
+      });
+    });
+
+    it('issues the OM alone for a letter that has no stored final PDF', async () => {
+      omModel.findOne.mockReturnValue(issued());
+      batchModel.findById.mockReturnValue(q({ finalClaimPdf: null, signedClaimFile: { path: 'signed.pdf' } }));
+
+      expect(await pageCount((await service.downloadPdf(String(omId))).buffer)).toBe(2);
+    });
+
+    it('refuses (422) when the stored annexures cannot be read', async () => {
+      omModel.findOne.mockReturnValue(issued());
+      s3Service.getPdfBufferFromS3.mockResolvedValue(Buffer.from('not a pdf'));
+
+      await expect(service.downloadPdf(String(omId))).rejects.toThrow(UnprocessableEntityException);
+    });
+  });
+
+  describe('saveDocument', () => {
+    const stored = (extra: Record<string, unknown> = {}) =>
+      q({ _id: omId, status: OM_STATUS.GENERATED, content: {}, document: editedDoc, documentRevision: 2, ...extra });
+    const changed = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'New point' }] }] };
+
+    beforeEach(() => omModel.updateOne.mockReturnValue(q({ matchedCount: 1, modifiedCount: 1 })));
+
+    it('writes the edit on the revision the page edited and logs it with before/after, in one transaction', async () => {
+      omModel.findOne.mockReturnValue(stored());
+
+      const saved = await service.saveDocument(
+        String(omId),
+        { document: changed, revision: 2 },
+        user,
+        '1.2.3.4',
+        'jest',
+      );
+
+      expect(saved).toEqual({ documentRevision: 3, document: changed });
+      const [filter, update] = omModel.updateOne.mock.calls[0] as [
+        Record<string, unknown>,
+        { $set: Record<string, unknown> },
+      ];
+      expect(filter).toMatchObject({ claimLetter: letterId, status: OM_STATUS.GENERATED, documentRevision: 2 });
+      expect(update.$set).toMatchObject({ document: changed, documentRevision: 3 });
+      expect(omLogModel.create).toHaveBeenCalledWith(
+        [expect.objectContaining({ om: omId, action: 'DOCUMENT_EDITED', before: editedDoc, after: changed })],
+        { session },
+      );
+      expect(session.commitTransaction).toHaveBeenCalled();
+    });
+
+    it('writes nothing for an unchanged document', async () => {
+      omModel.findOne.mockReturnValue(stored());
+
+      const saved = await service.saveDocument(String(letterId), { document: editedDoc, revision: 2 }, user);
+
+      expect(saved.documentRevision).toBe(2);
+      expect(session.startTransaction).not.toHaveBeenCalled();
+    });
+
+    it('refuses (409) a stale revision, before or during the write', async () => {
+      omModel.findOne.mockReturnValue(stored());
+      await expect(service.saveDocument(String(letterId), { document: changed, revision: 1 }, user)).rejects.toThrow(
+        ConflictException,
+      );
+
+      omModel.updateOne.mockReturnValue(q({ matchedCount: 0, modifiedCount: 0 }));
+      await expect(service.saveDocument(String(letterId), { document: changed, revision: 2 }, user)).rejects.toThrow(
+        ConflictException,
+      );
+      expect(session.abortTransaction).toHaveBeenCalled();
+      expect(omLogModel.create).not.toHaveBeenCalled();
+    });
+
+    it('refuses (409) once the signed OM is uploaded', async () => {
+      omModel.findOne.mockReturnValue(stored({ status: OM_STATUS.SIGNED_UPLOADED }));
+
+      await expect(service.saveDocument(String(letterId), { document: changed, revision: 2 }, user)).rejects.toThrow(
+        ConflictException,
+      );
+    });
+
+    it('saves a draft never saved before by creating its OM row, and resets a draft to the live system OM', async () => {
+      omModel.findOne.mockReturnValue(q(null));
+      omModel.updateOne.mockReturnValue(q({ matchedCount: 0, modifiedCount: 0, upsertedId: omId }));
+
+      const saved = await service.saveDocument(String(letterId), { document: changed, revision: 0 }, user);
+
+      expect(saved.documentRevision).toBe(1);
+      const [filter, update, options] = omModel.updateOne.mock.calls[0] as [
+        Record<string, unknown>,
+        { $setOnInsert: Record<string, unknown> },
+        { upsert: boolean },
+      ];
+      expect(filter).toMatchObject({
+        claimLetter: letterId,
+        status: OM_STATUS.DRAFT,
+        documentRevision: { $in: [0, null] },
+      });
+      expect(update.$setOnInsert).toMatchObject({ state: stateId, year: yearId, installment: 1 });
+      expect(options.upsert).toBe(true);
+      expect(omLogModel.create).toHaveBeenCalledWith([expect.objectContaining({ om: omId, after: changed })], {
+        session,
+      });
+
+      omModel.findOne.mockReturnValue(
+        q({ _id: omId, status: OM_STATUS.DRAFT, omNumber: 'F-1', document: changed, documentRevision: 1 }),
+      );
+      omModel.updateOne.mockReturnValue(q({ matchedCount: 1, modifiedCount: 1 }));
+      const reset = await service.resetDocument(String(letterId), { revision: 1 }, user);
+      expect(reset.document).toMatchObject({ type: 'doc' });
+      expect(reset.document).not.toEqual(changed);
+      // A reset draft stores no document, so the system OM keeps following the letter until Generate.
+      const [, resetUpdate] = omModel.updateOne.mock.calls[1] as [unknown, { $set: Record<string, unknown> }];
+      expect(resetUpdate.$set.document).toBeNull();
+    });
+
+    it('saves into a draft row a box save created meanwhile, instead of a false 409', async () => {
+      omModel.findOne.mockReturnValueOnce(q(null)).mockReturnValueOnce(q({ _id: omId }));
+      omModel.updateOne.mockReturnValue(q({ matchedCount: 1, modifiedCount: 1, upsertedId: null }));
+
+      const saved = await service.saveDocument(String(letterId), { document: changed, revision: 0 }, user);
+
+      expect(saved.documentRevision).toBe(1);
+      expect(omLogModel.create).toHaveBeenCalledWith([expect.objectContaining({ om: omId })], { session });
+    });
+
+    it('stores the system OM when a generated OM is reset (its content is frozen)', async () => {
+      const generatedContent = (await service.getEditor(String(letterId))).content;
+      omModel.findOne.mockReturnValue(
+        q({
+          _id: omId,
+          status: OM_STATUS.GENERATED,
+          content: { ...generatedContent, ulbLists: undefined },
+          document: changed,
+          documentRevision: 2,
+        }),
+      );
+
+      await service.resetDocument(String(letterId), { revision: 2 }, user);
+
+      const [, update] = omModel.updateOne.mock.calls[0] as [unknown, { $set: Record<string, unknown> }];
+      expect(update.$set.document).toMatchObject({ type: 'doc' });
+    });
+
+    it('refuses (409) when another tab created the draft OM first', async () => {
+      omModel.findOne.mockReturnValue(q(null));
+      omModel.updateOne.mockReturnValue({ exec: jest.fn().mockRejectedValue({ code: 11000 }) });
+
+      await expect(service.saveDocument(String(letterId), { document: changed, revision: 0 }, user)).rejects.toThrow(
+        ConflictException,
+      );
+    });
+
+    it('refuses (400) a document with a node the editor does not have', async () => {
+      omModel.findOne.mockReturnValue(stored());
+      const bad = { type: 'doc', content: [{ type: 'iframe' }] };
+
+      await expect(service.saveDocument(String(letterId), { document: bad, revision: 2 }, user)).rejects.toThrow(
+        BadRequestException,
+      );
+      expect(omModel.updateOne).not.toHaveBeenCalled();
+    });
+  });
+
   describe('saveDraft', () => {
     it('refuses to edit an OM that is no longer a draft', async () => {
       omModel.updateOne.mockReturnValue({ exec: jest.fn().mockRejectedValue({ code: 11000 }) });
@@ -238,6 +432,25 @@ describe('OmService', () => {
   });
 
   describe('uploadSignedFile', () => {
+    it('refuses (409) a signed copy of a PDF downloaded before the OM was last edited', async () => {
+      omModel.findOne.mockReturnValue(
+        q({ _id: omId, status: OM_STATUS.GENERATED, content: {}, signedFile: null, documentRevision: 3 }),
+      );
+      normalizer.normalizeInboundFileInfo.mockReturnValue({ file: { path: 'oms/signed.pdf' }, errors: [] });
+
+      await expect(
+        service.uploadSignedFile(String(omId), { path: 'oms/signed.pdf' } as never, user, undefined, undefined, 2),
+      ).rejects.toThrow(ConflictException);
+      expect(omModel.updateOne).not.toHaveBeenCalled();
+
+      omModel.updateOne.mockReturnValue(q({ matchedCount: 0 }));
+      await expect(
+        service.uploadSignedFile(String(omId), { path: 'oms/signed.pdf' } as never, user, undefined, undefined, 3),
+      ).rejects.toThrow(ConflictException);
+      expect((omModel.updateOne.mock.calls[0] as [Record<string, unknown>])[0]).toMatchObject({ documentRevision: 3 });
+      expect(omLogModel.create).not.toHaveBeenCalled();
+    });
+
     it('saves the signed PDF and marks the OM signed', async () => {
       const issued = {
         _id: omId,
