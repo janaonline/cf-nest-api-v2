@@ -13,6 +13,7 @@ import { S3Service } from 'src/core/s3/s3.service';
 import type { AuthUser } from 'src/module/auth/auth-user.interface';
 import type { XviFcFileRefDto } from 'src/module/xvi-fc/common/dto/xvi-fc-file-ref.dto';
 import { FileInfoNormalizerService } from 'src/module/xvi-fc/common/services/file-info-normalizer.service';
+import { isMongoWriteConflict } from 'src/module/xvi-fc/common/utils/xvi-fc-concurrent-write.util';
 import { buildClaimLetterRefNo } from 'src/module/xvi-fc/state/claim-letter/helpers/claim-letter-financial.helpers';
 import {
   ClaimLetterDocumentService,
@@ -434,8 +435,13 @@ export class OmService {
         : this.buildContent(letter, om?.omNumber ?? null, om?.omDate ?? todayIso()).then(buildOmDocument);
     const before = om?.document ?? (await system());
     const after = document ?? (await system());
-    if (JSON.stringify(before) === JSON.stringify(after)) return { documentRevision: current, document: after };
     const stored = document === null && status === OM_STATUS.DRAFT ? null : after;
+    // A draft reset clears a stored document even when its text equals the system OM, so the draft follows the
+    // letter again; any other save whose text did not change writes nothing.
+    const clearsDraft = stored === null && om?.document != null;
+    if (!clearsDraft && JSON.stringify(before) === JSON.stringify(after)) {
+      return { documentRevision: current, document: after };
+    }
 
     const userOid = new Types.ObjectId(user._id);
     const session = await this.connection.startSession();
@@ -485,7 +491,8 @@ export class OmService {
       await session.commitTransaction();
     } catch (err) {
       await session.abortTransaction();
-      if (isDuplicateKey(err)) throw new ConflictException(OM_DOCUMENT_STALE_MESSAGE);
+      // A concurrent save of the same OM surfaces as a write conflict inside the transaction: same 409 as stale.
+      if (isDuplicateKey(err) || isMongoWriteConflict(err)) throw new ConflictException(OM_DOCUMENT_STALE_MESSAGE);
       throw err;
     } finally {
       await session.endSession();

@@ -88,20 +88,16 @@ function blocks(doc: Doc, nodes: OmDocNode[], box: Box, flow: Flow, fields: Reco
 function block(doc: Doc, node: OmDocNode, box: Box, flow: Flow, fields: Record<string, string>): void {
   switch (node.type) {
     case 'paragraph':
-      return paragraph(doc, node, box, flow, fields, { size: flow.size, bold: flow.bold });
     case 'heading':
-      return paragraph(doc, node, box, flow, fields, {
-        size: HEADING_SIZES[Number(node.attrs?.['level'])] ?? HEADING_SIZES[3],
-        bold: true,
-      });
+    case 'codeBlock':
+      return paragraph(doc, node, box, flow, fields, textBase(node, flow)!);
     case 'bulletList':
     case 'orderedList':
       return list(doc, node, box, flow, fields);
     case 'blockquote':
       return quote(doc, node, box, flow, fields);
-    case 'codeBlock':
-      return paragraph(doc, node, box, flow, fields, { size: CODE_SIZE, code: true, background: CODE_BACKGROUND });
     case 'horizontalRule':
+      if (flow.paginate && flow.y + 12 > bottom(doc)) newPage(doc, flow);
       if (flow.draw) {
         doc
           .moveTo(box.x, flow.y + 6)
@@ -122,16 +118,23 @@ function block(doc: Doc, node: OmDocNode, box: Box, flow: Flow, fields: Record<s
 
 // ─── Text ───────────────────────────────────────────────────────────────────
 
+/** The base style of a text block (paragraph, heading, code block); null for any other node. */
+function textBase(node: OmDocNode, flow: Flow): Style | null {
+  if (node.type === 'paragraph') return { size: flow.size, bold: flow.bold };
+  if (node.type === 'heading')
+    return { size: HEADING_SIZES[Number(node.attrs?.['level'])] ?? HEADING_SIZES[3], bold: true };
+  if (node.type === 'codeBlock') return { size: CODE_SIZE, code: true, background: CODE_BACKGROUND };
+  return null;
+}
+
+function textLines(doc: Doc, node: OmDocNode, box: Box, fields: Record<string, string>, base: Style): Line[] {
+  const keepSpaces = base.code === true;
+  return layout(doc, tokens(doc, node.content ?? [], base, fields, keepSpaces), box.width, base.size, keepSpaces);
+}
+
 function paragraph(doc: Doc, node: OmDocNode, box: Box, flow: Flow, fields: Record<string, string>, base: Style): void {
   const align = (node.attrs?.['textAlign'] as Align | undefined) ?? 'left';
-  const keepSpaces = base.code === true;
-  const lines = layout(
-    doc,
-    tokens(doc, node.content ?? [], base, fields, keepSpaces),
-    box.width,
-    base.size,
-    keepSpaces,
-  );
+  const lines = textLines(doc, node, box, fields, base);
   for (const line of lines) {
     if (flow.paginate && flow.y + line.height > bottom(doc)) newPage(doc, flow);
     if (flow.draw) drawLine(doc, line, box, flow.y, align);
@@ -296,7 +299,7 @@ function fontName(style: Style): string {
  * font if the SO ever needs them.
  */
 function pdfText(text: string): string {
-  return text.replace(/₹/g, 'Rs.').replace(/ /g, ' ');
+  return text.replace(/₹/g, 'Rs.').replace(/\u00a0/g, ' ');
 }
 
 // ─── Lists and quotes ───────────────────────────────────────────────────────
@@ -306,14 +309,21 @@ function list(doc: Doc, node: OmDocNode, box: Box, flow: Flow, fields: Record<st
   const start = Number(node.attrs?.['start']) || 1;
   const inner: Box = { x: box.x + LIST_INDENT, width: box.width - LIST_INDENT };
   (node.content ?? []).forEach((item, i) => {
-    // The marker goes first, on the page the item's first line starts on.
-    if (flow.paginate && flow.y + flow.size * LINE_HEIGHT > bottom(doc)) newPage(doc, flow);
+    // The marker goes first, on the page the item's first line starts on, so measure that line: a large first line
+    // that does not fit moves to the next page and the marker must move with it.
+    const first = item.content?.[0];
+    const firstBase = first && textBase(first, flow);
+    const lineHeight =
+      (firstBase && textLines(doc, first, inner, fields, firstBase)[0]?.height) || flow.size * LINE_HEIGHT;
+    if (flow.paginate && flow.y + lineHeight > bottom(doc)) newPage(doc, flow);
     if (flow.draw) {
+      // On the line's baseline, as the line's own text of the base size sits.
+      const markerTop = flow.y + lineHeight - flow.size * LINE_HEIGHT + (flow.size * LINE_HEIGHT - flow.size) / 2;
       doc
         .font(fontName({ size: flow.size }))
         .fontSize(flow.size)
         .fillColor(TEXT_COLOR)
-        .text(ordered ? `${start + i}.` : '•', box.x, flow.y + (flow.size * LINE_HEIGHT - flow.size) / 2, {
+        .text(ordered ? `${start + i}.` : '•', box.x, markerTop, {
           width: LIST_INDENT - 6,
           align: 'right',
           lineBreak: false,

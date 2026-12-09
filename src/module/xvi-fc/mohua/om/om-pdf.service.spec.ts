@@ -1,4 +1,5 @@
 import { PDFDocument } from 'pdf-lib';
+import PDFKitDocument from 'pdfkit';
 import type { ClaimLetterFullDocument } from 'src/module/xvi-fc/state/claim-letter/types/claim-letter-document.types';
 import { buildOmContent } from './om-content.builder';
 import { buildOmDocument } from './om-document.builder';
@@ -157,5 +158,50 @@ describe('OmPdfService', () => {
     );
 
     expect((await PDFDocument.load(buffer)).getPageCount()).toBeGreaterThan(1);
+  });
+
+  it('moves a rule that does not fit to a new page instead of off the page', async () => {
+    const pages = (
+      await PDFDocument.load(
+        await service.render({ ...content(1), ulbLists: undefined }, {
+          document: { type: 'doc', content: Array.from({ length: 80 }, () => ({ type: 'horizontalRule' })) },
+          values: { omNumber: 'F-1', omDate: null },
+        } as never),
+      )
+    ).getPageCount();
+
+    expect(pages).toBeGreaterThan(1);
+  });
+
+  it('starts the marker on the same page as its large first line', async () => {
+    const text = jest.spyOn(PDFKitDocument.prototype, 'text');
+    const addPage = jest.spyOn(PDFKitDocument.prototype, 'addPage');
+    const big = { type: 'textStyle', attrs: { fontSize: '36pt' } };
+    const item = {
+      type: 'listItem',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Large', marks: [big] }] }],
+    };
+    await service.render({ ...content(1), ulbLists: undefined }, {
+      // One short paragraph first, so an item starts in the gap where a 12pt marker fits but the 36pt line does not.
+      document: {
+        type: 'doc',
+        content: [
+          { type: 'paragraph', content: [{ type: 'text', text: 'Intro' }] },
+          { type: 'bulletList', content: Array.from({ length: 25 }, () => item) },
+        ],
+      },
+      values: { omNumber: 'F-1', omDate: null },
+    } as never);
+
+    // Every "Large" is drawn right after its own marker, never with a page break in between.
+    const order = [...text.mock.invocationCallOrder.map((n, i) => ({ n, what: String(text.mock.calls[i][0]) }))]
+      .concat(addPage.mock.invocationCallOrder.map((n) => ({ n, what: 'PAGE' })))
+      .sort((a, b) => a.n - b.n)
+      .map((e) => e.what);
+    order.forEach((what, i) => {
+      if (what === '•') expect(order[i + 1]).toBe('Large');
+    });
+    text.mockRestore();
+    addPage.mockRestore();
   });
 });

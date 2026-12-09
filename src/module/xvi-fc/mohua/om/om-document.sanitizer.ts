@@ -7,7 +7,6 @@ import type { OmDocMark, OmDocNode } from './om.types';
 export const OM_DOCUMENT_MAX_BYTES = 150_000;
 /** Deep enough for lists nested inside tables and quotes; the size cap is what bounds a hostile document. */
 const MAX_DEPTH = 40;
-const MAX_TEXT_LENGTH = 20_000;
 const MAX_SPAN = 20;
 
 const ALIGNS = new Set(['left', 'center', 'right', 'justify']);
@@ -49,12 +48,17 @@ export function sanitizeOmDocument(input: unknown): OmDocNode {
 }
 
 function cleanNode(input: unknown, depth: number): OmDocNode {
-  if (depth > MAX_DEPTH || !isObject(input) || typeof input.type !== 'string' || !(input.type in NODE_ATTRS)) {
+  if (
+    depth > MAX_DEPTH ||
+    !isObject(input) ||
+    typeof input.type !== 'string' ||
+    !Object.hasOwn(NODE_ATTRS, input.type)
+  ) {
     throw new BadRequestException('The Office Memorandum contains content that cannot be saved.');
   }
   const type = input.type;
   if (type === 'text') {
-    const text = typeof input.text === 'string' ? input.text.slice(0, MAX_TEXT_LENGTH) : '';
+    const text = typeof input.text === 'string' ? input.text : '';
     const marks = Array.isArray(input.marks) ? input.marks.map(cleanMark).filter((m): m is OmDocMark => !!m) : [];
     return { type, text, ...(marks.length && { marks }) };
   }
