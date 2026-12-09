@@ -13,6 +13,7 @@ import {
   XviFcEligibilityExemptionSchema,
 } from 'src/schemas/xvi-fc/state/xvi-fc-eligibility-exemption.schema';
 import { OmUlb, OmUlbSchema } from 'src/schemas/xvi-fc/mohua/om-ulb.schema';
+import { Om, OmSchema } from 'src/schemas/xvi-fc/mohua/om.schema';
 import { RequestExemptionMohuaModule } from '../request-exemption/request-exemption-mohua.module';
 import { MohuaClaimLettersController } from './mohua-claim-letters.controller';
 import { MohuaClaimLettersService } from './mohua-claim-letters.service';
@@ -30,6 +31,7 @@ import { MohuaUlbEligibilityService } from './mohua-ulb-eligibility.service';
       { name: GrantAllocation.name, schema: GrantAllocationSchema },
       { name: XviFcEligibilityExemption.name, schema: XviFcEligibilityExemptionSchema },
       { name: OmUlb.name, schema: OmUlbSchema },
+      { name: Om.name, schema: OmSchema },
     ]),
     XviFcCommonModule,
     ClaimLetterModule,
