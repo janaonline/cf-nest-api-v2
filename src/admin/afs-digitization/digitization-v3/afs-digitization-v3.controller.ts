@@ -8,9 +8,11 @@ import {
   Param,
   Post,
   Query,
+  Res,
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth } from '@nestjs/swagger';
+import type { Response } from 'express';
 import { Roles } from 'src/module/auth/decorators/roles.decorator';
 import { Role } from 'src/module/auth/enum/role.enum';
 import { RolesGuard } from 'src/module/auth/guards/roles.guard';
@@ -34,6 +36,20 @@ export class AfsDigitizationV3Controller {
   @HttpCode(HttpStatus.OK)
   list(@Body() body: AfsDigitizationV3QueryDto) {
     return this.digitizationV3Service.list(body);
+  }
+
+  /**
+   * "Download Dump": every row `list` would return for the same body (all pages, same filters and order) as an Excel
+   * file, plus a Filters sheet. The file name carries the filters and the date, e.g.
+   * `afs_dump_2023-24_CashflowStatement_Audited_Failed_20261209.xlsx`.
+   */
+  @Post('dump')
+  @HttpCode(HttpStatus.OK)
+  async dump(@Body() body: AfsDigitizationV3QueryDto, @Res() res: Response) {
+    const { buffer, fileName } = await this.digitizationV3Service.dump(body);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+    return res.send(buffer);
   }
 
   /** Overall cards (total / digitized / queued / processing / failed) across every year and doc type, from `afs_metrics`. */
