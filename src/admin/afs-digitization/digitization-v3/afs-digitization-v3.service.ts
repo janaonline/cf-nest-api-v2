@@ -9,7 +9,7 @@ import { AFS_DIGITIZATION_V3_QUEUE } from 'src/core/constants/queues';
 import { FileTokenService } from 'src/core/file-token/file-token.service';
 import { AfsExcelFile, AfsExcelFileDocument } from 'src/schemas/afs/afs-excel-file.schema';
 import { AfsMetric, AfsMetricDocument } from 'src/schemas/afs/afs-metrics.schema';
-import { DigitizationStatuses, DigitizationV3Statuses } from 'src/schemas/afs/enums';
+import { DigitizationStatuses, DigitizationV3ErrorTypes, DigitizationV3Statuses } from 'src/schemas/afs/enums';
 import { QueueStatus } from 'src/schemas/queue.schema';
 import { AnnualAccountData, AnnualAccountDataDocument } from 'src/schemas/annual-account-data.schema';
 import { State, StateDocument } from 'src/schemas/state.schema';
@@ -189,6 +189,15 @@ const V3_UNIQUENESS_DOC_TYPE = 'v3-uniqueness';
 /** Years the baseline covers */
 const UNIQUENESS_YEARS = ['2019-20', '2020-21', '2021-22', '2022-23', '2023-24', '2024-25'];
 const UNIQUENESS_AUDIT_TYPES = ['audited', 'unAudited'] as const;
+
+/** Same categories as FastAPI's `error_type` filter on the digitization jobs list */
+const ERROR_TYPE_PATTERNS: Record<Exclude<DigitizationV3ErrorTypes, DigitizationV3ErrorTypes.OTHER>, RegExp> = {
+  [DigitizationV3ErrorTypes.EXHAUSTED]: /exhaust/i,
+  [DigitizationV3ErrorTypes.NO_TABLE]: /no tables?\b/i,
+  [DigitizationV3ErrorTypes.RECITATION]: /recitation/i,
+  [DigitizationV3ErrorTypes.INVALID_JSON]: /invalid json/i,
+  [DigitizationV3ErrorTypes.ILLEGAL_CHARACTER]: /illegal ?character/i,
+};
 
 const METRIC_FIELD: Partial<Record<DigitizationV3Statuses, string>> = {
   [DigitizationV3Statuses.QUEUED]: 'queuedFiles',
@@ -1663,6 +1672,16 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
     return metrics;
   }
 
+  /** Only failed files have an error; the message of a digitized one is just a warning. */
+  private matchesErrorType(record: V3Record, errorType: DigitizationV3ErrorTypes): boolean {
+    if (record?.status !== DigitizationV3Statuses.FAILED) return false;
+    const message = record.error ?? '';
+    if (errorType === DigitizationV3ErrorTypes.OTHER) {
+      return !!message && !Object.values(ERROR_TYPE_PATTERNS).some((p) => p.test(message));
+    }
+    return ERROR_TYPE_PATTERNS[errorType].test(message);
+  }
+
   /** "Single type" and "matches" only make sense once a file has been digitized, so they require that. */
   private matchesFilters(record: V3Record, query: AfsDigitizationV3QueryDto): boolean {
     const status = this.displayStatus(record);
@@ -1670,6 +1689,7 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
     const isDigitized = status === DigitizationV3Statuses.DIGITIZED && !record?.isLegacy;
 
     if (query.digitizationV3Status && status !== query.digitizationV3Status) return false;
+    if (query.errorType && !this.matchesErrorType(record, query.errorType)) return false;
     if (query.isConsolidated === true && !record?.isConsolidated) return false;
     if (query.isConsolidated === false && !(isDigitized && !record?.isConsolidated)) return false;
     if (query.isMismatch === true && !record?.scores?.isMismatch) return false;
