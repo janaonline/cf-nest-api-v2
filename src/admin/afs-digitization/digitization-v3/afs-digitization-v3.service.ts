@@ -1689,7 +1689,7 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
     const isDigitized = status === DigitizationV3Statuses.DIGITIZED && !record?.isLegacy;
 
     if (query.digitizationV3Status && status !== query.digitizationV3Status) return false;
-    if (query.errorType && !this.matchesErrorType(record, query.errorType)) return false;
+    if (query.errorType?.length && !query.errorType.some((t) => this.matchesErrorType(record, t))) return false;
     if (query.isConsolidated === true && !record?.isConsolidated) return false;
     if (query.isConsolidated === false && !(isDigitized && !record?.isConsolidated)) return false;
     if (query.isMismatch === true && !record?.scores?.isMismatch) return false;
