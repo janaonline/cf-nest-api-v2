@@ -39,12 +39,21 @@ const NODE_ATTRS: Record<string, readonly string[]> = {
  * text. So the stored document can only ever print as plain styled text.
  */
 export function sanitizeOmDocument(input: unknown): OmDocNode {
-  if (Buffer.byteLength(JSON.stringify(input ?? null), 'utf8') > OM_DOCUMENT_MAX_BYTES) {
+  if (serializedBytes(input) > OM_DOCUMENT_MAX_BYTES) {
     throw new BadRequestException('The Office Memorandum is too long to save.');
   }
   const node = cleanNode(input, 0);
   if (node.type !== 'doc') throw new BadRequestException('The Office Memorandum could not be read.');
   return node;
+}
+
+/** The document's size as stored; a value nested too deep to serialize (an ignored attribute can hide one) is a 400. */
+function serializedBytes(input: unknown): number {
+  try {
+    return Buffer.byteLength(JSON.stringify(input ?? null), 'utf8');
+  } catch {
+    throw new BadRequestException('The Office Memorandum contains content that cannot be saved.');
+  }
 }
 
 function cleanNode(input: unknown, depth: number): OmDocNode {

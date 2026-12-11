@@ -359,6 +359,8 @@ export class OmService {
       if (isDuplicateKey(err)) {
         throw new ConflictException('Another OM was issued at the same moment. Please try again.');
       }
+      // An edit saved while Generate ran: the revision pin keeps it, and the SO reloads as for a stale save.
+      if (isMongoWriteConflict(err)) throw new ConflictException(OM_DOCUMENT_STALE_MESSAGE);
       throw err;
     } finally {
       await session.endSession();

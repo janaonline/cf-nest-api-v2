@@ -16,6 +16,8 @@ const PARAGRAPH_AFTER = 6;
 const CELL_PARAGRAPH_AFTER = 2;
 const CELL_PADDING = 4;
 const LIST_INDENT = 24;
+/** Space between a list marker and the item's text. */
+const MARKER_GAP = 6;
 const QUOTE_INDENT = 18;
 const TEXT_COLOR = '#000000';
 const RULE_COLOR = '#808080';
@@ -307,8 +309,13 @@ function pdfText(text: string): string {
 function list(doc: Doc, node: OmDocNode, box: Box, flow: Flow, fields: Record<string, string>): void {
   const ordered = node.type === 'orderedList';
   const start = Number(node.attrs?.['start']) || 1;
-  const inner: Box = { x: box.x + LIST_INDENT, width: box.width - LIST_INDENT };
-  (node.content ?? []).forEach((item, i) => {
+  const items = node.content ?? [];
+  const marker = (i: number) => (ordered ? `${start + i}.` : '•');
+  // Room for the widest marker ("100." is wider than the usual indent), so no marker wraps.
+  const widest = ordered ? measure(doc, marker(items.length - 1), { size: flow.size }) : 0;
+  const indent = Math.max(LIST_INDENT, widest + MARKER_GAP);
+  const inner: Box = { x: box.x + indent, width: box.width - indent };
+  items.forEach((item, i) => {
     // The marker goes first, on the page the item's first line starts on, so measure that line: a large first line
     // that does not fit moves to the next page and the marker must move with it.
     const first = item.content?.[0];
@@ -319,15 +326,14 @@ function list(doc: Doc, node: OmDocNode, box: Box, flow: Flow, fields: Record<st
     if (flow.draw) {
       // On the line's baseline, as the line's own text of the base size sits.
       const markerTop = flow.y + lineHeight - flow.size * LINE_HEIGHT + (flow.size * LINE_HEIGHT - flow.size) / 2;
+      // Right-aligned against the text by hand: a width would let pdfkit wrap the marker.
+      const text = marker(i);
+      const x = box.x + indent - MARKER_GAP - measure(doc, text, { size: flow.size });
       doc
         .font(fontName({ size: flow.size }))
         .fontSize(flow.size)
         .fillColor(TEXT_COLOR)
-        .text(ordered ? `${start + i}.` : '•', box.x, markerTop, {
-          width: LIST_INDENT - 6,
-          align: 'right',
-          lineBreak: false,
-        });
+        .text(text, x, markerTop, { lineBreak: false });
     }
     blocks(doc, item.content ?? [], inner, flow, fields);
   });
@@ -361,29 +367,41 @@ function table(doc: Doc, node: OmDocNode, box: Box, flow: Flow, fields: Record<s
   const rows = (node.content ?? []).filter((r) => r.type === 'tableRow');
   if (!rows.length) return;
   const widths = columnWidths(rows, box.width);
-  const placed = rows.map((row) => place(row, widths, box.x));
+  // Columns still covered by a cell above (rowspan), counted down row by row.
+  const covered = widths.map(() => 0);
+  const placed = rows.map((row) => place(row, widths, box.x, covered));
   const heights = placed.map((cells) => rowHeight(doc, cells, fields));
   // Leading all-header rows repeat at the top of each page the table runs onto.
   let headerCount = 0;
   while (headerCount < rows.length && isHeaderRow(rows[headerCount])) headerCount++;
   const headerHeight = heights.slice(0, headerCount).reduce((a, h) => a + h, 0);
 
-  const drawRows = (from: number, to: number) => {
-    for (let i = from; i < to; i++) {
+  // A body row taller than a page (under the repeated header) is split into rows that each fit.
+  const capacity = bottom(doc) - doc.page.margins.top - headerHeight;
+  const body: { cells: PlacedCell[]; height: number }[] = [];
+  for (let i = headerCount; i < rows.length; i++) {
+    if (!flow.paginate || heights[i] <= capacity) body.push({ cells: placed[i], height: heights[i] });
+    else
+      for (const cells of splitRow(doc, placed[i], capacity, fields))
+        body.push({ cells, height: rowHeight(doc, cells, fields) });
+  }
+
+  const drawHeader = () => {
+    for (let i = 0; i < headerCount; i++) {
       if (flow.draw) drawRow(doc, placed[i], flow.y, heights[i], fields);
       flow.y += heights[i];
     }
   };
 
-  // ponytail: a single row taller than a page overflows it.
-  if (flow.paginate && flow.y + headerHeight + (heights[headerCount] ?? 0) > bottom(doc)) newPage(doc, flow);
-  drawRows(0, headerCount);
-  for (let i = headerCount; i < rows.length; i++) {
-    if (flow.paginate && flow.y + heights[i] > bottom(doc)) {
+  if (flow.paginate && flow.y + headerHeight + (body[0]?.height ?? 0) > bottom(doc)) newPage(doc, flow);
+  drawHeader();
+  for (const row of body) {
+    if (flow.paginate && flow.y + row.height > bottom(doc)) {
       newPage(doc, flow);
-      drawRows(0, headerCount);
+      drawHeader();
     }
-    drawRows(i, i + 1);
+    if (flow.draw) drawRow(doc, row.cells, flow.y, row.height, fields);
+    flow.y += row.height;
   }
   flow.y += PARAGRAPH_AFTER;
 }
@@ -407,16 +425,29 @@ function columnWidths(rows: OmDocNode[], total: number): number[] {
   return raw.map((w) => (total * w) / sum);
 }
 
-/** ponytail: a cell's rowspan is printed as 1 (the editor offers no merge; only a pasted table can carry one). */
-function place(row: OmDocNode, widths: number[], left: number): PlacedCell[] {
+/**
+ * Places a row's cells, skipping columns a cell above still covers (rowspan) so each cell keeps its column.
+ * ponytail: a merged cell's border and text stay in its first row (the rows it spans show a blank there); draw it
+ * across them if pasted merged tables become common (the editor offers no merge).
+ */
+function place(row: OmDocNode, widths: number[], left: number, covered: number[]): PlacedCell[] {
+  const skip = covered.map((rows) => rows > 0);
+  for (let c = 0; c < covered.length; c++) if (covered[c] > 0) covered[c]--;
   let column = 0;
-  return (row.content ?? []).map((cell) => {
-    const span = Math.min(Number(cell.attrs?.['colspan']) || 1, Math.max(1, widths.length - column));
-    const x = left + widths.slice(0, column).reduce((a, w) => a + w, 0);
-    const width = widths.slice(column, column + span).reduce((a, w) => a + w, 0);
-    column += span;
-    return { node: cell, x, width };
-  });
+  const cells: PlacedCell[] = [];
+  for (const cell of row.content ?? []) {
+    while (column < widths.length && skip[column]) column++;
+    // ponytail: more cells than free columns -> squeezed into the last column, as before rowspan was honoured.
+    const at = Math.min(column, widths.length - 1);
+    const span = Math.min(Number(cell.attrs?.['colspan']) || 1, Math.max(1, widths.length - at));
+    const x = left + widths.slice(0, at).reduce((a, w) => a + w, 0);
+    const width = widths.slice(at, at + span).reduce((a, w) => a + w, 0);
+    const rowspan = Number(cell.attrs?.['rowspan']) || 1;
+    for (let c = at; c < at + span; c++) covered[c] = Math.max(covered[c], rowspan - 1);
+    column = at + span;
+    cells.push({ node: cell, x, width });
+  }
+  return cells;
 }
 
 function isHeaderRow(row: OmDocNode): boolean {
@@ -442,6 +473,33 @@ function rowHeight(doc: Doc, cells: PlacedCell[], fields: Record<string, string>
     return measureFlow.y;
   });
   return Math.max(0, ...inner) + 2 * CELL_PADDING;
+}
+
+/**
+ * Splits a row too tall for a page into rows that fit, at the cells' block boundaries (paragraphs, lists...): the k-th
+ * row holds each cell's k-th share. ponytail: a single block taller than a page still overflows it.
+ */
+function splitRow(doc: Doc, cells: PlacedCell[], capacity: number, fields: Record<string, string>): PlacedCell[][] {
+  const room = capacity - 2 * CELL_PADDING;
+  const chunks = cells.map((cell) => {
+    const out: OmDocNode[][] = [[]];
+    let used = 0;
+    for (const child of cell.node.content ?? []) {
+      const measureFlow = cellFlow(cell.node, 0, false);
+      blocks(doc, [child], innerBox(cell), measureFlow, fields);
+      if (used + measureFlow.y > room && out[out.length - 1].length) {
+        out.push([]);
+        used = 0;
+      }
+      out[out.length - 1].push(child);
+      used += measureFlow.y;
+    }
+    return out;
+  });
+  const count = Math.max(...chunks.map((c) => c.length));
+  return Array.from({ length: count }, (_, k) =>
+    cells.map((cell, i) => ({ ...cell, node: { ...cell.node, content: chunks[i][k] ?? [] } })),
+  );
 }
 
 function drawRow(doc: Doc, cells: PlacedCell[], top: number, height: number, fields: Record<string, string>): void {

@@ -173,6 +173,61 @@ describe('OmPdfService', () => {
     expect(pages).toBeGreaterThan(1);
   });
 
+  const renderDoc = (nodes: unknown[]) =>
+    service.render({ ...content(1), ulbLists: undefined }, {
+      document: { type: 'doc', content: nodes },
+      values: { omNumber: 'F-1', omDate: null },
+    } as never);
+
+  it('keeps a three-digit list marker on one line (no wrapping width)', async () => {
+    const text = jest.spyOn(PDFKitDocument.prototype, 'text');
+    const para = (t: string) => ({ type: 'paragraph', content: [{ type: 'text', text: t }] });
+    await renderDoc([
+      { type: 'orderedList', attrs: { start: 100 }, content: [{ type: 'listItem', content: [para('A')] }] },
+    ]);
+
+    const call = text.mock.calls.find((c) => c[0] === '100.');
+    expect(call).toBeDefined();
+    expect((call![3] as { width?: number } | undefined)?.width).toBeUndefined();
+    text.mockRestore();
+  });
+
+  it('splits a table row taller than a page so all its text lands on pages', async () => {
+    const text = jest.spyOn(PDFKitDocument.prototype, 'text');
+    const para = (t: string) => ({ type: 'paragraph', content: [{ type: 'text', text: t }] });
+    const cell = { type: 'tableCell', content: Array.from({ length: 100 }, (_, i) => para(`Line ${i}`)) };
+    const buffer = await renderDoc([{ type: 'table', content: [{ type: 'tableRow', content: [cell, cell] }] }]);
+
+    expect((await PDFDocument.load(buffer)).getPageCount()).toBeGreaterThan(1);
+    const bottom = 841.89 - 72;
+    const lines = text.mock.calls.filter((c) => String(c[0]).startsWith('Line') || /^\d+$/.test(String(c[0])));
+    expect(lines.length).toBeGreaterThan(0);
+    for (const c of lines) expect(c[2] as number).toBeLessThan(bottom);
+    text.mockRestore();
+  });
+
+  it('keeps a cell after a merged cell (rowspan) in its own column', async () => {
+    const text = jest.spyOn(PDFKitDocument.prototype, 'text');
+    const cell = (t: string, rowspan?: number) => ({
+      type: 'tableCell',
+      ...(rowspan ? { attrs: { rowspan } } : {}),
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: t }] }],
+    });
+    await renderDoc([
+      {
+        type: 'table',
+        content: [
+          { type: 'tableRow', content: [cell('Aa', 2), cell('Bb')] },
+          { type: 'tableRow', content: [cell('Cc')] },
+        ],
+      },
+    ]);
+
+    const x = (t: string) => text.mock.calls.find((c) => c[0] === t)![1] as number;
+    expect(x('Cc')).toBeCloseTo(x('Bb'), 0);
+    text.mockRestore();
+  });
+
   it('starts the marker on the same page as its large first line', async () => {
     const text = jest.spyOn(PDFKitDocument.prototype, 'text');
     const addPage = jest.spyOn(PDFKitDocument.prototype, 'addPage');
