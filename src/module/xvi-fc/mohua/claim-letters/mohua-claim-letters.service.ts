@@ -43,6 +43,7 @@ import { XviFcEligibilityExemption } from 'src/schemas/xvi-fc/state/xvi-fc-eligi
 import type { ClaimLetterReturnedSource } from 'src/module/xvi-fc/state/claim-letter/services/form-status/claim-letter-form-status.service';
 import { RequestExemptionMohuaService } from '../request-exemption/request-exemption-mohua.service';
 import { OmUlb } from 'src/schemas/xvi-fc/mohua/om-ulb.schema';
+import { OM_STATUS, Om, type OmStatus } from 'src/schemas/xvi-fc/mohua/om.schema';
 import { copyClaimLetterUlbsToOm, findOmUlbsHeldElsewhere } from '../om/om-ulbs.helper';
 import { isMongoDuplicateKeyError } from 'src/module/xvi-fc/common/utils/xvi-fc-concurrent-write.util';
 import type { ReturnMohuaClaimLetterDto } from './mohua-claim-letters-return.dto';
@@ -188,6 +189,7 @@ export class MohuaClaimLettersService {
     private readonly returnNotifications: FormReturnedNotificationService,
     private readonly undoEligibility: PmuUndoEligibilityService,
     private readonly ulbEligibility: MohuaUlbEligibilityService,
+    @InjectModel(Om.name) private readonly omModel: Model<Om>,
   ) {}
 
   /**
@@ -973,6 +975,7 @@ export class MohuaClaimLettersService {
       stateForms,
       others,
       rowReturns,
+      om,
     ] = await Promise.all([
       this.stateModel.findById(batch.state).select('name').lean<{ name: string }>().exec(),
       this.batchUlbModel
@@ -1032,6 +1035,12 @@ export class MohuaClaimLettersService {
             'soDecision.rowFormIds.0': { $exists: true },
           })
         : Promise.resolve(0),
+      // So the letter page can say "OM generated" instead of offering Generate OM again.
+      this.omModel
+        .findOne({ claimLetter: batch._id, status: { $in: [OM_STATUS.GENERATED, OM_STATUS.SIGNED_UPLOADED] } })
+        .select('status refNo')
+        .lean<{ status: OmStatus; refNo: string | null }>()
+        .exec(),
     ]);
 
     // The final claim letter PDF (the letter with its annexures merged); older letters fall back to the uploaded signed copy.
@@ -1078,6 +1087,7 @@ export class MohuaClaimLettersService {
       otherLettersUnderReview: others.map((other) => ({ id: String(other._id), number: other.fileBaseName })),
       returnedRowUlbCount: rowReturns,
       returnedWith: toReturnedWith(batch.returnedWith),
+      om: om ? { status: om.status as 'GENERATED' | 'SIGNED_UPLOADED', refNo: om.refNo } : null,
     };
   }
 
