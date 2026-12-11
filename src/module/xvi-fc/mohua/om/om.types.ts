@@ -53,6 +53,29 @@ export interface OmUlbLists {
 
 export type OmField = (typeof OM_FIELDS)[number];
 
+/**
+ * The OM as the SO edits it after Generate: a TipTap (ProseMirror) JSON document, seeded from the system OM by
+ * `buildOmDocument` and checked by `sanitizeOmDocument` before every save. The PDF is drawn from it.
+ */
+export interface OmDocNode {
+  type: string;
+  attrs?: Record<string, unknown>;
+  content?: OmDocNode[];
+  text?: string;
+  marks?: OmDocMark[];
+}
+
+export interface OmDocMark {
+  type: string;
+  attrs?: Record<string, unknown>;
+}
+
+/** What the locked "No." and "Dated" chips in the edited OM print. */
+export interface OmFieldValues {
+  omNumber: string | null;
+  omDate: string | null;
+}
+
 /** One verified claim letter on the Generate OM page. */
 export interface OmClaimLetterRow {
   claimLetterId: string;
@@ -85,6 +108,10 @@ export interface OmEditorView {
   fields: readonly OmField[];
   values: { omNumber: string | null; omDate: string | null };
   content: OmContent;
+  /** The OM as the SO edits it: the system OM (live for a draft, frozen once generated) until the first save. */
+  document: OmDocNode;
+  /** Compare-and-set token for saving `document`; send it back with the next save. */
+  documentRevision: number;
   counts: { noActionRecorded: number; excluded: number; included: number };
   /** Every ULB on the letter (all go into the OM), A-Z. Whole rupees. */
   ulbs: OmUlbRow[];
@@ -121,6 +148,8 @@ export interface OmHistoryRow {
   /** The OM's "Dated" (YYYY-MM-DD), once the signed copy is uploaded (Issued); null while only Generated. */
   issuedOn: string | null;
   status: OmStatus;
+  /** The revision the OM's PDF is printed at; the signed upload sends it back (409 if the OM was edited since). */
+  documentRevision: number;
   signedFile: OmSignedFileView | null;
 }
 
