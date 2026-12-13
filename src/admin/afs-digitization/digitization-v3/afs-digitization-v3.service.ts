@@ -171,6 +171,8 @@ export interface DigitizationV3Metrics {
   processing: number;
   digitized: number;
   failed: number;
+  /** Failed files whose error says the file is invalid (see INVALID_FILE_ERROR_TYPES); not counted under `failed` */
+  invalid: number;
   consolidated: number;
   mismatch: number;
   /** Files that are the same PDF as an earlier slot (also counted under their original's status) */
@@ -198,6 +200,14 @@ const ERROR_TYPE_PATTERNS: Record<Exclude<DigitizationV3ErrorTypes, Digitization
   [DigitizationV3ErrorTypes.INVALID_JSON]: /invalid json/i,
   [DigitizationV3ErrorTypes.ILLEGAL_CHARACTER]: /illegal ?character/i,
 };
+
+/**
+ * Failure categories that mean the uploaded file itself is unusable (not a pipeline problem worth retrying), so the
+ * file counts as an invalid file instead of a failed one. Add a category here when another reason turns up.
+ */
+const INVALID_FILE_ERROR_TYPES: Exclude<DigitizationV3ErrorTypes, DigitizationV3ErrorTypes.OTHER>[] = [
+  DigitizationV3ErrorTypes.NO_TABLE,
+];
 
 const METRIC_FIELD: Partial<Record<DigitizationV3Statuses, string>> = {
   [DigitizationV3Statuses.QUEUED]: 'queuedFiles',
@@ -1649,6 +1659,7 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
       processing: 0,
       digitized: 0,
       failed: 0,
+      invalid: 0,
       consolidated: 0,
       mismatch: 0,
       duplicate: 0,
@@ -1664,12 +1675,19 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
     for (const row of rows) {
       if (row.pdfUrl) metrics.withPdf++;
       const record = records.get(row.ulb.toString());
-      metrics[byStatus[this.displayStatus(record)]]++;
+      const status = this.displayStatus(record);
+      if (this.isInvalidFile(record)) metrics.invalid++;
+      else metrics[byStatus[status]]++;
       if (record?.isConsolidated) metrics.consolidated++;
       if (record?.scores?.isMismatch) metrics.mismatch++;
       if (row.isDuplicate) metrics.duplicate++;
     }
     return metrics;
+  }
+
+  /** A failed file whose error is one of INVALID_FILE_ERROR_TYPES */
+  private isInvalidFile(record: V3Record): boolean {
+    return INVALID_FILE_ERROR_TYPES.some((t) => this.matchesErrorType(record, t));
   }
 
   /** Only failed files have an error; the message of a digitized one is just a warning. */
@@ -1689,6 +1707,8 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
     const isDigitized = status === DigitizationV3Statuses.DIGITIZED && !record?.isLegacy;
 
     if (query.digitizationV3Status && status !== query.digitizationV3Status) return false;
+    // The Failed card excludes invalid files, so the Failed filter does too (they stay reachable via the error filter)
+    if (query.digitizationV3Status === DigitizationV3Statuses.FAILED && !query.errorType?.length && this.isInvalidFile(record)) return false;
     if (query.errorType?.length && !query.errorType.some((t) => this.matchesErrorType(record, t))) return false;
     if (query.isConsolidated === true && !record?.isConsolidated) return false;
     if (query.isConsolidated === false && !(isDigitized && !record?.isConsolidated)) return false;
