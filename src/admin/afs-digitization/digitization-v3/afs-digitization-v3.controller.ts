@@ -15,6 +15,7 @@ import { Roles } from 'src/module/auth/decorators/roles.decorator';
 import { Role } from 'src/module/auth/enum/role.enum';
 import { RolesGuard } from 'src/module/auth/guards/roles.guard';
 import { AfsDigitizationV3QueryDto } from '../dto/afs-digitization-v3-query.dto';
+import { AfsXlFilesListDto } from '../dto/afs-xl-files-list.dto';
 import { AfsDigitizationV3QueueService } from './afs-digitization-v3-queue.service';
 import { AfsDigitizationV3Service } from './afs-digitization-v3.service';
 import { Public } from 'src/module/auth/decorators/public.decorator';
@@ -34,6 +35,13 @@ export class AfsDigitizationV3Controller {
   @HttpCode(HttpStatus.OK)
   list(@Body() body: AfsDigitizationV3QueryDto) {
     return this.digitizationV3Service.list(body);
+  }
+
+  /** Plain paginated `afs_xl_files` list with multi-select year / doc type filters. */
+  @Post('files')
+  @HttpCode(HttpStatus.OK)
+  listFiles(@Body() body: AfsXlFilesListDto) {
+    return this.digitizationV3Service.listFiles(body);
   }
 
   /** Overall cards (total / digitized / queued / processing / failed) across every year and doc type, from `afs_metrics`. */

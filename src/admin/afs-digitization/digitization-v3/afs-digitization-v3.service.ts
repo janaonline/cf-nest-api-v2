@@ -18,6 +18,7 @@ import { YearIdToLabel } from 'src/core/constants/years';
 import { DOC_TYPES } from '../constants/docTypes';
 import { DUPLICATE_SLOT_ORDER, DuplicateCheckPdf, findDuplicateSlots } from '../helpers/afs-duplicate.helper';
 import { AfsDigitizationV3QueryDto } from '../dto/afs-digitization-v3-query.dto';
+import { AfsXlFilesListDto } from '../dto/afs-xl-files-list.dto';
 import { buildPopulationMatch } from 'src/core/helpers/populationCategory.helper';
 import { getUlbsLookupPipeline } from '../queries/afs-excel-files.query';
 import {
@@ -331,6 +332,100 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
     });
 
     return { success: true, data, totalCount: matching.length, metrics };
+  }
+
+  /**
+   * Plain paginated list of `afs_xl_files` documents, filtered by any number of years and doc types.
+   * Unlike `list`, it is not ULB-driven: only ULBs that actually have an `afs_xl_files` record appear.
+   */
+  async listFiles(query: AfsXlFilesListDto) {
+    const page = query.page > 0 ? query.page : 1;
+    const limit = query.limit > 0 ? Math.min(query.limit, 200) : 10;
+
+    const match: Record<string, unknown> = {};
+    if (query.yearId?.length) match.year = { $in: query.yearId.map((id) => new Types.ObjectId(id)) };
+    if (query.docType?.length) match.docType = { $in: query.docType };
+    if (query.auditType) match.auditType = query.auditType;
+    if (query.digitizationStatus) {
+      match.$or = [
+        { 'ulbFile.digitizationStatus': query.digitizationStatus },
+        { 'afsFile.digitizationStatus': query.digitizationStatus },
+      ];
+    }
+
+    const slot = (name: 'ulbFile' | 'afsFile') => ({
+      digitizationStatus: `$${name}.digitizationStatus`,
+      noOfPages: `$${name}.noOfPages`,
+      pdfUrl: `$${name}.pdfUrl`,
+      excelUrl: `$${name}.excelUrl`,
+      createdAt: `$${name}.createdAt`,
+      overallAssessment: `$${name}.scores.overallAssessment`,
+    });
+
+    const [result] = await this.afsExcelFileModel
+      .aggregate([
+        { $match: match },
+        { $sort: { _id: -1 } },
+        {
+          $facet: {
+            total: [{ $count: 'count' }],
+            rows: [
+              { $skip: (page - 1) * limit },
+              { $limit: limit },
+              {
+                $lookup: {
+                  from: 'ulbs',
+                  localField: 'ulb',
+                  foreignField: '_id',
+                  pipeline: [{ $project: { name: 1, code: 1, state: 1 } }],
+                  as: 'ulbDoc',
+                },
+              },
+              { $unwind: { path: '$ulbDoc', preserveNullAndEmptyArrays: true } },
+              {
+                $lookup: {
+                  from: 'states',
+                  localField: 'ulbDoc.state',
+                  foreignField: '_id',
+                  pipeline: [{ $project: { name: 1 } }],
+                  as: 'stateDoc',
+                },
+              },
+              { $unwind: { path: '$stateDoc', preserveNullAndEmptyArrays: true } },
+              {
+                // Only light metadata; the heavy parsed data is never on these documents
+                $project: {
+                  year: 1,
+                  auditType: 1,
+                  docType: 1,
+                  ulbName: '$ulbDoc.name',
+                  ulbCode: '$ulbDoc.code',
+                  stateName: '$stateDoc.name',
+                  ulbFile: slot('ulbFile'),
+                  afsFile: slot('afsFile'),
+                },
+              },
+            ],
+          },
+        },
+      ])
+      .allowDiskUse(true);
+
+    const data = (result?.rows ?? []).map((row) => ({
+      _id: String(row._id),
+      ulbName: row.ulbName ?? null,
+      ulbCode: row.ulbCode ?? null,
+      stateName: row.stateName ?? null,
+      yearId: String(row.year),
+      yearLabel: YearIdToLabel[String(row.year)] ?? null,
+      auditType: row.auditType,
+      docType: row.docType,
+      docTypeLabel: DOC_TYPES[row.docType] ?? row.docType,
+      ulbFile: row.ulbFile ?? null,
+      afsFile: row.afsFile ?? null,
+    }));
+
+    return { success: true, data, totalCount: result?.total?.[0]?.count ?? 0 };
   }
 
   // ---------------------------------------------------------------------------
