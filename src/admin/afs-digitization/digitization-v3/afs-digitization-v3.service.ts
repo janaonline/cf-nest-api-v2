@@ -27,6 +27,8 @@ import {
   MAX_ENQUEUE_BATCH,
   FASTAPI_TO_NEST_DOC_TYPE,
   UNKNOWN_DOC_TYPE,
+  ERROR_TYPE_PATTERNS,
+  INVALID_FILE_ERROR_TYPES,
 } from './afs-digitization-v3.constants';
 
 /** One ULB for the selected year / audit type / doc type, with its uploaded PDF (if any). */
@@ -191,23 +193,6 @@ const V3_UNIQUENESS_DOC_TYPE = 'v3-uniqueness';
 /** Years the baseline covers */
 const UNIQUENESS_YEARS = ['2019-20', '2020-21', '2021-22', '2022-23', '2023-24', '2024-25'];
 const UNIQUENESS_AUDIT_TYPES = ['audited', 'unAudited'] as const;
-
-/** Same categories as FastAPI's `error_type` filter on the digitization jobs list */
-const ERROR_TYPE_PATTERNS: Record<Exclude<DigitizationV3ErrorTypes, DigitizationV3ErrorTypes.OTHER>, RegExp> = {
-  [DigitizationV3ErrorTypes.EXHAUSTED]: /exhaust/i,
-  [DigitizationV3ErrorTypes.NO_TABLE]: /no tables?\b/i,
-  [DigitizationV3ErrorTypes.RECITATION]: /recitation/i,
-  [DigitizationV3ErrorTypes.INVALID_JSON]: /invalid json/i,
-  [DigitizationV3ErrorTypes.ILLEGAL_CHARACTER]: /illegal ?character/i,
-};
-
-/**
- * Failure categories that mean the uploaded file itself is unusable (not a pipeline problem worth retrying), so the
- * file counts as an invalid file instead of a failed one. Add a category here when another reason turns up.
- */
-const INVALID_FILE_ERROR_TYPES: Exclude<DigitizationV3ErrorTypes, DigitizationV3ErrorTypes.OTHER>[] = [
-  DigitizationV3ErrorTypes.NO_TABLE,
-];
 
 const METRIC_FIELD: Partial<Record<DigitizationV3Statuses, string>> = {
   [DigitizationV3Statuses.QUEUED]: 'queuedFiles',
