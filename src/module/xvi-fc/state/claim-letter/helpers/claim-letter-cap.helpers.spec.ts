@@ -68,8 +68,8 @@ describe('claim letter cap helpers (ADR 0009)', () => {
   it('names at most 10 ULBs left out', () => {
     const names = Array.from({ length: 12 }, (_, i) => `ULB ${i + 1}`);
 
-    expect(ulbsLeftOutMessage(3, names)).toBe(
-      'All 3 claim letters for this installment are in use and this is the last draft, so every ULB must be in a ' +
+    expect(ulbsLeftOutMessage(names)).toBe(
+      'All claim letters for this installment are in use and this is the last draft, so every ULB must be in a ' +
         'claim letter before it can be submitted. Not in any letter yet: ULB 1, ULB 2, ULB 3, ULB 4, ULB 5, ULB 6, ' +
         'ULB 7, ULB 8, ULB 9, ULB 10 and 2 more.',
     );

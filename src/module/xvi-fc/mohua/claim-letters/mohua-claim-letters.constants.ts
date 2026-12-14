@@ -116,6 +116,13 @@ export const MOHUA_ULB_ELIGIBILITY_REFRESH_FLOOR_SECONDS = 60;
 export const MOHUA_ULB_ELIGIBILITY_FILTERS = ['ELIGIBLE', 'EXEMPTION', 'INELIGIBLE'] as const;
 export type MohuaUlbEligibilityBucket = (typeof MOHUA_ULB_ELIGIBILITY_FILTERS)[number];
 
+/** Columns the table can be sorted by; with none, rows keep the build's order (bucket, then A to Z). */
+export const MOHUA_ULB_ELIGIBILITY_SORT_FIELDS = ['name', 'code', 'batch', 'tied', 'untied'] as const;
+export type MohuaUlbEligibilitySortField = (typeof MOHUA_ULB_ELIGIBILITY_SORT_FIELDS)[number];
+/** A column filter is `KEY:value`: a condition column's key, then one of its cell texts. */
+export const MOHUA_ULB_ELIGIBILITY_MAX_CELL_FILTERS = 30;
+export const MOHUA_ULB_ELIGIBILITY_CELL_FILTER_MAX_LENGTH = 200;
+
 /** Exemption request statuses the Exemption bucket covers: requested (5), returned (6), approved (7). */
 export const MOHUA_ULB_ELIGIBILITY_EXEMPTION_STATUSES: number[] = [
   FORM_STATUS.UNDER_REVIEW_BY_MOHUA,

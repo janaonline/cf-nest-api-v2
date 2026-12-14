@@ -1,5 +1,5 @@
 import { Types } from 'mongoose';
-import { FORM_STATUS } from 'src/common/constants/form-status.constants';
+import { FORM_STATUS, isReturnedFormStatus } from 'src/common/constants/form-status.constants';
 import { STATE_FORM_HISTORY_CURSOR_PATTERN, type StateFormHistoryActorRole } from './state-form-history.constants';
 
 /** Paging token for "entries older than this row". Time alone isn't unique (two changes can share a millisecond), so the row id breaks ties. */
@@ -16,16 +16,9 @@ export function decodeHistoryCursor(cursor: string): { changedAt: Date; id: Type
   return { changedAt, id: new Types.ObjectId(id) };
 }
 
-/** Statuses whose history entry carries a reviewer's / submitter's return reason worth showing. */
-const RETURNED_STATUSES: ReadonlySet<number> = new Set([
-  FORM_STATUS.RETURNED_BY_STATE,
-  FORM_STATUS.RETURNED_BY_PMU,
-  FORM_STATUS.RETURNED_BY_MOHUA,
-  FORM_STATUS.RETURNED_BY_SO,
-]);
-
+/** Whether a history entry carries a return reason worth showing: any return, whoever sent it back. */
 export function isReturnedStatus(toStatus: number): boolean {
-  return RETURNED_STATUSES.has(toStatus);
+  return isReturnedFormStatus(toStatus);
 }
 
 /**

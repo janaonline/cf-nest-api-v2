@@ -307,8 +307,8 @@ export class ClaimLetterSubmitService {
 
     const remaining = new Set(remainingUlbIds);
     const names = expectedUlbs.filter((u) => remaining.has(u.ulbId)).map((u) => u.name);
-    if (!lastLetterNeedsAllUlbs) throw ulbsLeftOutNotConfirmedError(maxClaimLetters, names);
-    throw new BadRequestException(ulbsLeftOutMessage(maxClaimLetters, names));
+    if (!lastLetterNeedsAllUlbs) throw ulbsLeftOutNotConfirmedError(names);
+    throw new BadRequestException(ulbsLeftOutMessage(names));
   }
 
   /** Mirrors ClaimLetterAssemblyService's lease cutoff. */

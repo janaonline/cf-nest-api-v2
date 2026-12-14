@@ -45,7 +45,9 @@ Each decision below is cited from several files; read the ADR, not just the loca
   and the letter always evaluate fresh.
 - `services/main/claim-letter.service.ts` - read paths (eligibility summary, claim context, detail,
   history) and the signed-file upload. The history filters by Status (in the State's terms) and batch, and sorts by
-  column (`helpers/claim-letter-history.helpers.ts`); Last activity, newest first, by default.
+  column (`helpers/claim-letter-history.helpers.ts`); Last activity, newest first, by default. `meta.batchNumbers`
+  (the batches the State has used, over its whole history) feeds the Batch filter, so it never shows the cap. The cap
+  messages (`helpers/claim-letter-cap.helpers.ts`) don't name the number either (TS-1540).
 - `services/ulb-options/` - the ULB picker: every expected ULB with its ineligibility reason. A ULB
   locked in another batch carries that batch's number (`claimedInBatch`), whatever its eligibility;
   order is eligible, ineligible, then in another batch. `limit` goes up to `CLAIM_LETTER_MAX_ULBS`
