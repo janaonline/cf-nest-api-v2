@@ -1314,22 +1314,26 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
     const total = tally();
     let combos = 0;
 
-    // ULB -> state name, so every file can be counted under its state
+    // ULB -> state name, so every file can be counted under its state. Only active, published ULBs in active,
+    // published states count, the same selection as the page's "With PDF" figure and the AFS dashboard.
     const [ulbs, states] = await Promise.all([
-      this.ulbModel.find({}, { state: 1 }).lean().exec(),
-      this.stateModel.find({}, { name: 1 }).lean().exec(),
+      this.ulbModel.find({ isActive: true, isPublish: true }, { state: 1 }).lean().exec(),
+      this.stateModel.find({ isActive: true, isPublish: true }, { name: 1 }).lean().exec(),
     ]);
     const stateNameById = new Map(states.map((s) => [s._id.toString(), s.name as string]));
-    const stateByUlb = new Map(
-      ulbs.map((u) => [u._id.toString(), stateNameById.get(u.state?.toString()) ?? 'Unknown']),
-    );
+    const stateByUlb = new Map<string, string>();
+    for (const u of ulbs) {
+      const stateName = stateNameById.get(u.state?.toString());
+      if (stateName) stateByUlb.set(u._id.toString(), stateName);
+    }
 
     // year | docType | state | auditType -> counts. Only combinations that have at least one PDF are kept.
     const cells = new Map<string, UniquenessCell>();
 
     const cursor = this.annualAccountModel.find({}, projection).lean().cursor();
     for await (const account of cursor) {
-      const state = stateByUlb.get((account as any).ulb?.toString()) ?? 'Unknown';
+      const state = stateByUlb.get((account as any).ulb?.toString());
+      if (!state) continue; // ULB or its state is inactive / unpublished
       for (const auditType of UNIQUENESS_AUDIT_TYPES) {
         const item = (account as any)[auditType];
         const yearLabel = YearIdToLabel[item?.year?.toString()];

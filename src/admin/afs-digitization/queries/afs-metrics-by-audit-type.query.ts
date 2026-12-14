@@ -44,6 +44,19 @@ const buildPipeline = (groupId: unknown, finish: PipelineStage[]): PipelineStage
       file: { $first: { $cond: [{ $ifNull: ['$afsFile', false] }, '$afsFile', '$ulbFile'] } },
     },
   },
+  // Only active, published ULBs count, like the "With PDF" figure of the v3 list
+  {
+    $lookup: {
+      from: 'ulbs',
+      localField: '_id.ulb',
+      foreignField: '_id',
+      pipeline: [{ $project: { isActive: 1, isPublish: 1 } }],
+      as: 'u',
+    },
+  },
+  { $unwind: '$u' },
+  { $addFields: { isActive: '$u.isActive', isPublish: '$u.isPublish' } },
+  { $match: { isActive: true, isPublish: true } },
   {
     $project: {
       auditType: '$_id.auditType',
