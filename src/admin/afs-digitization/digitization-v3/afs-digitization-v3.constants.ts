@@ -1,3 +1,4 @@
+import { DigitizationV3ErrorTypes } from 'src/schemas/afs/enums';
 import { DocumentType } from '../dto/digitization-report-query.dto';
 
 /** Nest doc type key -> FastAPI v3 `doc_type` form value (DocumentTypeEnum). */
@@ -79,3 +80,23 @@ export interface AfsDigitizationV3JobData {
   /** Optional correlation id sent to FastAPI as `request_id`; generated at submit time when absent */
   requestId?: string;
 }
+
+/** Same categories as FastAPI's `error_type` filter on the digitization jobs list */
+export const ERROR_TYPE_PATTERNS: Record<Exclude<DigitizationV3ErrorTypes, DigitizationV3ErrorTypes.OTHER>, RegExp> = {
+  [DigitizationV3ErrorTypes.EXHAUSTED]: /exhaust/i,
+  [DigitizationV3ErrorTypes.NO_TABLE]: /no tables?\b/i,
+  [DigitizationV3ErrorTypes.RECITATION]: /recitation/i,
+  [DigitizationV3ErrorTypes.INVALID_JSON]: /invalid json/i,
+  [DigitizationV3ErrorTypes.ILLEGAL_CHARACTER]: /illegal ?character/i,
+};
+
+/**
+ * Failure categories that mean the uploaded file itself is unusable (not a pipeline problem worth retrying), so the
+ * file counts as an invalid file instead of a failed one. Add a category here when another reason turns up.
+ */
+export const INVALID_FILE_ERROR_TYPES: Exclude<DigitizationV3ErrorTypes, DigitizationV3ErrorTypes.OTHER>[] = [
+  DigitizationV3ErrorTypes.NO_TABLE,
+];
+
+/** The invalid-file patterns as one regex source, for Mongo's $regexMatch (case-insensitive) */
+export const INVALID_FILE_ERROR_REGEX = INVALID_FILE_ERROR_TYPES.map((t) => `(?:${ERROR_TYPE_PATTERNS[t].source})`).join('|');
