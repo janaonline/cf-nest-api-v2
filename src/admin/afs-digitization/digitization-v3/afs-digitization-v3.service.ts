@@ -527,6 +527,7 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
     );
     const hasAny =
       query.digitizationStatus ||
+      query.digitizationFlow ||
       query.errorType?.length ||
       Object.keys(finished).length ||
       query.jobId ||
@@ -541,6 +542,17 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
     return (s) => {
       const and: Record<string, unknown>[] = [];
       if (query.digitizationStatus) and.push({ [`${s}.digitizationStatus`]: query.digitizationStatus });
+      if (query.digitizationFlow) {
+        // v3 stamps `version` on every job it submits and is the only writer of `detectedDocTypes`
+        const isV3 = { $or: [{ [`${s}.version`]: { $exists: true, $ne: null } }, { [`${s}.detectedDocTypes`]: { $exists: true } }] };
+        if (query.digitizationFlow === 'new') and.push(isV3);
+        else {
+          and.push(
+            { [`${s}.digitizationStatus`]: { $in: [DigitizationStatuses.DIGITIZED, DigitizationStatuses.FAILED] } },
+            { $nor: isV3.$or },
+          );
+        }
+      }
       if (query.errorType?.length) {
         // Only failed files have an error; "other" = a message that matches none of the named categories
         const byType = query.errorType.map((t) =>

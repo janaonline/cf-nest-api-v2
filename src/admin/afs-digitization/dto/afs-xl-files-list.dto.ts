@@ -67,6 +67,15 @@ export class AfsXlFilesListDto {
   @IsEnum(DigitizationV3ErrorTypes, { each: true })
   errorType?: DigitizationV3ErrorTypes[];
 
+  @ApiPropertyOptional({
+    description:
+      'Which pipeline digitized the file: "new" = v3 (has a v3 version stamp or detected doc types), "old" = a finished file with neither. Omitted = both',
+    enum: ['old', 'new'],
+  })
+  @IsOptional()
+  @IsIn(['old', 'new'])
+  digitizationFlow?: 'old' | 'new';
+
   @ApiPropertyOptional({ description: 'Only files digitized (finished) at or after this time (ISO 8601)' })
   @IsOptional()
   @IsDateString()
