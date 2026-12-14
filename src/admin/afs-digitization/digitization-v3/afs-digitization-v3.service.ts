@@ -346,12 +346,9 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
     if (query.yearId?.length) match.year = { $in: query.yearId.map((id) => new Types.ObjectId(id)) };
     if (query.docType?.length) match.docType = { $in: query.docType };
     if (query.auditType) match.auditType = query.auditType;
-    if (query.digitizationStatus) {
-      match.$or = [
-        { 'ulbFile.digitizationStatus': query.digitizationStatus },
-        { 'afsFile.digitizationStatus': query.digitizationStatus },
-      ];
-    }
+    // Every upload-level filter must hold on the same slot; a row matches when its ULB or AFS upload does
+    const slotConditions = this.buildSlotConditions(query);
+    if (slotConditions) match.$or = [slotConditions('ulbFile'), slotConditions('afsFile')];
 
     const slot = (name: 'ulbFile' | 'afsFile') => ({
       digitizationStatus: `$${name}.digitizationStatus`,
@@ -359,6 +356,13 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
       pdfUrl: `$${name}.pdfUrl`,
       excelUrl: `$${name}.excelUrl`,
       createdAt: `$${name}.createdAt`,
+      jobId: `$${name}.requestId`,
+      batchId: `$${name}.batchId`,
+      error: `$${name}.digitizationMsg`,
+      digitizedAt: `$${name}.queue.finishedOn`,
+      accuracyScore: `$${name}.scores.accuracyScore`,
+      ocrConfidenceScore: `$${name}.scores.ocrConfidenceScore`,
+      arithmeticAssessment: `$${name}.scores.arithmeticAssessment`,
       overallAssessment: `$${name}.scores.overallAssessment`,
     });
 
@@ -426,6 +430,65 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
     }));
 
     return { success: true, data, totalCount: result?.total?.[0]?.count ?? 0 };
+  }
+
+  /**
+   * The upload-level filters of `listFiles` as a per-slot Mongo condition, or undefined when none is set.
+   * Scores and dates only exist on finished jobs, so those filters never match unfinished files.
+   */
+  private buildSlotConditions(query: AfsXlFilesListDto): ((slot: 'ulbFile' | 'afsFile') => Record<string, unknown>) | undefined {
+    const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const range = (min?: number, max?: number) => ({
+      ...(min !== undefined && { $gte: min }),
+      ...(max !== undefined && { $lte: max }),
+    });
+    const accuracy = range(query.accuracyMin, query.accuracyMax);
+    const confidence = range(query.confidenceMin, query.confidenceMax);
+    const finished: Record<string, Date> = {};
+    if (query.digitizedFrom) finished.$gte = new Date(query.digitizedFrom);
+    if (query.digitizedTo) finished.$lte = new Date(query.digitizedTo);
+
+    const namedErrors = new RegExp(
+      Object.values(ERROR_TYPE_PATTERNS)
+        .map((p) => `(?:${p.source})`)
+        .join('|'),
+      'i',
+    );
+    const hasAny =
+      query.digitizationStatus ||
+      query.errorType?.length ||
+      Object.keys(finished).length ||
+      query.jobId ||
+      query.batchId ||
+      query.filename ||
+      Object.keys(accuracy).length ||
+      Object.keys(confidence).length ||
+      query.arithmeticAssessment?.length ||
+      query.overallAssessment?.length;
+    if (!hasAny) return undefined;
+
+    return (s) => {
+      const and: Record<string, unknown>[] = [];
+      if (query.digitizationStatus) and.push({ [`${s}.digitizationStatus`]: query.digitizationStatus });
+      if (query.errorType?.length) {
+        // Only failed files have an error; "other" = a message that matches none of the named categories
+        const byType = query.errorType.map((t) =>
+          t === DigitizationV3ErrorTypes.OTHER
+            ? { [`${s}.digitizationMsg`]: { $exists: true, $ne: '', $not: namedErrors } }
+            : { [`${s}.digitizationMsg`]: { $regex: ERROR_TYPE_PATTERNS[t].source, $options: 'i' } },
+        );
+        and.push({ [`${s}.digitizationStatus`]: DigitizationStatuses.FAILED }, { $or: byType });
+      }
+      if (Object.keys(finished).length) and.push({ [`${s}.queue.finishedOn`]: finished });
+      if (query.jobId) and.push({ [`${s}.requestId`]: query.jobId });
+      if (query.batchId) and.push({ [`${s}.batchId`]: query.batchId });
+      if (query.filename) and.push({ [`${s}.pdfUrl`]: { $regex: `${escape(query.filename)}[^/]*$`, $options: 'i' } });
+      if (Object.keys(accuracy).length) and.push({ [`${s}.scores.accuracyScore`]: accuracy });
+      if (Object.keys(confidence).length) and.push({ [`${s}.scores.ocrConfidenceScore`]: confidence });
+      if (query.arithmeticAssessment?.length) and.push({ [`${s}.scores.arithmeticAssessment`]: { $in: query.arithmeticAssessment } });
+      if (query.overallAssessment?.length) and.push({ [`${s}.scores.overallAssessment`]: { $in: query.overallAssessment } });
+      return { $and: and };
+    };
   }
 
   // ---------------------------------------------------------------------------

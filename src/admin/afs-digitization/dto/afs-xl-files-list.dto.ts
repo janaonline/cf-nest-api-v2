@@ -1,8 +1,23 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
-import { IsArray, IsEnum, IsInt, IsMongoId, IsOptional, Max, Min } from 'class-validator';
-import { AuditType, DigitizationStatuses } from 'src/schemas/afs/enums';
+import {
+  IsArray,
+  IsDateString,
+  IsEnum,
+  IsIn,
+  IsInt,
+  IsMongoId,
+  IsNumber,
+  IsOptional,
+  IsString,
+  Max,
+  Min,
+} from 'class-validator';
+import { AuditType, DigitizationStatuses, DigitizationV3ErrorTypes } from 'src/schemas/afs/enums';
 import { DocumentType } from './digitization-report-query.dto';
+
+export const ARITHMETIC_ASSESSMENTS = ['PASS', 'FAIL', 'NOT_APPLICABLE', 'SKIPPED'];
+export const OVERALL_ASSESSMENTS = ['PASS', 'PARTIAL', 'FAIL', 'UNVERIFIED'];
 
 /** Accepts a single value, a comma separated string or an array; empty input becomes undefined. */
 const toList = ({ value }: { value: unknown }) => {
@@ -40,6 +55,91 @@ export class AfsXlFilesListDto {
   @IsOptional()
   @IsEnum(DigitizationStatuses)
   digitizationStatus?: DigitizationStatuses;
+
+  @ApiPropertyOptional({
+    description: 'Only failed files whose error falls in any of these categories ("other" = none of the named ones)',
+    enum: DigitizationV3ErrorTypes,
+    isArray: true,
+  })
+  @IsOptional()
+  @Transform(toList, { toClassOnly: true })
+  @IsArray()
+  @IsEnum(DigitizationV3ErrorTypes, { each: true })
+  errorType?: DigitizationV3ErrorTypes[];
+
+  @ApiPropertyOptional({ description: 'Only files digitized (finished) at or after this time (ISO 8601)' })
+  @IsOptional()
+  @IsDateString()
+  digitizedFrom?: string;
+
+  @ApiPropertyOptional({ description: 'Only files digitized (finished) at or before this time (ISO 8601)' })
+  @IsOptional()
+  @IsDateString()
+  digitizedTo?: string;
+
+  @ApiPropertyOptional({ description: 'FastAPI job id (exact)' })
+  @IsOptional()
+  @IsString()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() || undefined : value))
+  jobId?: string;
+
+  @ApiPropertyOptional({ description: 'Enqueue batch id (exact)' })
+  @IsOptional()
+  @IsString()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() || undefined : value))
+  batchId?: string;
+
+  @ApiPropertyOptional({ description: 'Part of the PDF file name (case-insensitive)' })
+  @IsOptional()
+  @IsString()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() || undefined : value))
+  filename?: string;
+
+  @ApiPropertyOptional({ description: 'Minimum Gemini accuracy score (0-100)' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  @Max(100)
+  accuracyMin?: number;
+
+  @ApiPropertyOptional({ description: 'Maximum Gemini accuracy score (0-100)' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  @Max(100)
+  accuracyMax?: number;
+
+  @ApiPropertyOptional({ description: 'Minimum OCR confidence score (0-100)' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  @Max(100)
+  confidenceMin?: number;
+
+  @ApiPropertyOptional({ description: 'Maximum OCR confidence score (0-100)' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  @Max(100)
+  confidenceMax?: number;
+
+  @ApiPropertyOptional({ description: 'Arithmetic assessment (multi-select)', enum: ARITHMETIC_ASSESSMENTS, isArray: true })
+  @IsOptional()
+  @Transform(toList, { toClassOnly: true })
+  @IsArray()
+  @IsIn(ARITHMETIC_ASSESSMENTS, { each: true })
+  arithmeticAssessment?: string[];
+
+  @ApiPropertyOptional({ description: 'Overall assessment (multi-select)', enum: OVERALL_ASSESSMENTS, isArray: true })
+  @IsOptional()
+  @Transform(toList, { toClassOnly: true })
+  @IsArray()
+  @IsIn(OVERALL_ASSESSMENTS, { each: true })
+  overallAssessment?: string[];
 
   @ApiPropertyOptional({ description: 'Page number (1-based)', default: 1 })
   @Type(() => Number)
