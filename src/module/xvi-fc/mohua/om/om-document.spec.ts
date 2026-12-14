@@ -116,6 +116,14 @@ describe('sanitizeOmDocument', () => {
     expect(() => sanitizeOmDocument(wrap({ type: 'toString' }))).toThrow(BadRequestException);
   });
 
+  it('refuses (400), not 500, a value too deep to serialize (older Node throws RangeError)', () => {
+    const stringify = jest.spyOn(JSON, 'stringify').mockImplementationOnce(() => {
+      throw new RangeError('Maximum call stack size exceeded');
+    });
+    expect(() => sanitizeOmDocument(wrap({ type: 'text', text: 'x' }))).toThrow(BadRequestException);
+    stringify.mockRestore();
+  });
+
   it('keeps a long text node whole within the document limit', () => {
     const text = 'x'.repeat(25_000);
     const cleaned = sanitizeOmDocument(wrap({ type: 'text', text }));
