@@ -165,9 +165,10 @@ src/
 │   │                    # sent back as `affectedLetterIds`; a changed set is a 409) and clears its drafts' signed letters, all in one transaction.
 │   │                    # om (Office Memorandum, one per claim letter the SO verified: GET xvi-fc/mohua/om/:yearId/:installment lists
 │   │                    # States and their verified letters; .../letter/:id/document + PATCH .../draft (the "No." and "Dated" boxes);
-│   │                    # POST .../letter/:id/generate numbers it OM/<STATE>/<FY>/<n>, freezes its content and returns one PDF: the OM, the claim letter's ULB lists (frozen with the OM), then the
-│   │                    # claim letter's annexures from its frozen final PDF; GET :omId/pdf; PUT :omId/signed-file (PDF, 5 MB); GET history/:yearId/:installment. The GETs are open to MoHUA, DoE and
-│   │                    # PMU (read-only monitoring) and ADMIN; draft, generate and the signed upload are MoHUA's. The SO's approve copies
+│   │                    # POST .../letter/:id/generate numbers it OM/<STATE>/<FY>/<n>, freezes its content, keeps the SO's edited text (PUT .../letter/:id/document saves edits to the draft or generated OM, POST .../letter/:id/document/reset restores the system text, both until the signed upload);
+│   │                    # GET :omId/pdf returns one PDF: the edited OM, the claim letter's ULB lists (frozen with the OM), then the
+│   │                    # claim letter's annexures from its frozen final PDF; PUT :omId/signed-file (PDF, 5 MB); GET history/:yearId/:installment. The GETs are open to MoHUA, DoE and
+│   │                    # PMU (read-only monitoring) and ADMIN; draft, generate, edits and the signed upload are MoHUA's. The SO's approve copies
 │   │                    # the letter's ULBs into xvifc_om_ulbs; rows A-K come from the claim letter's own document — see mohua/om/CLAUDE.md)
 │   ├── admin/form-actions/ # Portal Admin (ADMIN scope only) actions on ULB forms, driven by `formjsons.adminWorkflow`
 │   │                    # (read + validated by common/admin-workflow) and bounded by a per-form adapter. SLB only today: "Return to ULB"

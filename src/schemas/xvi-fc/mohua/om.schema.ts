@@ -61,6 +61,18 @@ export class Om {
   @Prop({ type: MongooseSchema.Types.Mixed, default: null })
   content!: Record<string, unknown> | null;
 
+  /**
+   * The OM as the SO edits it after Generate (a TipTap JSON document, see mohua/om/om-document.builder.ts), seeded
+   * from the system OM on Generate; the PDF prints it. Null on a draft and on an OM generated before editing existed
+   * (those print from `content`). Locked once the signed copy is uploaded.
+   */
+  @Prop({ type: MongooseSchema.Types.Mixed, default: null })
+  document!: Record<string, unknown> | null;
+
+  /** Bumped on every save of `document`; a save must send the revision it edited (compare-and-set). */
+  @Prop({ type: Number, default: 0 })
+  documentRevision!: number;
+
   /** The signed copy back from e-Office (PDF). */
   @Prop({ type: FileInfoSchema, default: null })
   signedFile!: FileInfo | null;
@@ -88,19 +100,32 @@ export const OmSchema = SchemaFactory.createForClass(Om);
 
 OmSchema.index({ claimLetter: 1 }, { unique: true });
 // Two concurrent generates can't take the same number; the loser retries.
-OmSchema.index({ state: 1, year: 1, sequence: 1 }, { unique: true, partialFilterExpression: { sequence: { $type: 'number' } } });
+OmSchema.index(
+  { state: 1, year: 1, sequence: 1 },
+  { unique: true, partialFilterExpression: { sequence: { $type: 'number' } } },
+);
 OmSchema.index({ year: 1, installment: 1, status: 1 });
 
 export type OmLogDocument = HydratedDocument<OmLog>;
 
-/** Append-only log of what was done to an OM (generated, signed copy uploaded). */
+export const OM_LOG_ACTIONS = ['GENERATED', 'DOCUMENT_EDITED', 'SIGNED_UPLOADED'] as const;
+export type OmLogAction = (typeof OM_LOG_ACTIONS)[number];
+
+/** Append-only log of what was done to an OM (generated, edited, signed copy uploaded). */
 @Schema({ collection: 'xvifc_om_logs', timestamps: true, versionKey: false })
 export class OmLog {
   @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'Om', required: true })
   om!: Types.ObjectId;
 
-  @Prop({ type: String, enum: ['GENERATED', 'SIGNED_UPLOADED'], required: true })
-  action!: 'GENERATED' | 'SIGNED_UPLOADED';
+  @Prop({ type: String, enum: OM_LOG_ACTIONS, required: true })
+  action!: OmLogAction;
+
+  /** DOCUMENT_EDITED only: the OM document before and after the save. */
+  @Prop({ type: MongooseSchema.Types.Mixed, default: null })
+  before!: Record<string, unknown> | null;
+
+  @Prop({ type: MongooseSchema.Types.Mixed, default: null })
+  after!: Record<string, unknown> | null;
 
   @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'User', required: true })
   changedBy!: Types.ObjectId;

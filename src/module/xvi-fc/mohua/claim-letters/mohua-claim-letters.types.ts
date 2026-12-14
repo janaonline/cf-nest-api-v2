@@ -172,6 +172,8 @@ export interface MohuaClaimLetterDetail {
   returnedRowUlbCount: number;
   /** As on the list item. */
   returnedWith: MohuaClaimLetterReturnedWith | null;
+  /** The letter's OM once generated (a draft OM is null); the page then links to it instead of offering Generate. */
+  om: { status: 'GENERATED' | 'SIGNED_UPLOADED'; refNo: string | null } | null;
 }
 
 /** A form the return reopened; `ulbCount` is how many ULBs' forms/rows it covers (0 for a State form with no rows). */
