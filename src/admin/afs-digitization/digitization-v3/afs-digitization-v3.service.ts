@@ -4,7 +4,8 @@ import { BadRequestException, Injectable, Logger, OnModuleDestroy, OnModuleInit 
 import { ConfigService } from '@nestjs/config';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Queue } from 'bullmq';
-import { Connection, Model, Types, UpdateQuery } from 'mongoose';
+import { Connection, Model, PipelineStage, Types, UpdateQuery } from 'mongoose';
+import * as XLSX from 'xlsx';
 import { AFS_DIGITIZATION_V3_QUEUE } from 'src/core/constants/queues';
 import { FileTokenService } from 'src/core/file-token/file-token.service';
 import { AfsExcelFile, AfsExcelFileDocument } from 'src/schemas/afs/afs-excel-file.schema';
@@ -267,6 +268,9 @@ export interface DigitizationV3OverallMetrics {
   updatedAt: Date | null;
 }
 
+/** Most rows the afs_xl_files Excel dump will hold in memory */
+const MAX_FILES_DUMP_ROWS = 100_000;
+
 @Injectable()
 export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(AfsDigitizationV3Service.name);
@@ -342,6 +346,84 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
     const page = query.page > 0 ? query.page : 1;
     const limit = query.limit > 0 ? Math.min(query.limit, 200) : 10;
 
+    const [result] = await this.afsExcelFileModel
+      .aggregate([
+        { $match: this.buildFilesMatch(query) },
+        { $sort: { _id: -1 } },
+        {
+          $facet: {
+            total: [{ $count: 'count' }],
+            rows: [
+              { $skip: (page - 1) * limit },
+              { $limit: limit },
+              ...(this.filesRowStages() as PipelineStage.FacetPipelineStage[]),
+            ],
+          },
+        },
+      ])
+      .allowDiskUse(true);
+
+    const data = (result?.rows ?? []).map((row) => this.shapeFilesRow(row));
+    return { success: true, data, totalCount: result?.total?.[0]?.count ?? 0 };
+  }
+
+  /**
+   * Excel of every `afs_xl_files` record matching the `listFiles` filters (no paging): one row per upload
+   * (ULB upload / AFS upload) that exists on the record.
+   */
+  async dumpFiles(query: AfsXlFilesListDto): Promise<{ buffer: Buffer; filename: string }> {
+    const rows: ReturnType<typeof this.shapeFilesRow>[] = [];
+    const cursor = this.afsExcelFileModel
+      .aggregate([{ $match: this.buildFilesMatch(query) }, { $sort: { _id: -1 } }, ...this.filesRowStages()])
+      .allowDiskUse(true)
+      .cursor();
+
+    for await (const row of cursor) {
+      if (rows.length >= MAX_FILES_DUMP_ROWS) {
+        this.logger.warn(`afs_xl_files dump hit the ${MAX_FILES_DUMP_ROWS} row cap; narrow the filters`);
+        break;
+      }
+      rows.push(this.shapeFilesRow(row));
+    }
+
+    const iso = (d?: Date | string) => (d ? new Date(d).toISOString() : '');
+    const sheetRows = rows.flatMap((r) =>
+      (['ulbFile', 'afsFile'] as const)
+        .filter((f) => r[f] && (r[f].pdfUrl || r[f].digitizationStatus))
+        .map((f) => {
+          const u = r[f];
+          return {
+            State: r.stateName ?? '',
+            ULB: r.ulbName ?? '',
+            'ULB Code': r.ulbCode ?? '',
+            Year: r.yearLabel ?? '',
+            'Document Type': r.docTypeLabel,
+            'Audit Type': r.auditType,
+            Upload: f === 'ulbFile' ? 'ULB' : 'AFS',
+            Status: u.digitizationStatus ?? '',
+            Pages: u.noOfPages ?? '',
+            'File Name': u.pdfUrl ? String(u.pdfUrl).split('/').pop() : '',
+            'Job ID': u.jobId ?? '',
+            'Batch ID': u.batchId ?? '',
+            'Digitized At': iso(u.digitizedAt),
+            'Accuracy Score': u.accuracyScore ?? '',
+            'OCR Confidence': u.ocrConfidenceScore ?? '',
+            Arithmetic: u.arithmeticAssessment ?? '',
+            Overall: u.overallAssessment ?? '',
+            // Only a failed file's message is an error; on a digitized one it is just a warning
+            Error: u.digitizationStatus === DigitizationStatuses.FAILED ? (u.error ?? '') : '',
+          };
+        }),
+    );
+
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(sheetRows), 'AFS Files');
+    const buffer = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+    return { buffer, filename: `afs_xl_files_${new Date().toISOString().slice(0, 10).replace(/-/g, '')}.xlsx` };
+  }
+
+  /** The record-level and upload-level filters of the files list as one `$match`. */
+  private buildFilesMatch(query: AfsXlFilesListDto): Record<string, unknown> {
     const match: Record<string, unknown> = {};
     if (query.yearId?.length) match.year = { $in: query.yearId.map((id) => new Types.ObjectId(id)) };
     if (query.docType?.length) match.docType = { $in: query.docType };
@@ -349,7 +431,11 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
     // Every upload-level filter must hold on the same slot; a row matches when its ULB or AFS upload does
     const slotConditions = this.buildSlotConditions(query);
     if (slotConditions) match.$or = [slotConditions('ulbFile'), slotConditions('afsFile')];
+    return match;
+  }
 
+  /** ULB / state lookups plus a light projection of both uploads (the heavy parsed data is never on these documents). */
+  private filesRowStages(): PipelineStage[] {
     const slot = (name: 'ulbFile' | 'afsFile') => ({
       digitizationStatus: `$${name}.digitizationStatus`,
       noOfPages: `$${name}.noOfPages`,
@@ -365,57 +451,44 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
       arithmeticAssessment: `$${name}.scores.arithmeticAssessment`,
       overallAssessment: `$${name}.scores.overallAssessment`,
     });
-
-    const [result] = await this.afsExcelFileModel
-      .aggregate([
-        { $match: match },
-        { $sort: { _id: -1 } },
-        {
-          $facet: {
-            total: [{ $count: 'count' }],
-            rows: [
-              { $skip: (page - 1) * limit },
-              { $limit: limit },
-              {
-                $lookup: {
-                  from: 'ulbs',
-                  localField: 'ulb',
-                  foreignField: '_id',
-                  pipeline: [{ $project: { name: 1, code: 1, state: 1 } }],
-                  as: 'ulbDoc',
-                },
-              },
-              { $unwind: { path: '$ulbDoc', preserveNullAndEmptyArrays: true } },
-              {
-                $lookup: {
-                  from: 'states',
-                  localField: 'ulbDoc.state',
-                  foreignField: '_id',
-                  pipeline: [{ $project: { name: 1 } }],
-                  as: 'stateDoc',
-                },
-              },
-              { $unwind: { path: '$stateDoc', preserveNullAndEmptyArrays: true } },
-              {
-                // Only light metadata; the heavy parsed data is never on these documents
-                $project: {
-                  year: 1,
-                  auditType: 1,
-                  docType: 1,
-                  ulbName: '$ulbDoc.name',
-                  ulbCode: '$ulbDoc.code',
-                  stateName: '$stateDoc.name',
-                  ulbFile: slot('ulbFile'),
-                  afsFile: slot('afsFile'),
-                },
-              },
-            ],
-          },
+    return [
+      {
+        $lookup: {
+          from: 'ulbs',
+          localField: 'ulb',
+          foreignField: '_id',
+          pipeline: [{ $project: { name: 1, code: 1, state: 1 } }],
+          as: 'ulbDoc',
         },
-      ])
-      .allowDiskUse(true);
+      },
+      { $unwind: { path: '$ulbDoc', preserveNullAndEmptyArrays: true } },
+      {
+        $lookup: {
+          from: 'states',
+          localField: 'ulbDoc.state',
+          foreignField: '_id',
+          pipeline: [{ $project: { name: 1 } }],
+          as: 'stateDoc',
+        },
+      },
+      { $unwind: { path: '$stateDoc', preserveNullAndEmptyArrays: true } },
+      {
+        $project: {
+          year: 1,
+          auditType: 1,
+          docType: 1,
+          ulbName: '$ulbDoc.name',
+          ulbCode: '$ulbDoc.code',
+          stateName: '$stateDoc.name',
+          ulbFile: slot('ulbFile'),
+          afsFile: slot('afsFile'),
+        },
+      },
+    ];
+  }
 
-    const data = (result?.rows ?? []).map((row) => ({
+  private shapeFilesRow(row: any) {
+    return {
       _id: String(row._id),
       ulbName: row.ulbName ?? null,
       ulbCode: row.ulbCode ?? null,
@@ -427,9 +500,7 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
       docTypeLabel: DOC_TYPES[row.docType] ?? row.docType,
       ulbFile: row.ulbFile ?? null,
       afsFile: row.afsFile ?? null,
-    }));
-
-    return { success: true, data, totalCount: result?.total?.[0]?.count ?? 0 };
+    };
   }
 
   /**

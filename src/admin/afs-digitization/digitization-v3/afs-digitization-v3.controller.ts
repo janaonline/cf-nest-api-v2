@@ -8,8 +8,10 @@ import {
   Param,
   Post,
   Query,
+  Res,
   UseGuards,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { ApiBearerAuth } from '@nestjs/swagger';
 import { Roles } from 'src/module/auth/decorators/roles.decorator';
 import { Role } from 'src/module/auth/enum/role.enum';
@@ -42,6 +44,17 @@ export class AfsDigitizationV3Controller {
   @HttpCode(HttpStatus.OK)
   listFiles(@Body() body: AfsXlFilesListDto) {
     return this.digitizationV3Service.listFiles(body);
+  }
+
+  /** Excel of every `afs_xl_files` record matching the filters of `files` (paging ignored). */
+  @Post('files/dump')
+  @HttpCode(HttpStatus.OK)
+  async dumpFiles(@Body() body: AfsXlFilesListDto, @Res() res: Response) {
+    const { buffer, filename } = await this.digitizationV3Service.dumpFiles(body);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
+    return res.send(buffer);
   }
 
   /** Overall cards (total / digitized / queued / processing / failed) across every year and doc type, from `afs_metrics`. */
