@@ -21,6 +21,16 @@ export enum DigitizationV3Statuses {
   FAILED = 'failed',
 }
 
+/** Failure categories for the v3 list's error filter; `OTHER` is any failure matching none of the others. */
+export enum DigitizationV3ErrorTypes {
+  EXHAUSTED = 'exhausted',
+  NO_TABLE = 'no_table',
+  RECITATION = 'recitation',
+  INVALID_JSON = 'invalid_json',
+  ILLEGAL_CHARACTER = 'illegal_character',
+  OTHER = 'other',
+}
+
 export enum DigitizationStatuses {
   // NOT_STARTED = 'not-started',
   NOT_DIGITIZED = 'not-digitized',

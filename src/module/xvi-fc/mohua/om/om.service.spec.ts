@@ -220,6 +220,15 @@ describe('OmService', () => {
       expect(session.startTransaction).not.toHaveBeenCalled();
     });
 
+    it('refuses (409), not 500, when an edit saved while Generate ran causes a write conflict', async () => {
+      const chain = q(null);
+      (chain['exec'] as jest.Mock).mockRejectedValue({ code: 112 });
+      omModel.findOneAndUpdate.mockReturnValue(chain);
+
+      await expect(service.generate(String(letterId), user)).rejects.toThrow(ConflictException);
+      expect(session.abortTransaction).toHaveBeenCalled();
+    });
+
     it("aborts when some of the letter's ULBs are already in another OM", async () => {
       omUlbModel.updateMany.mockReturnValue(q({ modifiedCount: 1 }));
 

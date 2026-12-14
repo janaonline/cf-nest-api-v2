@@ -9,7 +9,7 @@ import { AFS_DIGITIZATION_V3_QUEUE } from 'src/core/constants/queues';
 import { FileTokenService } from 'src/core/file-token/file-token.service';
 import { AfsExcelFile, AfsExcelFileDocument } from 'src/schemas/afs/afs-excel-file.schema';
 import { AfsMetric, AfsMetricDocument } from 'src/schemas/afs/afs-metrics.schema';
-import { DigitizationStatuses, DigitizationV3Statuses } from 'src/schemas/afs/enums';
+import { DigitizationStatuses, DigitizationV3ErrorTypes, DigitizationV3Statuses } from 'src/schemas/afs/enums';
 import { QueueStatus } from 'src/schemas/queue.schema';
 import { AnnualAccountData, AnnualAccountDataDocument } from 'src/schemas/annual-account-data.schema';
 import { State, StateDocument } from 'src/schemas/state.schema';
@@ -20,6 +20,14 @@ import { DUPLICATE_SLOT_ORDER, DuplicateCheckPdf, findDuplicateSlots } from '../
 import { AfsDigitizationV3QueryDto } from '../dto/afs-digitization-v3-query.dto';
 import { buildPopulationMatch } from 'src/core/helpers/populationCategory.helper';
 import { getUlbsLookupPipeline } from '../queries/afs-excel-files.query';
+import {
+  buildDumpWorkbook,
+  createDumpAllWriter,
+  DUMP_LINK_VALIDITY_MS,
+  DumpContext,
+  dumpFileName,
+} from './afs-digitization-v3-dump';
+import type { Writable } from 'stream';
 import {
   AfsDigitizationV3JobData,
   DigitizationV3Result,
@@ -190,6 +198,15 @@ const V3_UNIQUENESS_DOC_TYPE = 'v3-uniqueness';
 const UNIQUENESS_YEARS = ['2019-20', '2020-21', '2021-22', '2022-23', '2023-24', '2024-25'];
 const UNIQUENESS_AUDIT_TYPES = ['audited', 'unAudited'] as const;
 
+/** Same categories as FastAPI's `error_type` filter on the digitization jobs list */
+const ERROR_TYPE_PATTERNS: Record<Exclude<DigitizationV3ErrorTypes, DigitizationV3ErrorTypes.OTHER>, RegExp> = {
+  [DigitizationV3ErrorTypes.EXHAUSTED]: /exhaust/i,
+  [DigitizationV3ErrorTypes.NO_TABLE]: /no tables?\b/i,
+  [DigitizationV3ErrorTypes.RECITATION]: /recitation/i,
+  [DigitizationV3ErrorTypes.INVALID_JSON]: /invalid json/i,
+  [DigitizationV3ErrorTypes.ILLEGAL_CHARACTER]: /illegal ?character/i,
+};
+
 const METRIC_FIELD: Partial<Record<DigitizationV3Statuses, string>> = {
   [DigitizationV3Statuses.QUEUED]: 'queuedFiles',
   [DigitizationV3Statuses.PROCESSING]: 'processingFiles',
@@ -300,8 +317,109 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
     const page = query.page > 0 ? query.page : 1;
     const limit = query.limit > 0 ? query.limit : 100;
 
-    const { rows, records, afsPdfs, afsRecords } = await this.loadSelection(query);
+    const { rows, records, afsPdfs, afsRecords, matching } = await this.selectMatching(query);
     const metrics = this.computeMetrics(rows, records);
+
+    const data = matching.slice((page - 1) * limit, page * limit).map((row) => {
+      const key = row.ulb.toString();
+      return this.shapeRow(row, query.docType, records.get(key), afsPdfs.get(key), afsRecords.get(key));
+    });
+
+    return { success: true, data, totalCount: matching.length, metrics };
+  }
+
+  /**
+   * Every row the list would show for this query (all pages, same filters and order), shaped like the list's rows,
+   * with links that stay valid long enough to be opened from the downloaded file. Feeds "Download Dump".
+   */
+  async dump(query: AfsDigitizationV3QueryDto) {
+    this.assertSupported(query);
+    const { records, afsPdfs, afsRecords, matching } = await this.selectMatching(query);
+
+    const stateNames = query.stateId?.length
+      ? (
+          await this.stateModel
+            .find({ _id: { $in: query.stateId.map((id) => new Types.ObjectId(id)) } }, { name: 1 })
+            .lean()
+            .exec()
+        ).map((s) => s.name as string)
+      : undefined;
+
+    const rows = matching.map((row) => {
+      const key = row.ulb.toString();
+      return this.shapeRow(
+        row,
+        query.docType,
+        records.get(key),
+        afsPdfs.get(key),
+        afsRecords.get(key),
+        DUMP_LINK_VALIDITY_MS,
+      );
+    });
+
+    const context: DumpContext = {
+      yearLabel: YearIdToLabel[query.yearId.toString()] ?? query.yearId.toString(),
+      docType: query.docType,
+      auditType: query.auditType as string,
+      populationCategory: query.populationCategory || undefined,
+      stateNames,
+      ulbCount: query.ulbId?.length || undefined,
+      digitizationV3Status: query.digitizationV3Status,
+      isConsolidated: query.isConsolidated,
+      isMismatch: query.isMismatch,
+      digitizedFrom: query.digitizedFrom,
+      digitizedTo: query.digitizedTo,
+      generatedAt: new Date(),
+    };
+    return { buffer: await buildDumpWorkbook(rows, context), fileName: dumpFileName(context) };
+  }
+
+  /**
+   * "Download All": every year, audit type and v3 doc type in one workbook, ignoring the page's filters. Only rows with
+   * a PDF (the ULB's own or one the AFS team uploaded) are written: an empty slot has nothing to review, and including
+   * them would add every ULB for every year and doc type. Streams to `out` one slice at a time, so memory stays flat.
+   */
+  async dumpAll(out: Writable, generatedAt = new Date()) {
+    const writer = createDumpAllWriter(out, generatedAt);
+    const started = Date.now();
+    let total = 0;
+    this.logger.log('Download All: started');
+    for (const [yearId, yearLabel] of Object.entries(YearIdToLabel)) {
+      if (out.destroyed) {
+        this.logger.warn(`Download All: connection closed before ${yearLabel}, stopping (${total} rows written)`);
+        return;
+      }
+      for (const auditType of UNIQUENESS_AUDIT_TYPES) {
+        for (const docType of V3_DOC_TYPES) {
+          const query = { yearId, auditType, docType } as unknown as AfsDigitizationV3QueryDto;
+          const { rows, records, afsPdfs, afsRecords } = await this.loadSelection(query, false);
+          const shaped = rows
+            .filter((row) => row.pdfUrl || afsPdfs.has(row.ulb.toString()))
+            .map((row) => {
+              const key = row.ulb.toString();
+              return this.shapeRow(
+                row,
+                docType,
+                records.get(key),
+                afsPdfs.get(key),
+                afsRecords.get(key),
+                DUMP_LINK_VALIDITY_MS,
+              );
+            });
+          writer.addSlice(shaped, { yearLabel, auditType, docType });
+          total += shaped.length;
+        }
+      }
+      this.logger.log(`Download All: ${yearLabel} done, ${total} rows so far (${Math.round((Date.now() - started) / 1000)} s)`);
+    }
+    await writer.finish();
+    this.logger.log(`Download All: finished, ${total} rows in ${Math.round((Date.now() - started) / 1000)} s`);
+  }
+
+  /** The whole selection plus the rows that pass the page's digitization filters, in the requested order. */
+  private async selectMatching(query: AfsDigitizationV3QueryDto) {
+    const selection = await this.loadSelection(query);
+    const { rows, records } = selection;
 
     const matching = rows.filter((row) => this.matchesFilters(records.get(row.ulb.toString()), query));
     if (query.sortColumn) {
@@ -321,12 +439,7 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
         return (va - vb) * dir;
       });
     }
-    const data = matching.slice((page - 1) * limit, page * limit).map((row) => {
-      const key = row.ulb.toString();
-      return this.shapeRow(row, query.docType, records.get(key), afsPdfs.get(key), afsRecords.get(key));
-    });
-
-    return { success: true, data, totalCount: matching.length, metrics };
+    return { ...selection, matching };
   }
 
   // ---------------------------------------------------------------------------
@@ -404,6 +517,8 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
         pdfUrl: row.pdfUrl,
         ulbName: row.ulbName,
         batchId,
+        ...(query.ocrEngine && { ocrEngine: query.ocrEngine }),
+        ...this.pipelineOptions(query),
       };
 
       const claimed = await this.claim(data, query.redigitize);
@@ -483,6 +598,8 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
         pdfUrl: afsPdf.pdfUrl,
         ulbName: row.ulbName,
         batchId,
+        ...(query.ocrEngine && { ocrEngine: query.ocrEngine }),
+        ...this.pipelineOptions(query),
       };
 
       if (!(await this.claim(data, query.redigitize))) {
@@ -504,6 +621,16 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
 
     this.logger.log(`AFS digitization v3 enqueue-afs: ${JSON.stringify(summary)}`);
     return { success: true, ...summary };
+  }
+
+  /** Only the stages / engine the caller set; absent ones fall back to FastAPI's defaults (stages on). */
+  private pipelineOptions(query: AfsDigitizationV3QueryDto) {
+    const { enableValidation, enableArithmeticValidation, enableDocumentClassification } = query;
+    return {
+      ...(enableValidation !== undefined && { enableValidation }),
+      ...(enableArithmeticValidation !== undefined && { enableArithmeticValidation }),
+      ...(enableDocumentClassification !== undefined && { enableDocumentClassification }),
+    };
   }
 
   /** Adds one job to Redis. The job id is per file and source, so a ULB file and its AFS upload can run side by side. */
@@ -1649,6 +1776,16 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
     return metrics;
   }
 
+  /** Only failed files have an error; the message of a digitized one is just a warning. */
+  private matchesErrorType(record: V3Record, errorType: DigitizationV3ErrorTypes): boolean {
+    if (record?.status !== DigitizationV3Statuses.FAILED) return false;
+    const message = record.error ?? '';
+    if (errorType === DigitizationV3ErrorTypes.OTHER) {
+      return !!message && !Object.values(ERROR_TYPE_PATTERNS).some((p) => p.test(message));
+    }
+    return ERROR_TYPE_PATTERNS[errorType].test(message);
+  }
+
   /** "Single type" and "matches" only make sense once a file has been digitized, so they require that. */
   private matchesFilters(record: V3Record, query: AfsDigitizationV3QueryDto): boolean {
     const status = this.displayStatus(record);
@@ -1656,6 +1793,7 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
     const isDigitized = status === DigitizationV3Statuses.DIGITIZED && !record?.isLegacy;
 
     if (query.digitizationV3Status && status !== query.digitizationV3Status) return false;
+    if (query.errorType?.length && !query.errorType.some((t) => this.matchesErrorType(record, t))) return false;
     if (query.isConsolidated === true && !record?.isConsolidated) return false;
     if (query.isConsolidated === false && !(isDigitized && !record?.isConsolidated)) return false;
     if (query.isMismatch === true && !record?.scores?.isMismatch) return false;
@@ -1760,7 +1898,16 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
     return record?.status ?? DigitizationV3Statuses.NOT_DIGITIZED;
   }
 
-  private shapeRow(row: UlbRow, docType: string, record: V3Record, afsPdf?: AfsPdf, afsRecord?: V3Record) {
+  /** `linkValidityMs` overrides how long the signed links last (the default suits the page, not a downloaded file) */
+  private shapeRow(
+    row: UlbRow,
+    docType: string,
+    record: V3Record,
+    afsPdf?: AfsPdf,
+    afsRecord?: V3Record,
+    linkValidityMs?: number,
+  ) {
+    const sign = (url: string) => this.fileTokenService.signFileUrl(url, 'attachment', linkValidityMs);
     const excelUrl = this.displayStatus(record) === DigitizationV3Statuses.DIGITIZED ? record?.excelUrl : undefined;
     const afsExcelUrl =
       this.displayStatus(afsRecord) === DigitizationV3Statuses.DIGITIZED ? afsRecord?.excelUrl : undefined;
@@ -1778,9 +1925,9 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
       pdfSizeBytes: row.pdfSizeBytes,
       isDuplicate: row.isDuplicate,
       duplicateOfDocType: row.duplicateOfDocType ?? null,
-      pdfUrlSigned: row.pdfUrl ? this.fileTokenService.signFileUrl(row.pdfUrl) : null,
+      pdfUrlSigned: row.pdfUrl ? sign(row.pdfUrl) : null,
       afsPdfUrl: afsPdf?.pdfUrl ?? null,
-      afsPdfUrlSigned: afsPdf ? this.fileTokenService.signFileUrl(afsPdf.pdfUrl) : null,
+      afsPdfUrlSigned: afsPdf ? sign(afsPdf.pdfUrl) : null,
       afsPdfPageCount: afsPdf?.noOfPages || null,
       afsPdfSizeBytes: afsPdf?.fileSizeBytes ?? null,
       // Digitization of the uploaded AFS PDF (same shape as `digitization`); absent until a PDF is uploaded
@@ -1789,10 +1936,10 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
           ? { ...afsRecord, status: this.displayStatus(afsRecord) }
           : { status: DigitizationV3Statuses.NOT_DIGITIZED }
         : null,
-      afsExcelUrlSigned: afsExcelUrl ? this.fileTokenService.signFileUrl(afsExcelUrl) : null,
+      afsExcelUrlSigned: afsExcelUrl ? sign(afsExcelUrl) : null,
       // Same as the PDF: a signed link served by this API. Only for files v3 has digitized.
       excelUrl: excelUrl ?? null,
-      excelUrlSigned: excelUrl ? this.fileTokenService.signFileUrl(excelUrl) : null,
+      excelUrlSigned: excelUrl ? sign(excelUrl) : null,
       digitization: record
         ? { ...record, status: this.displayStatus(record) }
         : { status: DigitizationV3Statuses.NOT_DIGITIZED },
