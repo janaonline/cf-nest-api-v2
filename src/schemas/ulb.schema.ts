@@ -218,6 +218,10 @@ export class Ulb {
   @Prop({ type: Types.ObjectId, ref: 'Ulb', default: null })
   mergedInto!: Types.ObjectId | null;
 
+  /** The ULB this one was split from. Set only when registrationReason is SPLIT. */
+  @Prop({ type: Types.ObjectId, ref: 'Ulb', default: null })
+  splitFrom!: Types.ObjectId | null;
+
   /** Legal reference, e.g. "G.O.Ms.No.264 MA&UD (MA) Dept., Dt.03.12.2025". */
   @Prop({ default: '' })
   closureRemarks!: string;
@@ -255,3 +259,4 @@ UlbSchema.index({ state: 1, isActive: 1 });
 UlbSchema.index({ state: 1, 'approval.status': 1 });
 UlbSchema.index({ mergedInto: 1 }, { partialFilterExpression: { mergedInto: { $type: 'objectId' } } });
 UlbSchema.index({ state: 1, adc: 1 });
+UlbSchema.index({ splitFrom: 1 }, { partialFilterExpression: { splitFrom: { $type: 'objectId' } } });

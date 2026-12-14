@@ -70,9 +70,10 @@ live for a draft, frozen once generated.
   parameter it is not checked.
 - Once SIGNED_UPLOADED both are a 409.
 - `GET :omId/pdf` prints `document` with `om-document-pdf.renderer.ts` (own line layout over pdfkit: Times/Courier,
-  marks, lists, quote, code, tables with repeated header rows; rowspan is ignored), then the ULB lists and annexures
-  as before. An OM generated before editing existed has `document: null` and prints from `content` with the old
-  layout until its first edit.
+  marks, lists, quote, code, tables with repeated header rows; a row taller than a page splits into rows at
+  paragraph boundaries; a merged (rowspan) cell prints in its first row only, the cells beside it keep their columns),
+  then the ULB lists and annexures as before. An OM generated before editing existed has `document: null` and prints
+  from `content` with the old layout until its first edit.
 - The portal opens the editor read-only when a generated OM is reached from "View OM"; it is editable on the Generate
   OM page (draft, and straight after Generate). That is a UI rule - the API accepts edits until the signed upload.
 

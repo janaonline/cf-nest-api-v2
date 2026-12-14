@@ -220,6 +220,15 @@ describe('OmService', () => {
       expect(session.startTransaction).not.toHaveBeenCalled();
     });
 
+    it('refuses (409), not 500, when an edit saved while Generate ran causes a write conflict', async () => {
+      const chain = q(null);
+      (chain['exec'] as jest.Mock).mockRejectedValue({ code: 112 });
+      omModel.findOneAndUpdate.mockReturnValue(chain);
+
+      await expect(service.generate(String(letterId), user)).rejects.toThrow(ConflictException);
+      expect(session.abortTransaction).toHaveBeenCalled();
+    });
+
     it("aborts when some of the letter's ULBs are already in another OM", async () => {
       omUlbModel.updateMany.mockReturnValue(q({ modifiedCount: 1 }));
 
@@ -401,6 +410,28 @@ describe('OmService', () => {
 
       const [, update] = omModel.updateOne.mock.calls[0] as [unknown, { $set: Record<string, unknown> }];
       expect(update.$set.document).toMatchObject({ type: 'doc' });
+    });
+
+    it('clears a draft on reset even when its stored text equals the system OM', async () => {
+      omModel.findOne.mockReturnValue(q({ _id: omId, status: OM_STATUS.DRAFT, document: null, documentRevision: 1 }));
+      const system = (await service.getEditor(String(letterId))).document;
+      omModel.findOne.mockReturnValue(q({ _id: omId, status: OM_STATUS.DRAFT, document: system, documentRevision: 1 }));
+
+      const reset = await service.resetDocument(String(letterId), { revision: 1 }, user);
+
+      expect(reset.documentRevision).toBe(2);
+      const [, update] = omModel.updateOne.mock.calls[0] as [unknown, { $set: Record<string, unknown> }];
+      expect(update.$set.document).toBeNull();
+    });
+
+    it('refuses (409), not 500, when a concurrent save of the same OM causes a write conflict', async () => {
+      omModel.findOne.mockReturnValue(stored());
+      omModel.updateOne.mockReturnValue({ exec: jest.fn().mockRejectedValue({ code: 112 }) });
+
+      await expect(service.saveDocument(String(letterId), { document: changed, revision: 2 }, user)).rejects.toThrow(
+        ConflictException,
+      );
+      expect(session.abortTransaction).toHaveBeenCalled();
     });
 
     it('refuses (409) when another tab created the draft OM first', async () => {

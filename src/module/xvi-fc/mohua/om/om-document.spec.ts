@@ -110,6 +110,24 @@ describe('sanitizeOmDocument', () => {
 
     const big = wrap({ type: 'text', text: 'x'.repeat(OM_DOCUMENT_MAX_BYTES) });
     expect(() => sanitizeOmDocument(big)).toThrow(BadRequestException);
+
+    // An inherited Object property is not a node type (a 400, not a 500 from iterating its "attributes").
+    expect(() => sanitizeOmDocument(wrap({ type: 'constructor' }))).toThrow(BadRequestException);
+    expect(() => sanitizeOmDocument(wrap({ type: 'toString' }))).toThrow(BadRequestException);
+  });
+
+  it('refuses (400), not 500, a value too deep to serialize (older Node throws RangeError)', () => {
+    const stringify = jest.spyOn(JSON, 'stringify').mockImplementationOnce(() => {
+      throw new RangeError('Maximum call stack size exceeded');
+    });
+    expect(() => sanitizeOmDocument(wrap({ type: 'text', text: 'x' }))).toThrow(BadRequestException);
+    stringify.mockRestore();
+  });
+
+  it('keeps a long text node whole within the document limit', () => {
+    const text = 'x'.repeat(25_000);
+    const cleaned = sanitizeOmDocument(wrap({ type: 'text', text }));
+    expect(JSON.stringify(cleaned)).toContain(text);
   });
 
   it('keeps lists nested five deep and headings up to level 6', () => {

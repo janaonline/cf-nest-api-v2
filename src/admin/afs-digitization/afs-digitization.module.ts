@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { AfsExcelFile, AfsExcelFileSchema } from 'src/schemas/afs/afs-excel-file.schema';
+import { AfsExcelFileData, AfsExcelFileDataSchema } from 'src/schemas/afs/afs-excel-file-data.schema';
 import { AnnualAccountData, AnnualAccountDataSchema } from 'src/schemas/annual-account-data.schema';
 import { DigitizationLog, DigitizationLogSchema } from 'src/schemas/digitization-log.schema';
 import { State, StateSchema } from 'src/schemas/state.schema';
@@ -47,6 +48,7 @@ import { AuditorsReportOcrProcessor } from './queue/auditors-report-ocr.processo
       { name: State.name, schema: StateSchema },
       { name: Year.name, schema: YearSchema },
       { name: AfsExcelFile.name, schema: AfsExcelFileSchema },
+      { name: AfsExcelFileData.name, schema: AfsExcelFileDataSchema },
       { name: AnnualAccountData.name, schema: AnnualAccountDataSchema },
       { name: AfsAuditorsReport.name, schema: AfsAuditorsReportSchema },
       { name: AfsMetric.name, schema: AfsMetricSchema },
