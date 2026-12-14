@@ -1713,6 +1713,8 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
     const yearId = new Types.ObjectId(query.yearId);
     const ulbIds = query.ulbId?.length ? query.ulbId.map((id) => new Types.ObjectId(id)) : undefined;
     const auditType = query.auditType as string;
+    // Only active ULBs unless the page asks for inactive ones or both
+    const ulbIsActive = query.ulbStatus === 'inactive' ? false : query.ulbStatus === 'all' ? undefined : true;
 
     // docType and auditType are validated enums, so they are safe to use in a field path.
     const ulbs = await this.annualAccountModel
@@ -1735,7 +1737,7 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
           },
         },
         // State / population filters, same as the AFS dashboard
-        ...getUlbsLookupPipeline(query),
+        ...getUlbsLookupPipeline(query, ulbIsActive),
         {
           $project: {
             ulb: 1,
@@ -1785,7 +1787,7 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
         .find(
           {
             _id: { $nin: [...found].map((id) => new Types.ObjectId(id)), ...(ulbIds && { $in: ulbIds }) },
-            isActive: true,
+            ...(ulbIsActive !== undefined && { isActive: ulbIsActive }),
             isPublish: true,
             ...(stateObjectIds && { state: { $in: stateObjectIds } }),
             ...(query.populationCategory && populationRange),
@@ -1931,7 +1933,9 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
   }
 
   /** "Single type" and "matches" only make sense once a file has been digitized, so they require that. */
-  private matchesFilters(record: V3Record, query: AfsDigitizationV3QueryDto, row: Pick<UlbRow, 'isDuplicate'>): boolean {
+  private matchesFilters(record: V3Record, query: AfsDigitizationV3QueryDto, row: Pick<UlbRow, 'isDuplicate' | 'pdfUrl'>): boolean {
+    if (query.hasPdf === true && !row.pdfUrl) return false;
+    if (query.hasPdf === false && row.pdfUrl) return false;
     // 'unique' = every file that is not a duplicate copy of an earlier slot; 'duplicate' = only the copies
     if (query.duplicate === 'unique' && row.isDuplicate) return false;
     if (query.duplicate === 'duplicate' && !row.isDuplicate) return false;
