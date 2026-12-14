@@ -47,6 +47,14 @@ export class AfsDigitizationV3QueryDto extends DigitizationReportQueryDto {
   isMismatch?: boolean;
 
   @ApiPropertyOptional({
+    description: 'Only unique files (not a copy of an earlier slot) or only duplicate copies. Omitted = all',
+    enum: ['all', 'unique', 'duplicate'],
+  })
+  @IsOptional()
+  @IsIn(['all', 'unique', 'duplicate'])
+  duplicate?: 'all' | 'unique' | 'duplicate';
+
+  @ApiPropertyOptional({
     description:
       'Enqueue endpoints only: also queue files v3 has already digitized (re-digitize). Files already queued / processing are still skipped',
   })

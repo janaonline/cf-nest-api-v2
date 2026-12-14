@@ -312,7 +312,7 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
     const { rows, records, afsPdfs, afsRecords } = await this.loadSelection(query);
     const metrics = this.computeMetrics(rows, records);
 
-    const matching = rows.filter((row) => this.matchesFilters(records.get(row.ulb.toString()), query));
+    const matching = rows.filter((row) => this.matchesFilters(records.get(row.ulb.toString()), query, row));
     if (query.sortColumn) {
       const dir = query.sortDirection === 'asc' ? 1 : -1;
       const value = (row: UlbRow): number | null => {
@@ -588,7 +588,7 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
     // ULBs with no annual account have no PDF to queue, so they are left out (and don't use up the batch cap)
     const { rows, records } = await this.loadSelection(query, false);
     const matching = rows
-      .filter((row) => this.matchesFilters(records.get(row.ulb.toString()), query))
+      .filter((row) => this.matchesFilters(records.get(row.ulb.toString()), query, row))
       .slice(0, MAX_ENQUEUE_BATCH);
 
     // One number per call, e.g. 20261029-153012-a1b2: groups this run's jobs in FastAPI
@@ -1931,7 +1931,10 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
   }
 
   /** "Single type" and "matches" only make sense once a file has been digitized, so they require that. */
-  private matchesFilters(record: V3Record, query: AfsDigitizationV3QueryDto): boolean {
+  private matchesFilters(record: V3Record, query: AfsDigitizationV3QueryDto, row: Pick<UlbRow, 'isDuplicate'>): boolean {
+    // 'unique' = every file that is not a duplicate copy of an earlier slot; 'duplicate' = only the copies
+    if (query.duplicate === 'unique' && row.isDuplicate) return false;
+    if (query.duplicate === 'duplicate' && !row.isDuplicate) return false;
     const status = this.displayStatus(record);
     // consolidated / mismatch are unknown for legacy files, so those filters only match v3-digitized ones
     const isDigitized = status === DigitizationV3Statuses.DIGITIZED && !record?.isLegacy;
