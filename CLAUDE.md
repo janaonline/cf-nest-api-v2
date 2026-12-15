@@ -63,6 +63,11 @@ npm run seed:xvifc-mohua-om-menu          # Adds an "OM Generation" group (after
                                           # Idempotent; `-- --dry-run` reports, `-- --year <id>` limits to one year. Clear the no-TTL
                                           # side-menu cache afterwards and run it only once the UI routes are deployed.
                                           # `-- --role MOHUA_PMU` adds only "OM Generation History" to the PMU sidebar (read-only)
+npm run seed:xvifc-national-overview-menu # Adds a "National Overview" item to the MoHUA and PMU sidebars, in "Grant Management" after
+                                          # "Claims & Submissions" (needs that group; a year without it is skipped), for every menu
+                                          # year — an external link (url + target _blank) to the national status dashboard,
+                                          # so no UI deploy is needed (scripts/seed-xvifc-national-overview-menu.ts). Idempotent;
+                                          # `-- --dry-run` reports, `-- --year <id>` limits to one year. Clear the no-TTL side-menu cache after
 ```
 
 ## Architecture
