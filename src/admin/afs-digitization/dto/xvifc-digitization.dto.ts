@@ -15,6 +15,7 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
+import { AnnualAccountFormStatus } from 'src/schemas/xvi-fc/annual-account.schema';
 import {
   XVIFC_DIGITIZABLE_DOC_IDS,
   XVIFC_DIGITIZATION_ENGINES,
@@ -27,6 +28,7 @@ import type {
   XviFcDigitizationStatus,
 } from '../xvifc-digitization/xvifc-digitization.constants';
 
+const FORM_STATUSES = Object.values(AnnualAccountFormStatus);
 const STATUSES = ['not-digitized', 'queued', 'processing', 'digitized', 'failed'] as const;
 const SECTION_TYPES = ['audited', 'unaudited'] as const;
 
@@ -68,6 +70,14 @@ export class XviFcDigitizationFilterDto {
   @IsArray()
   @IsMongoId({ each: true })
   ulbId?: string[];
+
+  @ApiPropertyOptional({
+    description: 'Form status of the annual account (xvifc_annualaccounts.form_status)',
+    enum: FORM_STATUSES,
+  })
+  @IsOptional()
+  @IsIn(FORM_STATUSES)
+  formStatus?: string;
 
   @ApiPropertyOptional({ enum: STATUSES })
   @IsOptional()

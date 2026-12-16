@@ -11,7 +11,11 @@ import { QueueStatus } from 'src/schemas/queue.schema';
 import { State, StateDocument } from 'src/schemas/state.schema';
 import { Ulb, UlbDocument } from 'src/schemas/ulb.schema';
 import { Year, YearDocument } from 'src/schemas/year.schema';
-import { XviFcAnnualAccount, XviFcAnnualAccountDocument } from 'src/schemas/xvi-fc/annual-account.schema';
+import {
+  AnnualAccountFormStatus,
+  XviFcAnnualAccount,
+  XviFcAnnualAccountDocument,
+} from 'src/schemas/xvi-fc/annual-account.schema';
 import {
   XviFcAnnualAccountDigitized,
   XviFcAnnualAccountDigitizedDocument,
@@ -123,6 +127,14 @@ export class XviFcDigitizationService {
       states: states.map((s) => ({ _id: s._id.toString(), name: s.name })),
       docTypes: XVIFC_DIGITIZABLE_DOC_IDS.map((key) => ({ key, label: XVIFC_DOC_LABELS[key] })),
       sectionTypes: XVIFC_SECTION_LABELS,
+      formStatuses: Object.values(AnnualAccountFormStatus).map((key) => ({
+        key,
+        label: key
+          .toLowerCase()
+          .split('_')
+          .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+          .join(' '),
+      })),
     };
   }
 
@@ -217,6 +229,10 @@ export class XviFcDigitizationService {
     if (account.sectionType) match.sectionType = account.sectionType;
     if (account.state) match.state = account.state;
     if (account.ulb) match.ulb = account.ulb;
+    // The form status lives on the annual account, not on the digitization record: restrict to the matching accounts
+    if (filter.formStatus) {
+      match.annualAccountId = { $in: await this.accountModel.distinct('_id', account) };
+    }
 
     const [total, groups] = await Promise.all([
       this.countSource(filter),
@@ -569,6 +585,7 @@ export class XviFcDigitizationService {
     const account: Record<string, unknown> = {};
     if (filter.yearId) account.design_year = new Types.ObjectId(filter.yearId);
     if (filter.sectionType) account.sectionType = filter.sectionType;
+    if (filter.formStatus) account.form_status = filter.formStatus;
     if (filter.stateId?.length) account.state = { $in: filter.stateId.map((id) => new Types.ObjectId(id)) };
     if (filter.ulbId?.length) account.ulb = { $in: filter.ulbId.map((id) => new Types.ObjectId(id)) };
     return account;
