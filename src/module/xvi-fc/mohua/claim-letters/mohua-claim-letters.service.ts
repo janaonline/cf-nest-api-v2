@@ -65,6 +65,8 @@ import {
   MOHUA_CLAIM_LETTERS_ULB_STATUS,
   MOHUA_CLAIM_LETTER_RETURNED_STATUSES,
   MOHUA_CLAIM_LETTER_ULB_EXEMPTION_KIND,
+  MOHUA_CLAIM_LETTER_SO_DECIDABLE_STATE_FORM_IDS,
+  MOHUA_CLAIM_LETTER_STATE_FORM_RETURNED_MESSAGE,
   MOHUA_CLAIM_LETTER_ULB_RETURNED_MESSAGE,
   MOHUA_CLAIM_LETTER_ULBS_DEFAULT_LIMIT,
   omUlbsHeldMessage,
@@ -138,6 +140,7 @@ type LeanBatch = {
   signedClaimFile?: { originalName?: string; name?: string; path?: string; sizeKb?: number } | null;
   finalClaimPdf?: { file?: { originalName?: string; name?: string; path?: string; sizeKb?: number } | null } | null;
   returnedWith?: ClaimLetterStateFormReturn | null;
+  soStateFormDecisions?: { formId: number; status: 'APPROVED' | 'RETURNED' }[];
 };
 
 /** A letter returned with another letter's State form, as the return email names it. */
@@ -409,6 +412,9 @@ export class MohuaClaimLettersService {
     }
     if (await this.batchUlbModel.exists({ claimLetter: claimLetterOid, 'soDecision.status': 'RETURNED' })) {
       throw new ConflictException(MOHUA_CLAIM_LETTER_ULB_RETURNED_MESSAGE);
+    }
+    if (await this.batchModel.exists({ _id: claimLetterOid, 'soStateFormDecisions.status': 'RETURNED' })) {
+      throw new ConflictException(MOHUA_CLAIM_LETTER_STATE_FORM_RETURNED_MESSAGE);
     }
     assertValidFormStatusTransition(FORM_STATUS.UNDER_REVIEW_BY_SO, FORM_STATUS.UNDER_REVIEW_BY_MOHUA);
 
@@ -961,6 +967,53 @@ export class MohuaClaimLettersService {
     return soDecision && toSoDecision(soDecision);
   }
 
+  /**
+   * The SO's Approve / Return mark on SFC or GTC (TS-1507), like a ULB's mark: nothing moves until the letter is
+   * approved (refused while a form is marked RETURNED) or returned. Only while under SO review and while the form is
+   * returnable (an approval that settled it, or an exemption, locks it). PENDING clears the mark.
+   */
+  async decideStateForm(
+    claimLetterId: string,
+    formId: number,
+    status: 'APPROVED' | 'RETURNED' | 'PENDING',
+    user: AuthUser,
+  ): Promise<'APPROVED' | 'RETURNED' | null> {
+    if (!MOHUA_CLAIM_LETTER_SO_DECIDABLE_STATE_FORM_IDS.includes(formId)) {
+      throw new BadRequestException('Only SFC Status and Grant Transfer Certificate can be marked.');
+    }
+    const batch = await this.findListedBatch(claimLetterId);
+    if (batch.currentFormStatus !== FORM_STATUS.UNDER_REVIEW_BY_SO) {
+      throw new ConflictException(
+        `State forms can only be marked while the claim letter is under SO review; this one is ${getFormStatusLabel(batch.currentFormStatus)}.`,
+      );
+    }
+    if (status !== 'PENDING') {
+      const form = (await this.describeStateForms(batch._id)).find((f) => f.formId === formId);
+      if (!form) throw new NotFoundException(`${formName(formId)} is not part of claim letter ${claimLetterId}`);
+      if (!form.returnable) throw new ConflictException(stateFormNotReturnableMessage(formName(formId), form));
+    }
+
+    const others = {
+      $filter: { input: { $ifNull: ['$soStateFormDecisions', []] }, cond: { $ne: ['$$this.formId', formId] } },
+    };
+    const decision = { formId, status, decidedBy: new Types.ObjectId(user._id), decidedAt: new Date() };
+    // One pipeline update: replaces this form's mark (or removes it) without touching the other form's, and only
+    // while the letter is still under SO review.
+    const updated = await this.batchModel
+      .updateOne({ _id: batch._id, currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_SO }, [
+        {
+          $set: {
+            soStateFormDecisions: status === 'PENDING' ? others : { $concatArrays: [others, [decision]] },
+          },
+        },
+      ])
+      .exec();
+    if (!updated.matchedCount) {
+      throw new ConflictException('The claim letter is no longer under SO review. Reload to see its status.');
+    }
+    return status === 'PENDING' ? null : status;
+  }
+
   /** One claim letter: its State-signed file and the headline numbers. */
   async getClaimLetter(claimLetterId: string): Promise<MohuaClaimLetterDetail> {
     const batch = await this.findListedBatch(claimLetterId);
@@ -1083,6 +1136,7 @@ export class MohuaClaimLettersService {
         acceptedWithLetter: form.acceptedWithLetter,
         rejectsExemption: form.rejectsExemption,
         exemptionStatus: form.exemptionStatus,
+        soDecision: batch.soStateFormDecisions?.find((d) => d.formId === form.formId)?.status ?? null,
       })),
       otherLettersUnderReview: others.map((other) => ({ id: String(other._id), number: other.fileBaseName })),
       returnedRowUlbCount: rowReturns,
@@ -1404,7 +1458,7 @@ export class MohuaClaimLettersService {
     const batch = await this.batchModel
       .findOne(this.listedFilter({ _id: new Types.ObjectId(claimLetterId) }))
       .select(
-        'state year installment fileBaseName batchNumber revision submittedAt ulbCount currentFormStatus financialSummary.currentSelectedClaim signedClaimFile finalClaimPdf.file returnedWith',
+        'state year installment fileBaseName batchNumber revision submittedAt ulbCount currentFormStatus financialSummary.currentSelectedClaim signedClaimFile finalClaimPdf.file returnedWith soStateFormDecisions',
       )
       .lean<LeanBatch>()
       .exec();

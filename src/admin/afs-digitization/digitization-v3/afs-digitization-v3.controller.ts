@@ -12,12 +12,13 @@ import {
   Res,
   UseGuards,
 } from '@nestjs/common';
-import { ApiBearerAuth } from '@nestjs/swagger';
 import type { Response } from 'express';
+import { ApiBearerAuth } from '@nestjs/swagger';
 import { Roles } from 'src/module/auth/decorators/roles.decorator';
 import { Role } from 'src/module/auth/enum/role.enum';
 import { RolesGuard } from 'src/module/auth/guards/roles.guard';
 import { AfsDigitizationV3QueryDto } from '../dto/afs-digitization-v3-query.dto';
+import { AfsXlFilesListDto } from '../dto/afs-xl-files-list.dto';
 import { AfsDigitizationV3QueueService } from './afs-digitization-v3-queue.service';
 import { AfsDigitizationV3Service } from './afs-digitization-v3.service';
 import { dumpAllFileName } from './afs-digitization-v3-dump';
@@ -40,6 +41,24 @@ export class AfsDigitizationV3Controller {
   @HttpCode(HttpStatus.OK)
   list(@Body() body: AfsDigitizationV3QueryDto) {
     return this.digitizationV3Service.list(body);
+  }
+
+  /** Plain paginated `afs_xl_files` list with multi-select year / doc type filters. */
+  @Post('files')
+  @HttpCode(HttpStatus.OK)
+  listFiles(@Body() body: AfsXlFilesListDto) {
+    return this.digitizationV3Service.listFiles(body);
+  }
+
+  /** Excel of every `afs_xl_files` record matching the filters of `files` (paging ignored). */
+  @Post('files/dump')
+  @HttpCode(HttpStatus.OK)
+  async dumpFiles(@Body() body: AfsXlFilesListDto, @Res() res: Response) {
+    const { buffer, filename } = await this.digitizationV3Service.dumpFiles(body);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
+    return res.send(buffer);
   }
 
   /**

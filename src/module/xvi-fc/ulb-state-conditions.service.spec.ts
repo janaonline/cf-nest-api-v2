@@ -1,6 +1,6 @@
 import { Types } from 'mongoose';
 import { FORM_STATUS } from 'src/common/constants/form-status.constants';
-import { ULB_VISIBLE_STATE_FORM_STATUSES, UlbStateConditionsService } from './ulb-state-conditions.service';
+import { ULB_VISIBLE_STATE_FORM_STATUSES, UlbStateConditions, UlbStateConditionsService } from './ulb-state-conditions.service';
 
 /** `Model.findOne(...).select().lean().exec()` chain. */
 function q<T>(result: T) {
@@ -14,6 +14,9 @@ const stateId = new Types.ObjectId();
 const ulbId = new Types.ObjectId();
 const yearId = new Types.ObjectId();
 const formId = new Types.ObjectId();
+
+/** The four per-condition entries, without `ineligibleForms`. */
+const conditionsOf = (r: UlbStateConditions) => [r.sfcStatus, r.electedBody, r.devolution, r.fcUnspent];
 
 describe('UlbStateConditionsService', () => {
   let sfcModel: { findOne: jest.Mock };
@@ -97,7 +100,7 @@ describe('UlbStateConditionsService', () => {
 
       const result = await service.resolve(stateId, ulbId, yearId);
 
-      expect(Object.values(result).every((c) => !c.visible && c.value === null && c.amount === null)).toBe(true);
+      expect(conditionsOf(result).every((c) => !c.visible && c.value === null && c.amount === null)).toBe(true);
       expect(ebRow.findOne).not.toHaveBeenCalled();
       expect(dfRow.findOne).not.toHaveBeenCalled();
       expect(unspentRow.findOne).not.toHaveBeenCalled();
@@ -113,7 +116,7 @@ describe('UlbStateConditionsService', () => {
 
     const result = await service.resolve(stateId, ulbId, yearId);
 
-    expect(Object.values(result).every((c) => c.visible)).toBe(true);
+    expect(conditionsOf(result).every((c) => c.visible)).toBe(true);
   });
 
   it('withholds everything while even one form (here GTC) is still with PMU', async () => {
@@ -122,7 +125,7 @@ describe('UlbStateConditionsService', () => {
 
     const result = await service.resolve(stateId, ulbId, yearId);
 
-    expect(Object.values(result).every((c) => !c.visible)).toBe(true);
+    expect(conditionsOf(result).every((c) => !c.visible)).toBe(true);
     expect(ebRow.findOne).not.toHaveBeenCalled();
   });
 
@@ -195,5 +198,93 @@ describe('UlbStateConditionsService', () => {
     const result = await service.resolve(stateId, ulbId, yearId);
 
     expect(result.sfcStatus).toMatchObject({ visible: true, value: 'yes' });
+  });
+
+  describe('ineligibleForms (TS-1490)', () => {
+    const returned = (markedIneligible: boolean, rejectionRemarks: string | null = 'Not eligible.') =>
+      q({ _id: formId, currentFormStatus: FORM_STATUS.RETURNED_BY_PMU, markedIneligible, rejectionRemarks });
+
+    it('lists every form PMU returned with "Mark ineligible", in form order', async () => {
+      allAt(FORM_STATUS.UNDER_REVIEW_BY_SO);
+      gtcForm.findOne.mockReturnValue(returned(true, '  GTC missing.  '));
+      sfcModel.findOne.mockReturnValue(
+        q({ currentFormStatus: FORM_STATUS.RETURNED_BY_PMU, markedIneligible: true, rejectionRemarks: 'SFC lapsed.' }),
+      );
+
+      const result = await service.resolve(stateId, ulbId, yearId);
+
+      expect(result.ineligibleForms).toEqual([
+        { formName: 'SFC Status', remarks: 'SFC lapsed.' },
+        { formName: 'Grant Transfer Certificate', remarks: 'GTC missing.' },
+      ]);
+      expect(result.sfcStatus).toMatchObject({ visible: false, returned: true, ineligible: true });
+    });
+
+    it('leaves out a plain Return', async () => {
+      allAt(FORM_STATUS.UNDER_REVIEW_BY_SO);
+      ebForm.findOne.mockReturnValue(returned(false));
+
+      expect((await service.resolve(stateId, ulbId, yearId)).ineligibleForms).toEqual([]);
+    });
+
+    it('drops the form once the State resubmits it (no longer at 14), even with the flag still set', async () => {
+      allAt(FORM_STATUS.UNDER_REVIEW_BY_SO);
+      dfForm.findOne.mockReturnValue(
+        q({ _id: formId, currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_PMU, markedIneligible: true }),
+      );
+
+      expect((await service.resolve(stateId, ulbId, yearId)).ineligibleForms).toEqual([]);
+    });
+
+    it('gives null remarks when none were stored', async () => {
+      unspentForm.findOne.mockReturnValue(returned(true, null));
+
+      expect((await service.resolve(stateId, ulbId, yearId)).ineligibleForms).toEqual([
+        { formName: '14th FC Unspent Balance', remarks: null },
+      ]);
+    });
+  });
+  describe('once PMU has acted on all five forms', () => {
+    const at = (status: number, extra: Record<string, unknown> = {}) =>
+      q({ _id: formId, currentFormStatus: status, activeDatasetVersion: 3, ...extra });
+
+    it('shows each approved form on its own and flags the returned ones', async () => {
+      allAt(FORM_STATUS.UNDER_REVIEW_BY_SO);
+      sfcModel.findOne.mockReturnValue(
+        q({ currentFormStatus: FORM_STATUS.RETURNED_BY_PMU, markedIneligible: true, rejectionRemarks: 'Lapsed.' }),
+      );
+      ebForm.findOne.mockReturnValue(at(FORM_STATUS.RETURNED_BY_PMU));
+      dfRow.findOne.mockReturnValue(q({ totalGrantAllocation: 500000 }));
+
+      const result = await service.resolve(stateId, ulbId, yearId);
+
+      expect(result.sfcStatus).toMatchObject({ visible: false, returned: true, ineligible: true, value: null });
+      expect(result.electedBody).toMatchObject({ visible: false, returned: true, ineligible: false, value: null });
+      expect(result.devolution).toMatchObject({ visible: true, returned: false, amount: 500000 });
+      expect(result.fcUnspent).toMatchObject({ visible: true, returned: false, value: 'No', amount: null });
+      expect(ebRow.findOne).not.toHaveBeenCalled();
+    });
+
+    it('counts a return by the SO (16) or MoHUA (6) as returned too', async () => {
+      allAt(FORM_STATUS.UNDER_REVIEW_BY_SO);
+      ebForm.findOne.mockReturnValue(at(FORM_STATUS.RETURNED_BY_SO));
+      unspentForm.findOne.mockReturnValue(at(FORM_STATUS.RETURNED_BY_MOHUA));
+
+      const result = await service.resolve(stateId, ulbId, yearId);
+
+      expect(result.electedBody.returned).toBe(true);
+      expect(result.fcUnspent.returned).toBe(true);
+      expect(result.sfcStatus).toMatchObject({ visible: true, returned: false });
+    });
+
+    it('flags nothing as returned while any form is still with PMU', async () => {
+      allAt(FORM_STATUS.UNDER_REVIEW_BY_SO);
+      sfcModel.findOne.mockReturnValue(q({ currentFormStatus: FORM_STATUS.RETURNED_BY_PMU }));
+      gtcForm.findOne.mockReturnValue(at(FORM_STATUS.UNDER_REVIEW_BY_PMU));
+
+      const result = await service.resolve(stateId, ulbId, yearId);
+
+      expect(conditionsOf(result).every((c) => !c.visible && !c.returned)).toBe(true);
+    });
   });
 });

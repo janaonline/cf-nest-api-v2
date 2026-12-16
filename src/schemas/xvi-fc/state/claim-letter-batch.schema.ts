@@ -117,6 +117,27 @@ export class ClaimLetterStateFormReturn {
 
 export const ClaimLetterStateFormReturnSchema = SchemaFactory.createForClass(ClaimLetterStateFormReturn);
 
+export type ClaimLetterSoStateFormDecisionStatus = 'APPROVED' | 'RETURNED';
+
+/** The SO's mark on SFC (22) or GTC (35) while the letter is under SO review (TS-1507). Like a ULB's `soDecision`,
+ *  it moves nothing: the letter's approve or return acts on it. */
+@Schema({ _id: false })
+export class ClaimLetterSoStateFormDecision {
+  @Prop({ type: Number, required: true })
+  formId!: number;
+
+  @Prop({ type: String, enum: ['APPROVED', 'RETURNED'], required: true })
+  status!: ClaimLetterSoStateFormDecisionStatus;
+
+  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'User', required: true })
+  decidedBy!: Types.ObjectId;
+
+  @Prop({ type: Date, required: true })
+  decidedAt!: Date;
+}
+
+export const ClaimLetterSoStateFormDecisionSchema = SchemaFactory.createForClass(ClaimLetterSoStateFormDecision);
+
 /**
  * Parent claim document (brain §14.2) — one immutable version of one logical batch slot per
  * State/year/installment. `assemblyStatus` is an internal build guard, not a workflow status;
@@ -279,6 +300,10 @@ export class ClaimLetterBatch {
   // Set on a draft when another letter's State form was returned; cleared by its next signed upload.
   @Prop({ type: ClaimLetterStateFormReturnSchema, default: null })
   stateFormReturnNotice?: ClaimLetterStateFormReturn | null;
+
+  // The SO's Approve / Return marks on SFC and GTC while under SO review; at most one per form.
+  @Prop({ type: [ClaimLetterSoStateFormDecisionSchema], default: [] })
+  soStateFormDecisions?: ClaimLetterSoStateFormDecision[];
 
   @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'User', required: true })
   createdBy!: Types.ObjectId;

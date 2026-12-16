@@ -1,7 +1,10 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { Types } from 'mongoose';
 import { FORM_STATUS } from 'src/common/constants/form-status.constants';
-import { MOHUA_CLAIM_LETTERS_LISTED_STATUSES } from './mohua-claim-letters.constants';
+import {
+  MOHUA_CLAIM_LETTERS_LISTED_STATUSES,
+  MOHUA_CLAIM_LETTER_STATE_FORM_RETURNED_MESSAGE,
+} from './mohua-claim-letters.constants';
 import { MohuaClaimLettersService } from './mohua-claim-letters.service';
 
 /** Mongoose chain: every builder returns the chain, `.exec()` resolves `result`. */
@@ -30,6 +33,8 @@ describe('MohuaClaimLettersService', () => {
     findOneAndUpdate: jest.Mock<unknown, WriteCall>;
     aggregate: jest.Mock;
     updateMany: jest.Mock<Promise<{ modifiedCount: number }>, WriteCall>;
+    exists: jest.Mock;
+    updateOne: jest.Mock<unknown, WriteCall>;
   };
   let batchUlbModel: {
     find: jest.Mock;
@@ -102,6 +107,8 @@ describe('MohuaClaimLettersService', () => {
       findOneAndUpdate: jest.fn<unknown, WriteCall>().mockReturnValue(q({ _id: batchId })),
       aggregate: jest.fn().mockReturnValue(q([])),
       updateMany: jest.fn<Promise<{ modifiedCount: number }>, WriteCall>().mockResolvedValue({ modifiedCount: 0 }),
+      exists: jest.fn().mockResolvedValue(null),
+      updateOne: jest.fn<unknown, WriteCall>().mockReturnValue(q({ matchedCount: 1 })),
     };
     batchUlbModel = {
       find: jest.fn().mockReturnValue(q([])),
@@ -491,7 +498,14 @@ describe('MohuaClaimLettersService', () => {
     });
 
     it("under SO review, offers SFC and GTC as the dialog shows them and lists the State's other letters there", async () => {
-      batchModel.findOne.mockReturnValue(q(batch({ currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_SO })));
+      batchModel.findOne.mockReturnValue(
+        q(
+          batch({
+            currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_SO,
+            soStateFormDecisions: [{ formId: 35, status: 'RETURNED' }],
+          }),
+        ),
+      );
       formStatus.describeReturnableStateForms.mockResolvedValue([
         { formId: 22, returnable: false, lockReason: 'ACCEPTED', acceptedWithLetter: 'Claim Letter 1' },
         { formId: 35, returnable: true, lockReason: null, acceptedWithLetter: null },
@@ -510,6 +524,7 @@ describe('MohuaClaimLettersService', () => {
           acceptedWithLetter: 'Claim Letter 1',
           rejectsExemption: false,
           exemptionStatus: null,
+          soDecision: null,
         },
         {
           formId: 35,
@@ -519,6 +534,7 @@ describe('MohuaClaimLettersService', () => {
           acceptedWithLetter: null,
           rejectsExemption: false,
           exemptionStatus: null,
+          soDecision: 'RETURNED',
         },
       ]);
       expect(detail.otherLettersUnderReview).toEqual([{ id: String(otherId), number: 'CF_TR_2026-27_1-2' }]);
@@ -910,6 +926,72 @@ describe('MohuaClaimLettersService', () => {
 
       expect(batchUlbModel.exists).toHaveBeenCalledWith({ claimLetter: batchId, 'soDecision.status': 'RETURNED' });
       expect(connection.startSession).not.toHaveBeenCalled();
+    });
+
+    it('refuses while SFC or GTC is marked returned, and writes nothing', async () => {
+      batchModel.exists.mockResolvedValue({ _id: batchId });
+
+      await expect(service.approve(String(batchId), 3, undefined, approver)).rejects.toThrow(
+        MOHUA_CLAIM_LETTER_STATE_FORM_RETURNED_MESSAGE,
+      );
+
+      expect(batchModel.exists).toHaveBeenCalledWith({ _id: batchId, 'soStateFormDecisions.status': 'RETURNED' });
+      expect(connection.startSession).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('decideStateForm', () => {
+    const so = { _id: new Types.ObjectId().toString(), role: 'MoHUA', scope: 'MOHUA', accessLevel: null } as never;
+    /** The marks expression the pipeline update sets, after checking it only writes a letter still under SO review. */
+    const setMarks = (): Record<string, unknown> => {
+      const [filter, pipeline] = batchModel.updateOne.mock.calls[0] as unknown as [
+        Record<string, unknown>,
+        { $set: { soStateFormDecisions: Record<string, unknown> } }[],
+      ];
+      expect(filter).toEqual({ _id: batchId, currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_SO });
+      return pipeline[0].$set.soStateFormDecisions;
+    };
+    /** Keeps every mark except the given form's. */
+    const othersThan = (formId: number) => ({
+      $filter: { input: { $ifNull: ['$soStateFormDecisions', []] }, cond: { $ne: ['$$this.formId', formId] } },
+    });
+
+    beforeEach(() => {
+      batchModel.findOne.mockReturnValue(q(batch({ currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_SO })));
+    });
+
+    it("saves a RETURNED mark on SFC, replacing only SFC's own mark", async () => {
+      expect(await service.decideStateForm(String(batchId), 22, 'RETURNED', so)).toBe('RETURNED');
+
+      expect(setMarks()).toEqual({
+        $concatArrays: [othersThan(22), [expect.objectContaining({ formId: 22, status: 'RETURNED' })]],
+      });
+    });
+
+    it('clears the mark for PENDING without checking returnability', async () => {
+      expect(await service.decideStateForm(String(batchId), 35, 'PENDING', so)).toBeNull();
+
+      expect(setMarks()).toEqual(othersThan(35));
+      expect(formStatus.describeReturnableStateForms).not.toHaveBeenCalled();
+    });
+
+    it('refuses a form other than SFC/GTC, a locked form, and a letter not under SO review', async () => {
+      await expect(service.decideStateForm(String(batchId), 23, 'APPROVED', so)).rejects.toThrow(BadRequestException);
+
+      formStatus.describeReturnableStateForms.mockResolvedValue([
+        { formId: 22, returnable: false, lockReason: 'ACCEPTED', acceptedWithLetter: 'Claim Letter 1' },
+      ]);
+      await expect(service.decideStateForm(String(batchId), 22, 'APPROVED', so)).rejects.toThrow(ConflictException);
+
+      batchModel.findOne.mockReturnValue(q(batch({ currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_MOHUA })));
+      await expect(service.decideStateForm(String(batchId), 22, 'PENDING', so)).rejects.toThrow(ConflictException);
+      expect(batchModel.updateOne).not.toHaveBeenCalled();
+    });
+
+    it('409s when the letter left SO review between the read and the write', async () => {
+      batchModel.updateOne.mockReturnValue(q({ matchedCount: 0 }));
+
+      await expect(service.decideStateForm(String(batchId), 35, 'APPROVED', so)).rejects.toThrow(ConflictException);
     });
   });
 
@@ -1506,6 +1588,7 @@ describe('MohuaClaimLettersService', () => {
         acceptedWithLetter: null,
         rejectsExemption: true,
         exemptionStatus: FORM_STATUS.UNDER_REVIEW_BY_MOHUA,
+        soDecision: null,
       });
 
       exemptionAt(FORM_STATUS.SUBMISSION_ACKNOWLEDGED_BY_MOHUA);
