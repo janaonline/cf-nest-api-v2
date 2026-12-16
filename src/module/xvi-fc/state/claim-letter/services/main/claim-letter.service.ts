@@ -228,8 +228,7 @@ export class ClaimLetterService {
       varianceUpperPercent: formConfig.varianceUpperPercent,
       canCreate: nextBatchNumber !== null && canPrepare,
       // Only for someone who could create one, or the UI offers a create action to a viewer.
-      createBlockedReason:
-        canPrepare && nextBatchNumber === null ? allLettersInUseMessage(formConfig.maxClaimLetters) : null,
+      createBlockedReason: canPrepare && nextBatchNumber === null ? allLettersInUseMessage() : null,
     };
 
     return xviFcSuccess('Claim letter context fetched.', context);
@@ -593,19 +592,22 @@ export class ClaimLetterService {
   ): Promise<XviFcApiResponse<ClaimLetterBatchSummary[]>> {
     assertStateAccess(user, stateId);
 
-    const filter: FilterQuery<ClaimLetterBatchDocument> = {
+    const scope: FilterQuery<ClaimLetterBatchDocument> = {
       state: new Types.ObjectId(stateId),
       year: new Types.ObjectId(yearId),
       assemblyStatus: 'READY',
     };
-    if (query.installment !== undefined) filter.installment = query.installment;
+    if (query.installment !== undefined) scope.installment = query.installment;
+    const filter: FilterQuery<ClaimLetterBatchDocument> = { ...scope };
     if (query.batchNumber !== undefined) filter.batchNumber = query.batchNumber;
     if (query.status) Object.assign(filter, historyStatusCondition(query.status));
 
     const page = query.page ?? CLAIM_LETTER_PAGINATION_DEFAULT_PAGE;
     const limit = query.limit ?? CLAIM_LETTER_PAGINATION_DEFAULT_LIMIT;
 
-    const [docs, total] = await Promise.all([
+    // The Batch filter lists the batches the State has used, not one per place, so the cap isn't shown (TS-1540).
+    // Over the whole history, so the list doesn't shrink while a filter is on.
+    const [docs, total, batchNumbers] = await Promise.all([
       this.batchModel
         .find(filter)
         // Last modified first unless the State picked a column.
@@ -615,12 +617,13 @@ export class ClaimLetterService {
         .lean<LeanClaimLetterBatch[]>()
         .exec(),
       this.batchModel.countDocuments(filter).exec(),
+      this.batchModel.distinct('batchNumber', scope).exec(),
     ]);
 
     return xviFcSuccess(
       'Claim letters fetched.',
       docs.map((d) => mapClaimLetterBatchDocToSummary(d, user)),
-      { page, limit, total },
+      { page, limit, total, batchNumbers: [...batchNumbers].sort((a, b) => a - b) },
     );
   }
 }

@@ -1,12 +1,28 @@
 import { Transform, Type } from 'class-transformer';
-import { IsBoolean, IsIn, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min } from 'class-validator';
+import {
+  ArrayMaxSize,
+  IsArray,
+  IsBoolean,
+  IsIn,
+  IsInt,
+  IsOptional,
+  IsString,
+  Matches,
+  Max,
+  MaxLength,
+  Min,
+} from 'class-validator';
 import {
   MOHUA_CLAIM_LETTER_ULBS_MAX_LIMIT,
+  MOHUA_ULB_ELIGIBILITY_CELL_FILTER_MAX_LENGTH,
   MOHUA_ULB_ELIGIBILITY_EXEMPTION_STATUSES,
   MOHUA_ULB_ELIGIBILITY_FILTERS,
   MOHUA_ULB_ELIGIBILITY_LETTER_STATUSES,
+  MOHUA_ULB_ELIGIBILITY_MAX_CELL_FILTERS,
   MOHUA_ULB_ELIGIBILITY_MAX_LIMIT,
+  MOHUA_ULB_ELIGIBILITY_SORT_FIELDS,
   type MohuaUlbEligibilityBucket,
+  type MohuaUlbEligibilitySortField,
 } from './mohua-claim-letters.constants';
 
 export class GetMohuaClaimLetterUlbsQueryDto {
@@ -29,13 +45,44 @@ export class GetMohuaClaimLetterUlbsQueryDto {
   limit?: number;
 }
 
-/** ULB Eligibility page filters. Search matches the name and the shown code (census, else SB); the service
- *  regex-escapes it. */
+/** ULB Eligibility page filters, all ANDed. Text filters are regex-escaped by the service. */
 export class GetMohuaUlbEligibilityQueryDto {
+  /** Name or shown code (census, else SB). Kept for an older UI during a release; the page now filters by column. */
   @IsOptional()
   @IsString()
   @MaxLength(100)
   search?: string;
+
+  /** The ULB column: the name contains this. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  name?: string;
+
+  /** The Code column: the shown code (census, else SB) contains this. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  code?: string;
+
+  /** Condition column filters, each `KEY:value`: the column's key, then the exact cell text. Repeat for more. */
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    value === undefined || value === null || Array.isArray(value) ? value : [value],
+  )
+  @IsArray()
+  @ArrayMaxSize(MOHUA_ULB_ELIGIBILITY_MAX_CELL_FILTERS)
+  @IsString({ each: true })
+  @MaxLength(MOHUA_ULB_ELIGIBILITY_CELL_FILTER_MAX_LENGTH, { each: true })
+  cell?: string[];
+
+  @IsOptional()
+  @IsIn(MOHUA_ULB_ELIGIBILITY_SORT_FIELDS)
+  sortBy?: MohuaUlbEligibilitySortField;
+
+  @IsOptional()
+  @IsIn(['asc', 'desc'])
+  sortOrder?: 'asc' | 'desc';
 
   @IsOptional()
   @IsIn(MOHUA_ULB_ELIGIBILITY_FILTERS)
@@ -57,7 +104,7 @@ export class GetMohuaUlbEligibilityQueryDto {
   @IsIn(MOHUA_ULB_ELIGIBILITY_LETTER_STATUSES)
   letterStatus?: number;
 
-  /** A criterion type, or NO_ALLOCATION. */
+  /** A criterion type, or NO_ALLOCATION. The page no longer sends it (column filters replace it); kept for an older UI. */
   @IsOptional()
   @IsString()
   @MaxLength(64)

@@ -67,6 +67,7 @@ describe('ClaimLetterService', () => {
     countDocuments: jest.Mock;
     findOneAndUpdate: jest.Mock;
     findById: jest.Mock;
+    distinct: jest.Mock;
   };
   let stateModel: { findById: jest.Mock };
   let undoEligibility: { touchClaimUndoGuard: jest.Mock };
@@ -145,6 +146,7 @@ describe('ClaimLetterService', () => {
       countDocuments: jest.fn().mockReturnValue(countQ(0)),
       findOneAndUpdate: jest.fn(),
       findById: jest.fn(),
+      distinct: jest.fn().mockReturnValue({ exec: () => Promise.resolve([]) }),
     };
     stateModel = { findById: jest.fn().mockReturnValue(q({ name: 'Test State' })) };
     undoEligibility = { touchClaimUndoGuard: jest.fn().mockResolvedValue(undefined) };
@@ -454,7 +456,7 @@ describe('ClaimLetterService', () => {
 
       expect(result.data).toMatchObject({ canCreate: false, nextBatchNumber: null, batchSlotsMax: 3 });
       expect(result.data?.createBlockedReason).toBe(
-        'All 3 claim letters for this installment are in use. A letter that is discarded or returned frees its place.',
+        'All claim letters for this installment are in use. A letter that is discarded or returned frees its place.',
       );
     });
 
@@ -1363,6 +1365,26 @@ describe('ClaimLetterService', () => {
       const [filter] = batchModel.find.mock.calls[0] as [Record<string, unknown>];
       expect(filter['assemblyStatus']).toBe('READY');
       expect((filter['state'] as Types.ObjectId).toString()).toBe(stateId.toString());
+    });
+
+    it('lists the batches the State has used for its Batch filter, not one per place, over the whole history', async () => {
+      batchModel.find.mockReturnValue(q([]));
+      batchModel.distinct.mockReturnValue({ exec: () => Promise.resolve([3, 1, 2]) });
+
+      const result = await service.listHistory(
+        stateId.toString(),
+        yearId.toString(),
+        { installment: 1, batchNumber: 2, status: 'IN_PROGRESS' },
+        stateUser,
+      );
+
+      expect(result.meta).toEqual(expect.objectContaining({ batchNumbers: [1, 2, 3] }));
+      const [field, scope] = batchModel.distinct.mock.calls[0] as [string, Record<string, unknown>];
+      expect(field).toBe('batchNumber');
+      // The status and batch filters don't narrow the list, so a picked batch stays listed.
+      expect(scope).toEqual(expect.objectContaining({ installment: 1, assemblyStatus: 'READY' }));
+      expect(scope).not.toHaveProperty('batchNumber');
+      expect(scope).not.toHaveProperty('currentFormStatus');
     });
 
     it('adds an installment filter only when provided', async () => {

@@ -6,12 +6,10 @@ import { FORM_STATUS } from 'src/common/constants/form-status.constants';
 /** Submit's 409 code while the last-letter rule is off and the State has not confirmed leaving ULBs out (ADR 0010). */
 export const ULBS_LEFT_OUT_NOT_CONFIRMED = 'ULBS_LEFT_OUT_NOT_CONFIRMED';
 
-/** Create refused, and the New Claim reason, while every place is taken. */
-export function allLettersInUseMessage(maxClaimLetters: number): string {
-  return (
-    `All ${maxClaimLetters} claim letters for this installment are in use. ` +
-    'A letter that is discarded or returned frees its place.'
-  );
+/** Create refused, and the New Claim reason, while every place is taken. The State never sees the cap itself
+ *  (TS-1540), so no message here names it. */
+export function allLettersInUseMessage(): string {
+  return 'All claim letters for this installment are in use. A letter that is discarded or returned frees its place.';
 }
 
 /** Open letters (not discarded, not returned) fill every place, so no new letter can take a ULB left out. */
@@ -73,19 +71,19 @@ function listNames(names: readonly string[]): string {
 }
 
 /** Submit of the last draft refused while some expected ULB is in no letter. */
-export function ulbsLeftOutMessage(maxClaimLetters: number, names: readonly string[]): string {
+export function ulbsLeftOutMessage(names: readonly string[]): string {
   return (
-    `All ${maxClaimLetters} claim letters for this installment are in use and this is the last draft, so every ULB ` +
-    `must be in a claim letter before it can be submitted. Not in any letter yet: ${listNames(names)}.`
+    'All claim letters for this installment are in use and this is the last draft, so every ULB must be in a claim ' +
+    `letter before it can be submitted. Not in any letter yet: ${listNames(names)}.`
   );
 }
 
 /** The rule is off, but leaving ULBs with no place needs the State's confirmation (ADR 0010). */
-export function ulbsLeftOutNotConfirmedError(maxClaimLetters: number, names: readonly string[]): ConflictException {
+export function ulbsLeftOutNotConfirmedError(names: readonly string[]): ConflictException {
   const one = names.length === 1;
   return new ConflictException({
     message:
-      `All ${maxClaimLetters} claim letters for this installment are in use and this is the last draft. ` +
+      'All claim letters for this installment are in use and this is the last draft. ' +
       `${names.length} ${one ? 'ULB is' : 'ULBs are'} in no claim letter: ${listNames(names)}. If you submit ` +
       `without ${one ? 'it, it' : 'them, they'} will have no place for this installment unless a letter is ` +
       'returned. Confirm to submit.',

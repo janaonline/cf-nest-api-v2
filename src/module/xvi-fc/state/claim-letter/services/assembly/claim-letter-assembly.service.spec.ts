@@ -412,7 +412,7 @@ describe('ClaimLetterAssemblyService', () => {
     lockModel.find.mockReturnValue(q([])); // no lock conflict in play for this scenario
 
     await expect(service.createDraft(baseInput())).rejects.toThrow(
-      'All 3 claim letters for this installment are in use. A letter that is discarded or returned frees its place.',
+      'All claim letters for this installment are in use. A letter that is discarded or returned frees its place.',
     );
     expect(session.abortTransaction).toHaveBeenCalled();
     expect(session.commitTransaction).not.toHaveBeenCalled();

@@ -239,7 +239,7 @@ export interface MohuaClaimLetterUlbs {
 /** One condition column, in the letter's annexure order. `key` is the criterion type. */
 export interface MohuaUlbEligibilityColumn {
   key: string;
-  /** The criterion's display label, for the Failed condition filter. */
+  /** The criterion's display label, for the Eligibility badge's "Not met" tooltip. */
   label: string;
   header: string;
   kind: ClaimLetterColumnKind;
@@ -310,6 +310,18 @@ export interface MohuaUlbEligibilityRow {
   batch: MohuaUlbEligibilityBatch | null;
 }
 
+/** One condition column's filter choices, most common first. An amount column has none. */
+export interface MohuaUlbEligibilityColumnOptions {
+  key: string;
+  values: { value: string; count: number }[];
+}
+
+/** The Batch filter's choices: each batch holding a ULB, then the ULBs in no letter. */
+export interface MohuaUlbEligibilityBatchOptions {
+  batches: { batchNumber: number; count: number }[];
+  notInLetter: number;
+}
+
 /** State-wide counts, before filters. */
 export interface MohuaUlbEligibilityCounts {
   total: number;
@@ -336,8 +348,12 @@ export interface MohuaUlbEligibility {
   stateGate: MohuaUlbEligibilityBuild['stateGate'];
   noneStarted: boolean;
   columns: MohuaUlbEligibilityColumn[];
-  /** Options for the Failed condition filter. */
+  /** Every condition's label (plus NO_ALLOCATION), for the Eligibility badge's "Not met" tooltip. */
   conditions: { key: string; label: string }[];
+  /** The column filters' choices: each text/yes-no column's cell texts among the rows passing every other filter. */
+  columnOptions: MohuaUlbEligibilityColumnOptions[];
+  /** The Batch filter's choices, among the rows passing every other filter. `counts` stays State-wide. */
+  batchOptions: MohuaUlbEligibilityBatchOptions;
   counts: MohuaUlbEligibilityCounts;
   /** Over every row matching the filters, across pages. */
   totals: { tied: number; untied: number };

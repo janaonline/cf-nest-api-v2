@@ -1,4 +1,5 @@
 import type { PipelineStage } from 'mongoose';
+import { INVALID_FILE_ERROR_REGEX } from '../digitization-v3/afs-digitization-v3.constants';
 
 const DIGITIZED = 'digitized';
 const FAILED = 'failed';
@@ -15,6 +16,8 @@ const ACCUMULATORS = {
   digitizedPages: sumIf('$isDigitized', '$pages'),
   failed: count('$isFailed'),
   failedPages: sumIf('$isFailed', '$pages'),
+  invalid: count('$isInvalid'),
+  invalidPages: sumIf('$isInvalid', '$pages'),
   withScores: count({ $and: ['$isDigitized', '$hasScores'] }),
   accuracySum: sumIf({ $and: ['$isDigitized', '$hasAccuracy'] }, '$accuracy'),
   accuracyCount: count({ $and: ['$isDigitized', '$hasAccuracy'] }),
@@ -41,12 +44,26 @@ const buildPipeline = (groupId: unknown, finish: PipelineStage[]): PipelineStage
       file: { $first: { $cond: [{ $ifNull: ['$afsFile', false] }, '$afsFile', '$ulbFile'] } },
     },
   },
+  // Only active, published ULBs count, like the "With PDF" figure of the v3 list
+  {
+    $lookup: {
+      from: 'ulbs',
+      localField: '_id.ulb',
+      foreignField: '_id',
+      pipeline: [{ $project: { isActive: 1, isPublish: 1 } }],
+      as: 'u',
+    },
+  },
+  { $unwind: '$u' },
+  { $addFields: { isActive: '$u.isActive', isPublish: '$u.isPublish' } },
+  { $match: { isActive: true, isPublish: true } },
   {
     $project: {
       auditType: '$_id.auditType',
       year: '$_id.year',
       docType: '$_id.docType',
       status: '$file.digitizationStatus',
+      message: { $ifNull: ['$file.digitizationMsg', ''] },
       pages: { $ifNull: ['$file.noOfPages', 0] },
       accuracy: '$file.scores.accuracyScore',
       arithmetic: '$file.scores.arithmeticAssessment',
@@ -59,10 +76,14 @@ const buildPipeline = (groupId: unknown, finish: PipelineStage[]): PipelineStage
   {
     $addFields: {
       isDigitized: { $eq: ['$status', DIGITIZED] },
-      isFailed: { $eq: ['$status', FAILED] },
+      // A failed file whose error says the file itself is unusable is an invalid file, not a failed one
+      isInvalid: {
+        $and: [{ $eq: ['$status', FAILED] }, { $regexMatch: { input: '$message', regex: INVALID_FILE_ERROR_REGEX, options: 'i' } }],
+      },
       hasAccuracy: { $isNumber: '$accuracy' },
     },
   },
+  { $addFields: { isFailed: { $and: [{ $eq: ['$status', FAILED] }, { $not: ['$isInvalid'] }] } } },
   { $group: { _id: groupId, ...ACCUMULATORS } } as PipelineStage,
   ...finish,
 ];

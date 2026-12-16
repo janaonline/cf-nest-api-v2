@@ -48,6 +48,19 @@ export enum FormHistoryAction {
   SO_RETURN = 'SO_RETURN',
 }
 
+/** Every status that sends a form back to be fixed, whoever returned it. */
+export const RETURNED_FORM_STATUSES: readonly FormStatusType[] = [
+  FORM_STATUS.RETURNED_BY_STATE,
+  FORM_STATUS.RETURNED_BY_MOHUA,
+  FORM_STATUS.RETURNED_BY_PMU,
+  FORM_STATUS.RETURNED_BY_SO,
+];
+const RETURNED_FORM_STATUS_SET: ReadonlySet<number> = new Set(RETURNED_FORM_STATUSES);
+
+export function isReturnedFormStatus(status: number): boolean {
+  return RETURNED_FORM_STATUS_SET.has(status);
+}
+
 export const FORM_STATUS_LABELS: Readonly<Record<FormStatusType, string>> = {
   [FORM_STATUS.NO_STATUS]: 'No Status',
   [FORM_STATUS.NOT_STARTED]: 'Not Started',
