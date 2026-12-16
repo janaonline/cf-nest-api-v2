@@ -34,13 +34,18 @@ import type {
   MohuaUlbEligibilityBuildRow,
 } from './mohua-claim-letters.types';
 import {
+  buildBatchOptions,
+  buildColumnOptions,
   buildLiveConditionCell,
   countBy,
   matchesUlbEligibilityQuery,
   noUlbHasStarted,
+  parseCellFilters,
   rowBucket,
+  sortUlbEligibilityRows,
   ulbExemptionStatuses,
   type MohuaUlbEligibilityJoinedRow,
+  type UlbEligibilityMatchers,
 } from './mohua-ulb-eligibility.helpers';
 import {
   clearMohuaUlbEligibilityCache,
@@ -99,9 +104,16 @@ export class MohuaUlbEligibilityService {
       row,
       batch: batchByUlbId.get(row.ulbId) ?? null,
     }));
-    const term = query.search?.trim();
-    const pattern = term ? new RegExp(escapeRegex(term), 'i') : null;
-    const filtered = joined.filter((r) => matchesUlbEligibilityQuery(r, query, pattern));
+    const contains = (text: string | undefined) => (text?.trim() ? new RegExp(escapeRegex(text.trim()), 'i') : null);
+    const match: UlbEligibilityMatchers = {
+      search: contains(query.search),
+      name: contains(query.name),
+      code: contains(query.code),
+      cells: parseCellFilters(query.cell, build.columns),
+    };
+    const filtered = joined.filter((r) => matchesUlbEligibilityQuery(r, query, match));
+    // Filtered first, then sorted, then paged, so every page follows the same order.
+    if (query.sortBy) sortUlbEligibilityRows(filtered, query.sortBy, query.sortOrder);
 
     const limit = query.limit ?? MOHUA_ULB_ELIGIBILITY_DEFAULT_LIMIT;
     const totalPages = Math.max(1, Math.ceil(filtered.length / limit));
@@ -125,6 +137,8 @@ export class MohuaUlbEligibilityService {
         ...build.columns.map((c) => ({ key: c.key, label: c.label })),
         { key: MOHUA_ULB_ELIGIBILITY_NO_ALLOCATION, label: MOHUA_ULB_ELIGIBILITY_NO_ALLOCATION_LABEL },
       ],
+      columnOptions: buildColumnOptions(build.columns, joined, filtered, query, match),
+      batchOptions: buildBatchOptions(joined, filtered, query, match),
       counts: {
         total: build.rows.length,
         eligible,

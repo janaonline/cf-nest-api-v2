@@ -1,4 +1,4 @@
-import { FORM_STATUS, getFormStatusLabel } from 'src/common/constants/form-status.constants';
+import { FORM_STATUS, getFormStatusLabel, isReturnedFormStatus } from 'src/common/constants/form-status.constants';
 import type { ClaimLetterCriterionDetail } from 'src/module/xvi-fc/state/claim-letter/services/eligibility/claim-letter-eligibility.service';
 import {
   buildAnnexureCell,
@@ -9,9 +9,16 @@ import {
   MOHUA_ULB_ELIGIBILITY_EXEMPTION_STATUSES,
   MOHUA_ULB_ELIGIBILITY_NOT_IN_LETTER,
   type MohuaUlbEligibilityBucket,
+  type MohuaUlbEligibilitySortField,
 } from './mohua-claim-letters.constants';
 import type { GetMohuaUlbEligibilityQueryDto } from './mohua-claim-letters-query.dto';
-import type { MohuaUlbEligibilityBatch, MohuaUlbEligibilityBuildRow } from './mohua-claim-letters.types';
+import type {
+  MohuaUlbEligibilityBatch,
+  MohuaUlbEligibilityBatchOptions,
+  MohuaUlbEligibilityBuildRow,
+  MohuaUlbEligibilityColumn,
+  MohuaUlbEligibilityColumnOptions,
+} from './mohua-claim-letters.types';
 
 /** Form statuses that mean the ULB has not started that form. 12 is the automatic stub for a new ULB. */
 const NOT_STARTED_STATUSES: readonly number[] = [
@@ -22,10 +29,8 @@ const NOT_STARTED_STATUSES: readonly number[] = [
 
 const hasStarted = (status: number | null): boolean => status !== null && !NOT_STARTED_STATUSES.includes(status);
 
-/** Shorter than the form label, to keep the table's cells narrow. */
-const LIVE_STATUS_LABELS: Readonly<Partial<Record<number, string>>> = {
-  [FORM_STATUS.RETURNED_BY_SO]: 'Returned',
-};
+/** Every return reads the same, whoever sent it back (State, Portal Admin, PMU, SO), so a column filters on one. */
+const RETURNED_LABEL = 'Returned';
 
 /** One condition cell: the text, plus whole Rupees for an amount column (the page formats it in its own units). */
 export interface LiveConditionCell {
@@ -45,7 +50,7 @@ function liveExemptionStatus(criterion: ClaimLetterCriterionDetail, ulbId: strin
 
 /**
  * The letter's annexure cell, except that a failed ULB form shows its own status ("Not Started", "In Progress",
- * "Returned by State"...) instead of "No", so the reason is visible. The 14th FC unspent amount comes back as
+ * "Returned"...) instead of "No", so the reason is visible. The 14th FC unspent amount comes back as
  * Rupees, with only its exemption note as text. A returned exemption request still failing, which the letter never
  * prints, is tagged so the Exemption bucket shows why the ULB is in it.
  */
@@ -66,7 +71,7 @@ export function buildLiveConditionCell(
   let text: string;
   if (evidence?.bucket === 'INELIGIBLE') {
     const status = evidence.statusAtEvaluation ?? FORM_STATUS.NOT_STARTED;
-    text = LIVE_STATUS_LABELS[status] ?? getFormStatusLabel(status);
+    text = isReturnedFormStatus(status) ? RETURNED_LABEL : getFormStatusLabel(status);
   } else {
     text = buildAnnexureCell(criterion, ulbId, unspentRupees);
   }
@@ -109,20 +114,136 @@ export interface MohuaUlbEligibilityJoinedRow {
 const matchesBatch = (batch: MohuaUlbEligibilityBatch | null, filter: string): boolean =>
   filter === MOHUA_ULB_ELIGIBILITY_NOT_IN_LETTER ? batch === null : batch?.batchNumber === Number(filter);
 
-/** Search (already regex-escaped) and the filters. Search covers the name and the code the page shows: the
- *  census code, or the SB code when there is none. */
+/** The code the page shows: the census code, or the SB code when there is none (an empty census code too). */
+export const shownCode = (row: Pick<MohuaUlbEligibilityBuildRow, 'censusCode' | 'sbCode'>): string | null =>
+  row.censusCode || row.sbCode || null;
+
+/** The request's text filters (already regex-escaped) and column filters, resolved once per request. */
+export interface UlbEligibilityMatchers {
+  search: RegExp | null;
+  name: RegExp | null;
+  code: RegExp | null;
+  /** Column index and the exact cell text it must hold. */
+  cells: readonly (readonly [number, string])[];
+}
+
+/**
+ * The `cell` filters (`KEY:value`) as column index and value. Only text and yes/no columns can be filtered (an amount
+ * column's figure isn't its cell text); an unknown or amount key is ignored, and a later filter on a key wins.
+ */
+export function parseCellFilters(
+  cell: readonly string[] | undefined,
+  columns: readonly Pick<MohuaUlbEligibilityColumn, 'key' | 'kind'>[],
+): [number, string][] {
+  const byKey = new Map<number, string>();
+  for (const entry of cell ?? []) {
+    const separator = entry.indexOf(':');
+    if (separator < 1) continue;
+    const index = columns.findIndex((c) => c.key === entry.slice(0, separator) && c.kind !== 'amount');
+    if (index >= 0) byKey.set(index, entry.slice(separator + 1));
+  }
+  return [...byKey];
+}
+
+/** Every filter, ANDed. Search covers the name and the shown code; the column filters each cover one column. */
 export function matchesUlbEligibilityQuery(
   { row, batch }: MohuaUlbEligibilityJoinedRow,
   query: GetMohuaUlbEligibilityQueryDto,
-  pattern: RegExp | null,
+  match: UlbEligibilityMatchers,
 ): boolean {
-  if (pattern && ![row.name, row.censusCode ?? row.sbCode].some((v) => v && pattern.test(v))) return false;
+  const code = shownCode(row);
+  if (match.search && ![row.name, code].some((v) => v && match.search!.test(v))) return false;
+  if (match.name && !match.name.test(row.name)) return false;
+  if (match.code && !(code && match.code.test(code))) return false;
+  if (match.cells.some(([index, value]) => row.cells[index] !== value)) return false;
   if (query.eligibility && rowBucket(row) !== query.eligibility) return false;
   if (query.exemptionStatus !== undefined && !row.exemptionStatuses.includes(query.exemptionStatus)) return false;
   if (query.batch && !matchesBatch(batch, query.batch)) return false;
   if (query.letterStatus !== undefined && batch?.status !== query.letterStatus) return false;
   if (query.condition && !row.failedConditions.includes(query.condition)) return false;
   return true;
+}
+
+const SORT_VALUE: Record<MohuaUlbEligibilitySortField, (r: MohuaUlbEligibilityJoinedRow) => string | number | null> = {
+  name: ({ row }) => row.name,
+  code: ({ row }) => shownCode(row),
+  batch: ({ batch }) => batch?.batchNumber ?? null,
+  // Tied and untied are each half the allocation, so both sort by it.
+  tied: ({ row }) => row.allocation,
+  untied: ({ row }) => row.allocation,
+};
+
+/**
+ * Rows sorted by one column, in place. A row with no value (no code, no batch, no allocation) goes last either way.
+ * The sort is stable, so equal values keep the build's order (bucket, then A to Z).
+ */
+export function sortUlbEligibilityRows(
+  rows: MohuaUlbEligibilityJoinedRow[],
+  sortBy: MohuaUlbEligibilitySortField,
+  sortOrder: 'asc' | 'desc' = 'asc',
+): void {
+  const value = SORT_VALUE[sortBy];
+  const direction = sortOrder === 'desc' ? -1 : 1;
+  rows.sort((a, b) => {
+    const [x, y] = [value(a), value(b)];
+    if (x === null || y === null) return x === y ? 0 : x === null ? 1 : -1;
+    const order =
+      typeof x === 'number' && typeof y === 'number'
+        ? x - y
+        : String(x).localeCompare(String(y), undefined, { numeric: true, sensitivity: 'base' });
+    return order * direction;
+  });
+}
+
+/** One column's cell texts among `rows`, with how many show each, most common first, then A to Z. */
+function countColumnValues(rows: readonly MohuaUlbEligibilityJoinedRow[], index: number) {
+  const counts = new Map<string, number>();
+  for (const { row } of rows) {
+    const value = row.cells[index];
+    if (value) counts.set(value, (counts.get(value) ?? 0) + 1);
+  }
+  return [...counts]
+    .map(([value, count]) => ({ value, count }))
+    .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value));
+}
+
+/**
+ * Each text/yes-no column's choices, counted like an Excel filter: over the rows that pass every other filter, so any
+ * choice returns rows. A column's own filter is left out of its count; a column with none reuses `filtered`.
+ */
+export function buildColumnOptions(
+  columns: readonly Pick<MohuaUlbEligibilityColumn, 'key' | 'kind'>[],
+  joined: readonly MohuaUlbEligibilityJoinedRow[],
+  filtered: readonly MohuaUlbEligibilityJoinedRow[],
+  query: GetMohuaUlbEligibilityQueryDto,
+  match: UlbEligibilityMatchers,
+): MohuaUlbEligibilityColumnOptions[] {
+  return columns.flatMap((column, index) => {
+    if (column.kind === 'amount') return [];
+    const others = match.cells.filter(([i]) => i !== index);
+    const rows =
+      others.length === match.cells.length
+        ? filtered
+        : joined.filter((r) => matchesUlbEligibilityQuery(r, query, { ...match, cells: others }));
+    return [{ key: column.key, values: countColumnValues(rows, index) }];
+  });
+}
+
+/** The Batch filter's choices, counted like a column's: over the rows that pass every filter but the batch one. */
+export function buildBatchOptions(
+  joined: readonly MohuaUlbEligibilityJoinedRow[],
+  filtered: readonly MohuaUlbEligibilityJoinedRow[],
+  query: GetMohuaUlbEligibilityQueryDto,
+  match: UlbEligibilityMatchers,
+): MohuaUlbEligibilityBatchOptions {
+  const rows = query.batch
+    ? joined.filter((r) => matchesUlbEligibilityQuery(r, { ...query, batch: undefined }, match))
+    : filtered;
+  const held = rows.flatMap(({ batch }) => (batch ? [batch.batchNumber] : []));
+  return {
+    batches: countBy(held).map(({ key, count }) => ({ batchNumber: key, count })),
+    notInLetter: rows.length - held.length,
+  };
 }
 
 /** Counts per key, sorted by key. */

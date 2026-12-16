@@ -7,12 +7,13 @@ import type {
   RowEligibilityEvidence,
   UlbEligibilityBucket,
 } from 'src/module/xvi-fc/common/types/claim-eligibility.type';
+import { parseCellFilters } from './mohua-ulb-eligibility.helpers';
 import { MohuaUlbEligibilityService } from './mohua-ulb-eligibility.service';
 import type { MohuaUlbEligibilityBuild } from './mohua-claim-letters.types';
 
 const STATE = new Types.ObjectId().toString();
 const YEAR = new Types.ObjectId().toString();
-const CACHE_KEY = `mohuaUlbEligibility:v2:test:${STATE}:${YEAR}:1`;
+const CACHE_KEY = `mohuaUlbEligibility:v3:test:${STATE}:${YEAR}:1`;
 const LETTER_1 = new Types.ObjectId();
 const LETTER_3 = new Types.ObjectId();
 
@@ -120,6 +121,7 @@ describe('MohuaUlbEligibilityService', () => {
   };
   let lockModel: { find: jest.Mock };
   let batchModel: { find: jest.Mock };
+  let expectedUlbs: { resolve: jest.Mock };
   let unspentAmounts: Map<string, number>;
   let service: MohuaUlbEligibilityService;
 
@@ -172,13 +174,14 @@ describe('MohuaUlbEligibilityService', () => {
         ]),
       ),
     };
+    expectedUlbs = { resolve: jest.fn().mockResolvedValue(ULBS) };
     service = new MohuaUlbEligibilityService(
       { findById: () => chain({ name: 'Uttar Pradesh' }) } as never,
       { findById: () => chain({ year: '2026-27' }) } as never,
       batchModel as never,
       lockModel as never,
       eligibility as never,
-      { resolve: jest.fn().mockResolvedValue(ULBS) } as never,
+      expectedUlbs as never,
       { resolveUnspentAmounts: jest.fn(() => Promise.resolve(unspentAmounts)) } as never,
       redis as never,
       { get: () => 'test' } as never,
@@ -397,9 +400,14 @@ describe('MohuaUlbEligibilityService', () => {
     expect(result.items[1].batch).toBeNull();
   });
 
-  it('shows a form the SO returned as just "Returned"', async () => {
+  it.each([
+    FORM_STATUS.RETURNED_BY_STATE,
+    FORM_STATUS.RETURNED_BY_MOHUA,
+    FORM_STATUS.RETURNED_BY_PMU,
+    FORM_STATUS.RETURNED_BY_SO,
+  ])('shows a form returned with status %i as just "Returned", whoever sent it back', async (status) => {
     eligibility.resolveUlbLevelEligibility.mockResolvedValue({
-      perCriterion: criteria({ ...AUDITED_EVIDENCE, [U4]: ['INELIGIBLE', FORM_STATUS.RETURNED_BY_SO] }),
+      perCriterion: criteria({ ...AUDITED_EVIDENCE, [U4]: ['INELIGIBLE', status] }),
     });
     expect((await get()).items.find((i) => i.name === 'Mau')?.cells).toEqual(['Returned', 'Elected']);
   });
@@ -551,6 +559,177 @@ describe('MohuaUlbEligibilityService', () => {
     [{ search: 'sb10' }, []],
   ])('filters by %o', async (query, names) => {
     expect((await get(query)).items.map((i) => i.name)).toEqual(names);
+  });
+
+  describe('column filters', () => {
+    // Fixtures: Agra (East) 802001 [Yes, Elected] Batch 1; Etah 802010 [In Progress, Elected];
+    // Hapur 802020 [Yes, Elected] Batch 3; Mau SB33 [Not Started, Elected].
+    it.each([
+      [{ name: 'ta' }, ['Etah']],
+      [{ code: '8020' }, ['Agra (East)', 'Etah', 'Hapur']],
+      // The code shown, so Mau (no census code) is found by its SB code and Etah's SB code is not searched.
+      [{ code: 'sb3' }, ['Mau']],
+      [{ code: 'sb10' }, []],
+      [{ cell: ['AUDITED:Yes'] }, ['Agra (East)', 'Hapur']],
+      [{ cell: ['AUDITED:In Progress'] }, ['Etah']],
+      [{ cell: ['AUDITED:Yes', 'ELECTED_BODY:Elected'] }, ['Agra (East)', 'Hapur']],
+      [{ cell: ['AUDITED:Yes'], name: 'hap' }, ['Hapur']],
+      [{ cell: ['AUDITED:Yes'], batch: 'NONE' }, []],
+      // A later filter on the same column wins; an unknown column or a value without a key is ignored.
+      [{ cell: ['AUDITED:No', 'AUDITED:Yes'] }, ['Agra (East)', 'Hapur']],
+      [{ cell: ['NOPE:Yes', 'Yes'] }, ['Agra (East)', 'Etah', 'Hapur', 'Mau']],
+    ])('filters by %o', async (query, names) => {
+      expect((await get(query as Record<string, unknown>)).items.map((i) => i.name)).toEqual(names);
+    });
+
+    it("lists each text column's values with their counts; with no filters, over the whole State", async () => {
+      expect((await get()).columnOptions).toEqual([
+        {
+          key: 'AUDITED',
+          values: [
+            { value: 'Yes', count: 2 },
+            { value: 'In Progress', count: 1 },
+            { value: 'Not Started', count: 1 },
+          ],
+        },
+        { key: 'ELECTED_BODY', values: [{ value: 'Elected', count: 4 }] },
+      ]);
+    });
+
+    it("counts each column's choices like Excel: over the rows passing every other filter, not its own", async () => {
+      const result = await get({ cell: ['AUDITED:Yes'] });
+
+      // Audited's own filter is left out, so all its choices stay; Elected body counts only Agra and Hapur.
+      expect(result.columnOptions).toEqual([
+        {
+          key: 'AUDITED',
+          values: [
+            { value: 'Yes', count: 2 },
+            { value: 'In Progress', count: 1 },
+            { value: 'Not Started', count: 1 },
+          ],
+        },
+        { key: 'ELECTED_BODY', values: [{ value: 'Elected', count: 2 }] },
+      ]);
+    });
+
+    it('counts the choices within the selected tab and text filters', async () => {
+      expect((await get({ eligibility: 'ELIGIBLE' })).columnOptions[0].values).toEqual([{ value: 'Yes', count: 1 }]);
+      expect((await get({ name: 'a' })).columnOptions[0].values).toEqual([
+        { value: 'Yes', count: 2 },
+        { value: 'In Progress', count: 1 },
+        { value: 'Not Started', count: 1 },
+      ]);
+      expect((await get({ code: '80201' })).columnOptions[0].values).toEqual([{ value: 'In Progress', count: 1 }]);
+    });
+
+    it.each([
+      // Agra is in Batch 1, Hapur in Batch 3; Etah and Mau are in no letter.
+      [
+        {},
+        [
+          { batchNumber: 1, count: 1 },
+          { batchNumber: 3, count: 1 },
+        ],
+        2,
+      ],
+      // The batch filter is left out of its own choices.
+      [
+        { batch: '1' },
+        [
+          { batchNumber: 1, count: 1 },
+          { batchNumber: 3, count: 1 },
+        ],
+        2,
+      ],
+      [{ eligibility: 'INELIGIBLE' }, [{ batchNumber: 3, count: 1 }], 2],
+      [
+        { cell: ['AUDITED:Yes'] },
+        [
+          { batchNumber: 1, count: 1 },
+          { batchNumber: 3, count: 1 },
+        ],
+        0,
+      ],
+    ])('counts the Batch choices over the rows passing the other filters: %o', async (query, batches, notInLetter) => {
+      const result = await get(query);
+      expect(result.batchOptions).toEqual({ batches, notInLetter });
+      // The tabs and the summary stay State-wide.
+      expect(result.counts.batches).toEqual([
+        { batchNumber: 1, count: 1 },
+        { batchNumber: 3, count: 1 },
+      ]);
+    });
+
+    it("ignores a filter on an amount column, whose figure isn't its cell text", () => {
+      const columns = [
+        { key: 'FC_UNSPENT', kind: 'amount' as const },
+        { key: 'AUDITED', kind: 'value' as const },
+      ];
+      expect(parseCellFilters(['FC_UNSPENT:Nil', 'AUDITED:Yes'], columns)).toEqual([[1, 'Yes']]);
+    });
+
+    it('treats an empty census code as none, so the SB code is shown, filtered and sorted', async () => {
+      expectedUlbs.resolve.mockResolvedValue(ULBS.map((u) => (u.ulbId === U4 ? { ...u, censusCode: '' } : u)));
+
+      expect((await get({ code: 'sb33' })).items.map((i) => i.name)).toEqual(['Mau']);
+      expect((await get({ sortBy: 'code', sortOrder: 'desc' })).items[0].name).toBe('Mau');
+    });
+
+    it('offers one "Returned" choice for every return, which finds them all', async () => {
+      eligibility.resolveUlbLevelEligibility.mockResolvedValue({
+        perCriterion: criteria({
+          ...AUDITED_EVIDENCE,
+          [U2]: ['INELIGIBLE', FORM_STATUS.RETURNED_BY_STATE],
+          [U4]: ['INELIGIBLE', FORM_STATUS.RETURNED_BY_SO],
+        }),
+      });
+      const result = await get({ cell: ['AUDITED:Returned'] });
+
+      expect(result.columnOptions[0].values).toEqual([
+        { value: 'Returned', count: 2 },
+        { value: 'Yes', count: 2 },
+      ]);
+      expect(result.items.map((i) => i.name)).toEqual(['Etah', 'Mau']);
+    });
+  });
+
+  describe('sorting', () => {
+    it.each([
+      ['name', 'asc', ['Agra (East)', 'Etah', 'Hapur', 'Mau']],
+      ['name', 'desc', ['Mau', 'Hapur', 'Etah', 'Agra (East)']],
+      // Digits before letters, numerically: 802001 ... then SB33.
+      ['code', 'asc', ['Agra (East)', 'Etah', 'Hapur', 'Mau']],
+      ['code', 'desc', ['Mau', 'Hapur', 'Etah', 'Agra (East)']],
+      // No batch goes last either way, in the build's order.
+      ['batch', 'asc', ['Agra (East)', 'Hapur', 'Etah', 'Mau']],
+      ['batch', 'desc', ['Hapur', 'Agra (East)', 'Etah', 'Mau']],
+      // Hapur has no allocation, so it is last either way.
+      ['tied', 'asc', ['Mau', 'Etah', 'Agra (East)', 'Hapur']],
+      ['untied', 'desc', ['Agra (East)', 'Etah', 'Mau', 'Hapur']],
+    ])('sorts by %s %s', async (sortBy, sortOrder, names) => {
+      expect((await get({ sortBy, sortOrder })).items.map((i) => i.name)).toEqual(names);
+    });
+
+    it('sorts ascending when no order is given', async () => {
+      expect((await get({ sortBy: 'name' })).items.map((i) => i.name)).toEqual(['Agra (East)', 'Etah', 'Hapur', 'Mau']);
+      expect((await get({ sortBy: 'tied' })).items.map((i) => i.name)).toEqual(['Mau', 'Etah', 'Agra (East)', 'Hapur']);
+    });
+
+    it('sorts before paging, so each page and its numbers follow the order', async () => {
+      const result = await get({ sortBy: 'tied', sortOrder: 'desc', limit: 2, page: 2 });
+
+      expect(result.items.map((i) => [i.slNo, i.name])).toEqual([
+        [3, 'Mau'],
+        [4, 'Hapur'],
+      ]);
+    });
+
+    it('sorts only the filtered rows', async () => {
+      expect(
+        (await get({ cell: ['AUDITED:Yes'], sortBy: 'name', sortOrder: 'desc' })).items.map((i) => i.name),
+      ).toEqual(['Hapur', 'Agra (East)']);
+    });
   });
 
   it('escapes regex characters in the search', async () => {

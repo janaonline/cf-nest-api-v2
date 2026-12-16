@@ -14,12 +14,12 @@ export function mohuaUlbEligibilityCacheEnv(config: ConfigService): string {
 }
 
 /**
- * v2: rows carry `exemptionStatuses`; bump the version when the cached row shape changes. Ids are lower-cased: the
- * route accepts upper-case hex, and the clears build the key from `String(ObjectId)`.
+ * v3: every return reads "Returned" (2026-12-14); bump the version when the cached row shape or cell text changes. Ids
+ * are lower-cased: the route accepts upper-case hex, and the clears build the key from `String(ObjectId)`.
  */
 export function mohuaUlbEligibilityCacheKey(env: string, stateId: string, yearId: string): string {
   const ids = `${stateId.toLowerCase()}:${yearId.toLowerCase()}`;
-  return `mohuaUlbEligibility:v2:${env}:${ids}:${MOHUA_CLAIM_LETTERS_INSTALLMENT}`;
+  return `mohuaUlbEligibility:v3:${env}:${ids}:${MOHUA_CLAIM_LETTERS_INSTALLMENT}`;
 }
 
 /** Bumped by every clear; a build caches its rows only if this is unchanged since it started. */

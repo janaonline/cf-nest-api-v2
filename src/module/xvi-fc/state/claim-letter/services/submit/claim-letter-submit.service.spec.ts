@@ -371,7 +371,7 @@ describe('ClaimLetterSubmitService', () => {
 
     describe('no ULB left out by the last draft (ADR 0009)', () => {
       const leftOutMessage =
-        'All 3 claim letters for this installment are in use and this is the last draft, so every ULB must be in a ' +
+        'All claim letters for this installment are in use and this is the last draft, so every ULB must be in a ' +
         'claim letter before it can be submitted. Not in any letter yet: Beta ULB.';
 
       beforeEach(() => {
@@ -537,7 +537,7 @@ describe('ClaimLetterSubmitService', () => {
           expect(err).toBeInstanceOf(ConflictException);
           expect((err as ConflictException).getResponse()).toEqual({
             message:
-              'All 3 claim letters for this installment are in use and this is the last draft. 1 ULB is in no ' +
+              'All claim letters for this installment are in use and this is the last draft. 1 ULB is in no ' +
               'claim letter: Beta ULB. If you submit without it, it will have no place for this installment ' +
               'unless a letter is returned. Confirm to submit.',
             code: 'ULBS_LEFT_OUT_NOT_CONFIRMED',
