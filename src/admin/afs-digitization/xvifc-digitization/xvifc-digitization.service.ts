@@ -756,7 +756,7 @@ export class XviFcDigitizationService {
     });
     return [
       one('ulbs', 'ulb', 'ulbDoc', { name: 1, code: 1 }),
-      one('states', 'state', 'stateDoc', { name: 1 }),
+      one('states', 'state', 'stateDoc', { name: 1, code: 1 }),
       one('years', 'design_year', 'yearDoc', { year: 1 }),
     ];
   }
@@ -787,6 +787,7 @@ export class XviFcDigitizationService {
       ulbCode: ulb?.code,
       stateId: row.state?.toString(),
       stateName: row.stateDoc?.[0]?.name,
+      stateCode: row.stateDoc?.[0]?.code,
       yearId,
       yearLabel: row.yearDoc?.[0]?.year ?? YearIdToLabel[yearId],
       sectionType: row.sectionType,
