@@ -49,6 +49,12 @@ export const MOHUA_CLAIM_LETTER_ULB_EXEMPTION_KIND = 'DISCRETIONARY_ULB';
 export const MOHUA_CLAIM_LETTER_ULB_RETURNED_MESSAGE =
   'Some ULBs are marked for return. Return the claim letter for correction, or clear those marks to approve it.';
 
+/** State forms the SO marks Approve / Return on the letter page (TS-1507): SFC and GTC. */
+export const MOHUA_CLAIM_LETTER_SO_DECIDABLE_STATE_FORM_IDS = [22, 35];
+
+export const MOHUA_CLAIM_LETTER_STATE_FORM_RETURNED_MESSAGE =
+  'A State form is marked for return. Return the claim letter for correction, or clear that mark to approve it.';
+
 /** 400 when a return picks SFC or GTC the dialog shows as not returnable, with the same reason. */
 export function stateFormNotReturnableMessage(
   name: string,

@@ -71,6 +71,16 @@ can read it (`assertViewScope`), the same as the other claim letter reads.
   any choice returns rows and the picked one doesn't hide the rest. A dropdown with no filter of its own reuses the
   filtered rows; only a filtered one re-runs the match (columns x rows, in memory).
 
+## SO marks on SFC and GTC (TS-1507)
+
+The letter page's State form cards let the SO mark SFC (22) and GTC (35) Approved or Returned
+(`PUT letter/:id/state-form/:formId/decision`, `decideStateForm`), stored as `soStateFormDecisions` on the letter. They
+work like a ULB's `soDecision`: nothing moves on the mark. The letter's approve is refused while either is RETURNED;
+the UI ticks a RETURNED form in the letter's Return dialog, and the return still takes its `stateFormIds` from the
+body. A mark needs the letter at 15 and the form returnable (the same `describeStateForms` check the return uses);
+clearing (PENDING) is always allowed while at 15. The write is one pipeline update conditional on status 15, so a mark
+never lands on a letter that was just approved or returned. Marks are left on the letter after it closes (history).
+
 ## Known gaps
 
 - A ULB held by a letter but no longer in the expected set (e.g. deactivated) is not listed.
