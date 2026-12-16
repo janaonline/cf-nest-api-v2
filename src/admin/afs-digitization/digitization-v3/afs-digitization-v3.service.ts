@@ -4,7 +4,8 @@ import { BadRequestException, Injectable, Logger, OnModuleDestroy, OnModuleInit 
 import { ConfigService } from '@nestjs/config';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Queue } from 'bullmq';
-import { Connection, Model, Types, UpdateQuery } from 'mongoose';
+import { Connection, Model, PipelineStage, Types, UpdateQuery } from 'mongoose';
+import * as XLSX from 'xlsx';
 import { AFS_DIGITIZATION_V3_QUEUE } from 'src/core/constants/queues';
 import { FileTokenService } from 'src/core/file-token/file-token.service';
 import { AfsExcelFile, AfsExcelFileDocument } from 'src/schemas/afs/afs-excel-file.schema';
@@ -18,6 +19,7 @@ import { YearIdToLabel } from 'src/core/constants/years';
 import { DOC_TYPES } from '../constants/docTypes';
 import { DUPLICATE_SLOT_ORDER, DuplicateCheckPdf, findDuplicateSlots } from '../helpers/afs-duplicate.helper';
 import { AfsDigitizationV3QueryDto } from '../dto/afs-digitization-v3-query.dto';
+import { AfsXlFilesListDto } from '../dto/afs-xl-files-list.dto';
 import { buildPopulationMatch } from 'src/core/helpers/populationCategory.helper';
 import { getUlbsLookupPipeline } from '../queries/afs-excel-files.query';
 import {
@@ -35,6 +37,8 @@ import {
   MAX_ENQUEUE_BATCH,
   FASTAPI_TO_NEST_DOC_TYPE,
   UNKNOWN_DOC_TYPE,
+  ERROR_TYPE_PATTERNS,
+  INVALID_FILE_ERROR_TYPES,
 } from './afs-digitization-v3.constants';
 
 /** One ULB for the selected year / audit type / doc type, with its uploaded PDF (if any). */
@@ -179,6 +183,8 @@ export interface DigitizationV3Metrics {
   processing: number;
   digitized: number;
   failed: number;
+  /** Failed files whose error says the file is invalid (see INVALID_FILE_ERROR_TYPES); not counted under `failed` */
+  invalid: number;
   consolidated: number;
   mismatch: number;
   /** Files that are the same PDF as an earlier slot (also counted under their original's status) */
@@ -197,15 +203,6 @@ const V3_UNIQUENESS_DOC_TYPE = 'v3-uniqueness';
 /** Years the baseline covers */
 const UNIQUENESS_YEARS = ['2019-20', '2020-21', '2021-22', '2022-23', '2023-24', '2024-25'];
 const UNIQUENESS_AUDIT_TYPES = ['audited', 'unAudited'] as const;
-
-/** Same categories as FastAPI's `error_type` filter on the digitization jobs list */
-const ERROR_TYPE_PATTERNS: Record<Exclude<DigitizationV3ErrorTypes, DigitizationV3ErrorTypes.OTHER>, RegExp> = {
-  [DigitizationV3ErrorTypes.EXHAUSTED]: /exhaust/i,
-  [DigitizationV3ErrorTypes.NO_TABLE]: /no tables?\b/i,
-  [DigitizationV3ErrorTypes.RECITATION]: /recitation/i,
-  [DigitizationV3ErrorTypes.INVALID_JSON]: /invalid json/i,
-  [DigitizationV3ErrorTypes.ILLEGAL_CHARACTER]: /illegal ?character/i,
-};
 
 const METRIC_FIELD: Partial<Record<DigitizationV3Statuses, string>> = {
   [DigitizationV3Statuses.QUEUED]: 'queuedFiles',
@@ -278,6 +275,9 @@ export interface DigitizationV3OverallMetrics {
   runs: DigitizationV3RunMetrics | null;
   updatedAt: Date | null;
 }
+
+/** Most rows the afs_xl_files Excel dump will hold in memory */
+const MAX_FILES_DUMP_ROWS = 100_000;
 
 @Injectable()
 export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
@@ -421,7 +421,7 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
     const selection = await this.loadSelection(query);
     const { rows, records } = selection;
 
-    const matching = rows.filter((row) => this.matchesFilters(records.get(row.ulb.toString()), query));
+    const matching = rows.filter((row) => this.matchesFilters(records.get(row.ulb.toString()), query, row));
     if (query.sortColumn) {
       const dir = query.sortDirection === 'asc' ? 1 : -1;
       const value = (row: UlbRow): number | null => {
@@ -442,6 +442,242 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
     return { ...selection, matching };
   }
 
+  /**
+   * Plain paginated list of `afs_xl_files` documents, filtered by any number of years and doc types.
+   * Unlike `list`, it is not ULB-driven: only ULBs that actually have an `afs_xl_files` record appear.
+   */
+  async listFiles(query: AfsXlFilesListDto) {
+    const page = query.page > 0 ? query.page : 1;
+    const limit = query.limit > 0 ? Math.min(query.limit, 200) : 10;
+
+    const [result] = await this.afsExcelFileModel
+      .aggregate([
+        { $match: this.buildFilesMatch(query) },
+        { $sort: { _id: -1 } },
+        {
+          $facet: {
+            total: [{ $count: 'count' }],
+            rows: [
+              { $skip: (page - 1) * limit },
+              { $limit: limit },
+              ...(this.filesRowStages() as PipelineStage.FacetPipelineStage[]),
+            ],
+          },
+        },
+      ])
+      .allowDiskUse(true);
+
+    const data = (result?.rows ?? []).map((row) => this.shapeFilesRow(row));
+    return { success: true, data, totalCount: result?.total?.[0]?.count ?? 0 };
+  }
+
+  /**
+   * Excel of every `afs_xl_files` record matching the `listFiles` filters (no paging): one row per upload
+   * (ULB upload / AFS upload) that exists on the record.
+   */
+  async dumpFiles(query: AfsXlFilesListDto): Promise<{ buffer: Buffer; filename: string }> {
+    const rows: ReturnType<typeof this.shapeFilesRow>[] = [];
+    const cursor = this.afsExcelFileModel
+      .aggregate([{ $match: this.buildFilesMatch(query) }, { $sort: { _id: -1 } }, ...this.filesRowStages()])
+      .allowDiskUse(true)
+      .cursor();
+
+    for await (const row of cursor) {
+      if (rows.length >= MAX_FILES_DUMP_ROWS) {
+        this.logger.warn(`afs_xl_files dump hit the ${MAX_FILES_DUMP_ROWS} row cap; narrow the filters`);
+        break;
+      }
+      rows.push(this.shapeFilesRow(row));
+    }
+
+    const iso = (d?: Date | string) => (d ? new Date(d).toISOString() : '');
+    const sheetRows = rows.flatMap((r) =>
+      (['ulbFile', 'afsFile'] as const)
+        .filter((f) => r[f] && (r[f].pdfUrl || r[f].digitizationStatus))
+        .map((f) => {
+          const u = r[f];
+          return {
+            State: r.stateName ?? '',
+            ULB: r.ulbName ?? '',
+            'ULB Code': r.ulbCode ?? '',
+            Year: r.yearLabel ?? '',
+            'Document Type': r.docTypeLabel,
+            'Audit Type': r.auditType,
+            Upload: f === 'ulbFile' ? 'ULB' : 'AFS',
+            Status: u.digitizationStatus ?? '',
+            Pages: u.noOfPages ?? '',
+            'File Name': u.pdfUrl ? String(u.pdfUrl).split('/').pop() : '',
+            'Job ID': u.jobId ?? '',
+            'Batch ID': u.batchId ?? '',
+            'Digitized At': iso(u.digitizedAt),
+            'Accuracy Score': u.accuracyScore ?? '',
+            'OCR Confidence': u.ocrConfidenceScore ?? '',
+            Arithmetic: u.arithmeticAssessment ?? '',
+            Overall: u.overallAssessment ?? '',
+            // Only a failed file's message is an error; on a digitized one it is just a warning
+            Error: u.digitizationStatus === DigitizationStatuses.FAILED ? (u.error ?? '') : '',
+          };
+        }),
+    );
+
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(sheetRows), 'AFS Files');
+    const buffer = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+    return { buffer, filename: `afs_xl_files_${new Date().toISOString().slice(0, 10).replace(/-/g, '')}.xlsx` };
+  }
+
+  /** The record-level and upload-level filters of the files list as one `$match`. */
+  private buildFilesMatch(query: AfsXlFilesListDto): Record<string, unknown> {
+    const match: Record<string, unknown> = {};
+    if (query.yearId?.length) match.year = { $in: query.yearId.map((id) => new Types.ObjectId(id)) };
+    if (query.docType?.length) match.docType = { $in: query.docType };
+    if (query.auditType) match.auditType = query.auditType;
+    // Every upload-level filter must hold on the same slot; a row matches when its ULB or AFS upload does
+    const slotConditions = this.buildSlotConditions(query);
+    if (slotConditions) match.$or = [slotConditions('ulbFile'), slotConditions('afsFile')];
+    return match;
+  }
+
+  /** ULB / state lookups plus a light projection of both uploads (the heavy parsed data is never on these documents). */
+  private filesRowStages(): PipelineStage[] {
+    const slot = (name: 'ulbFile' | 'afsFile') => ({
+      digitizationStatus: `$${name}.digitizationStatus`,
+      noOfPages: `$${name}.noOfPages`,
+      pdfUrl: `$${name}.pdfUrl`,
+      excelUrl: `$${name}.excelUrl`,
+      createdAt: `$${name}.createdAt`,
+      jobId: `$${name}.requestId`,
+      batchId: `$${name}.batchId`,
+      error: `$${name}.digitizationMsg`,
+      digitizedAt: `$${name}.queue.finishedOn`,
+      accuracyScore: `$${name}.scores.accuracyScore`,
+      ocrConfidenceScore: `$${name}.scores.ocrConfidenceScore`,
+      arithmeticAssessment: `$${name}.scores.arithmeticAssessment`,
+      overallAssessment: `$${name}.scores.overallAssessment`,
+    });
+    return [
+      {
+        $lookup: {
+          from: 'ulbs',
+          localField: 'ulb',
+          foreignField: '_id',
+          pipeline: [{ $project: { name: 1, code: 1, state: 1 } }],
+          as: 'ulbDoc',
+        },
+      },
+      { $unwind: { path: '$ulbDoc', preserveNullAndEmptyArrays: true } },
+      {
+        $lookup: {
+          from: 'states',
+          localField: 'ulbDoc.state',
+          foreignField: '_id',
+          pipeline: [{ $project: { name: 1 } }],
+          as: 'stateDoc',
+        },
+      },
+      { $unwind: { path: '$stateDoc', preserveNullAndEmptyArrays: true } },
+      {
+        $project: {
+          year: 1,
+          auditType: 1,
+          docType: 1,
+          ulbName: '$ulbDoc.name',
+          ulbCode: '$ulbDoc.code',
+          stateName: '$stateDoc.name',
+          ulbFile: slot('ulbFile'),
+          afsFile: slot('afsFile'),
+        },
+      },
+    ];
+  }
+
+  private shapeFilesRow(row: any) {
+    return {
+      _id: String(row._id),
+      ulbName: row.ulbName ?? null,
+      ulbCode: row.ulbCode ?? null,
+      stateName: row.stateName ?? null,
+      yearId: String(row.year),
+      yearLabel: YearIdToLabel[String(row.year)] ?? null,
+      auditType: row.auditType,
+      docType: row.docType,
+      docTypeLabel: DOC_TYPES[row.docType] ?? row.docType,
+      ulbFile: row.ulbFile ?? null,
+      afsFile: row.afsFile ?? null,
+    };
+  }
+
+  /**
+   * The upload-level filters of `listFiles` as a per-slot Mongo condition, or undefined when none is set.
+   * Scores and dates only exist on finished jobs, so those filters never match unfinished files.
+   */
+  private buildSlotConditions(query: AfsXlFilesListDto): ((slot: 'ulbFile' | 'afsFile') => Record<string, unknown>) | undefined {
+    const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const range = (min?: number, max?: number) => ({
+      ...(min !== undefined && { $gte: min }),
+      ...(max !== undefined && { $lte: max }),
+    });
+    const accuracy = range(query.accuracyMin, query.accuracyMax);
+    const confidence = range(query.confidenceMin, query.confidenceMax);
+    const finished: Record<string, Date> = {};
+    if (query.digitizedFrom) finished.$gte = new Date(query.digitizedFrom);
+    if (query.digitizedTo) finished.$lte = new Date(query.digitizedTo);
+
+    const namedErrors = new RegExp(
+      Object.values(ERROR_TYPE_PATTERNS)
+        .map((p) => `(?:${p.source})`)
+        .join('|'),
+      'i',
+    );
+    const hasAny =
+      query.digitizationStatus ||
+      query.digitizationFlow ||
+      query.errorType?.length ||
+      Object.keys(finished).length ||
+      query.jobId ||
+      query.batchId ||
+      query.filename ||
+      Object.keys(accuracy).length ||
+      Object.keys(confidence).length ||
+      query.arithmeticAssessment?.length ||
+      query.overallAssessment?.length;
+    if (!hasAny) return undefined;
+
+    return (s) => {
+      const and: Record<string, unknown>[] = [];
+      if (query.digitizationStatus) and.push({ [`${s}.digitizationStatus`]: query.digitizationStatus });
+      if (query.digitizationFlow) {
+        // v3 stamps `version` on every job it submits and is the only writer of `detectedDocTypes`
+        const isV3 = { $or: [{ [`${s}.version`]: { $exists: true, $ne: null } }, { [`${s}.detectedDocTypes`]: { $exists: true } }] };
+        if (query.digitizationFlow === 'new') and.push(isV3);
+        else {
+          and.push(
+            { [`${s}.digitizationStatus`]: { $in: [DigitizationStatuses.DIGITIZED, DigitizationStatuses.FAILED] } },
+            { $nor: isV3.$or },
+          );
+        }
+      }
+      if (query.errorType?.length) {
+        // Only failed files have an error; "other" = a message that matches none of the named categories
+        const byType = query.errorType.map((t) =>
+          t === DigitizationV3ErrorTypes.OTHER
+            ? { [`${s}.digitizationMsg`]: { $exists: true, $ne: '', $not: namedErrors } }
+            : { [`${s}.digitizationMsg`]: { $regex: ERROR_TYPE_PATTERNS[t].source, $options: 'i' } },
+        );
+        and.push({ [`${s}.digitizationStatus`]: DigitizationStatuses.FAILED }, { $or: byType });
+      }
+      if (Object.keys(finished).length) and.push({ [`${s}.queue.finishedOn`]: finished });
+      if (query.jobId) and.push({ [`${s}.requestId`]: query.jobId });
+      if (query.batchId) and.push({ [`${s}.batchId`]: query.batchId });
+      if (query.filename) and.push({ [`${s}.pdfUrl`]: { $regex: `${escape(query.filename)}[^/]*$`, $options: 'i' } });
+      if (Object.keys(accuracy).length) and.push({ [`${s}.scores.accuracyScore`]: accuracy });
+      if (Object.keys(confidence).length) and.push({ [`${s}.scores.ocrConfidenceScore`]: confidence });
+      if (query.arithmeticAssessment?.length) and.push({ [`${s}.scores.arithmeticAssessment`]: { $in: query.arithmeticAssessment } });
+      if (query.overallAssessment?.length) and.push({ [`${s}.scores.overallAssessment`]: { $in: query.overallAssessment } });
+      return { $and: and };
+    };
+  }
+
   // ---------------------------------------------------------------------------
   // Queueing
   // ---------------------------------------------------------------------------
@@ -456,7 +692,7 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
     // ULBs with no annual account have no PDF to queue, so they are left out (and don't use up the batch cap)
     const { rows, records } = await this.loadSelection(query, false);
     const matching = rows
-      .filter((row) => this.matchesFilters(records.get(row.ulb.toString()), query))
+      .filter((row) => this.matchesFilters(records.get(row.ulb.toString()), query, row))
       .slice(0, MAX_ENQUEUE_BATCH);
 
     // One number per call, e.g. 20261029-153012-a1b2: groups this run's jobs in FastAPI
@@ -1182,22 +1418,26 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
     const total = tally();
     let combos = 0;
 
-    // ULB -> state name, so every file can be counted under its state
+    // ULB -> state name, so every file can be counted under its state. Only active, published ULBs in active,
+    // published states count, the same selection as the page's "With PDF" figure and the AFS dashboard.
     const [ulbs, states] = await Promise.all([
-      this.ulbModel.find({}, { state: 1 }).lean().exec(),
-      this.stateModel.find({}, { name: 1 }).lean().exec(),
+      this.ulbModel.find({ isActive: true, isPublish: true }, { state: 1 }).lean().exec(),
+      this.stateModel.find({ isActive: true, isPublish: true }, { name: 1 }).lean().exec(),
     ]);
     const stateNameById = new Map(states.map((s) => [s._id.toString(), s.name as string]));
-    const stateByUlb = new Map(
-      ulbs.map((u) => [u._id.toString(), stateNameById.get(u.state?.toString()) ?? 'Unknown']),
-    );
+    const stateByUlb = new Map<string, string>();
+    for (const u of ulbs) {
+      const stateName = stateNameById.get(u.state?.toString());
+      if (stateName) stateByUlb.set(u._id.toString(), stateName);
+    }
 
     // year | docType | state | auditType -> counts. Only combinations that have at least one PDF are kept.
     const cells = new Map<string, UniquenessCell>();
 
     const cursor = this.annualAccountModel.find({}, projection).lean().cursor();
     for await (const account of cursor) {
-      const state = stateByUlb.get((account as any).ulb?.toString()) ?? 'Unknown';
+      const state = stateByUlb.get((account as any).ulb?.toString());
+      if (!state) continue; // ULB or its state is inactive / unpublished
       for (const auditType of UNIQUENESS_AUDIT_TYPES) {
         const item = (account as any)[auditType];
         const yearLabel = YearIdToLabel[item?.year?.toString()];
@@ -1577,6 +1817,8 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
     const yearId = new Types.ObjectId(query.yearId);
     const ulbIds = query.ulbId?.length ? query.ulbId.map((id) => new Types.ObjectId(id)) : undefined;
     const auditType = query.auditType as string;
+    // Only active ULBs unless the page asks for inactive ones or both
+    const ulbIsActive = query.ulbStatus === 'inactive' ? false : query.ulbStatus === 'all' ? undefined : true;
 
     // docType and auditType are validated enums, so they are safe to use in a field path.
     const ulbs = await this.annualAccountModel
@@ -1599,7 +1841,7 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
           },
         },
         // State / population filters, same as the AFS dashboard
-        ...getUlbsLookupPipeline(query),
+        ...getUlbsLookupPipeline(query, ulbIsActive),
         {
           $project: {
             ulb: 1,
@@ -1649,7 +1891,7 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
         .find(
           {
             _id: { $nin: [...found].map((id) => new Types.ObjectId(id)), ...(ulbIds && { $in: ulbIds }) },
-            isActive: true,
+            ...(ulbIsActive !== undefined && { isActive: ulbIsActive }),
             isPublish: true,
             ...(stateObjectIds && { state: { $in: stateObjectIds } }),
             ...(query.populationCategory && populationRange),
@@ -1753,6 +1995,7 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
       processing: 0,
       digitized: 0,
       failed: 0,
+      invalid: 0,
       consolidated: 0,
       mismatch: 0,
       duplicate: 0,
@@ -1768,12 +2011,19 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
     for (const row of rows) {
       if (row.pdfUrl) metrics.withPdf++;
       const record = records.get(row.ulb.toString());
-      metrics[byStatus[this.displayStatus(record)]]++;
+      const status = this.displayStatus(record);
+      if (this.isInvalidFile(record)) metrics.invalid++;
+      else metrics[byStatus[status]]++;
       if (record?.isConsolidated) metrics.consolidated++;
       if (record?.scores?.isMismatch) metrics.mismatch++;
       if (row.isDuplicate) metrics.duplicate++;
     }
     return metrics;
+  }
+
+  /** A failed file whose error is one of INVALID_FILE_ERROR_TYPES */
+  private isInvalidFile(record: V3Record): boolean {
+    return INVALID_FILE_ERROR_TYPES.some((t) => this.matchesErrorType(record, t));
   }
 
   /** Only failed files have an error; the message of a digitized one is just a warning. */
@@ -1787,12 +2037,19 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
   }
 
   /** "Single type" and "matches" only make sense once a file has been digitized, so they require that. */
-  private matchesFilters(record: V3Record, query: AfsDigitizationV3QueryDto): boolean {
+  private matchesFilters(record: V3Record, query: AfsDigitizationV3QueryDto, row: Pick<UlbRow, 'isDuplicate' | 'pdfUrl'>): boolean {
+    if (query.hasPdf === true && !row.pdfUrl) return false;
+    if (query.hasPdf === false && row.pdfUrl) return false;
+    // 'unique' = every file that is not a duplicate copy of an earlier slot; 'duplicate' = only the copies
+    if (query.duplicate === 'unique' && row.isDuplicate) return false;
+    if (query.duplicate === 'duplicate' && !row.isDuplicate) return false;
     const status = this.displayStatus(record);
     // consolidated / mismatch are unknown for legacy files, so those filters only match v3-digitized ones
     const isDigitized = status === DigitizationV3Statuses.DIGITIZED && !record?.isLegacy;
 
     if (query.digitizationV3Status && status !== query.digitizationV3Status) return false;
+    // The Failed card excludes invalid files, so the Failed filter does too (they stay reachable via the error filter)
+    if (query.digitizationV3Status === DigitizationV3Statuses.FAILED && !query.errorType?.length && this.isInvalidFile(record)) return false;
     if (query.errorType?.length && !query.errorType.some((t) => this.matchesErrorType(record, t))) return false;
     if (query.isConsolidated === true && !record?.isConsolidated) return false;
     if (query.isConsolidated === false && !(isDigitized && !record?.isConsolidated)) return false;
