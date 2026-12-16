@@ -24,6 +24,7 @@ import { assertReviewerAccess } from 'src/module/xvi-fc/common/utils/xvi-fc-revi
 import { isNationalDashboardScope } from 'src/module/xvi-fc/common/utils/xvi-fc-scope.util';
 import { ApproveMohuaClaimLetterDto } from './mohua-claim-letters-approve.dto';
 import { ReturnMohuaClaimLetterDto } from './mohua-claim-letters-return.dto';
+import { DecideMohuaClaimLetterStateFormDto } from './mohua-claim-letters-state-form-decision.dto';
 import { DecideMohuaClaimLetterUlbDto } from './mohua-claim-letters-ulb-decision.dto';
 import { MOHUA_CLAIM_LETTER_REVIEWER_FORBIDDEN_MESSAGE } from './mohua-claim-letters.constants';
 import { GetMohuaClaimLetterUlbsQueryDto, GetMohuaUlbEligibilityQueryDto } from './mohua-claim-letters-query.dto';
@@ -105,6 +106,25 @@ export class MohuaClaimLettersController {
   ) {
     assertReviewerAccess(user, Scope.MOHUA, MOHUA_CLAIM_LETTER_REVIEWER_FORBIDDEN_MESSAGE);
     return xviFcSuccess('ULB decision saved.', await this.service.decideUlb(claimLetterId, ulbId, dto, user));
+  }
+
+  @ApiOperation({
+    summary:
+      "The SO's mark on SFC (22) or GTC (35) of a letter under SO review: APPROVED, RETURNED or PENDING (clears it). Nothing moves until the letter is approved or returned",
+  })
+  @Put('letter/:claimLetterId/state-form/:formId/decision')
+  @RequirePermissions(Permission.APPROVE_STATE_SUBMISSIONS)
+  async decideStateForm(
+    @Param('claimLetterId', ParseObjectIdPipe) claimLetterId: string,
+    @Param('formId', ParseIntPipe) formId: number,
+    @Body() dto: DecideMohuaClaimLetterStateFormDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    assertReviewerAccess(user, Scope.MOHUA, MOHUA_CLAIM_LETTER_REVIEWER_FORBIDDEN_MESSAGE);
+    return xviFcSuccess(
+      'State form decision saved.',
+      await this.service.decideStateForm(claimLetterId, formId, dto.status, user),
+    );
   }
 
   @ApiOperation({ summary: 'The ULBs in one claim letter (search by name or census code, paged)' })

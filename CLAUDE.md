@@ -191,7 +191,9 @@ src/
 │   │                    # there is no approved mark - an unmarked ULB counts as fine; an "Eligible via exemption" ULB is marked only
 │   │                    # through `rejectExemptionFormIds`, its own discretionary exemptions still at 5), saved as
 │   │                    # `soDecision` on the claim ULB row; approve is refused while any ULB is RETURNED, and the return body carries
-│   │                    # only the State-wide items (claim letter, SFC, GTC) (see state/claim-letter/CLAUDE.md). MoHUA's final 5 -> 7 and its return (6) are not built yet. The State's claim-letter submit now lands on 15. Status 16 is
+│   │                    # only the State-wide items (claim letter, SFC, GTC) (see state/claim-letter/CLAUDE.md). SFC and GTC take an SO mark too
+│   │                    # (TS-1507, PUT .../letter/:id/state-form/:formId/decision: APPROVED / RETURNED / PENDING, while returnable), saved in the
+│   │                    # letter's `soStateFormDecisions`; like a ULB mark it moves nothing, and approve is refused while either is RETURNED. MoHUA's final 5 -> 7 and its return (6) are not built yet. The State's claim-letter submit now lands on 15. Status 16 is
 │   │                    # RETURNED_BY_SO (shown as "Returned for Correction"); see CLAIM_LETTER_APPROVED_STATUSES (7)). A State may have several letters under
 │   │                    # SO review at once (state/claim-letter ADR 0009): SFC/GTC are returnable only at 15 (the detail's `stateForms` names the letter that
 │   │                    # accepted them), and a return that reopens a State form also returns the State's other letters at 15 (`otherLettersUnderReview`,

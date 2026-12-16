@@ -47,6 +47,27 @@ export class AfsDigitizationV3QueryDto extends DigitizationReportQueryDto {
   isMismatch?: boolean;
 
   @ApiPropertyOptional({
+    description: 'Only unique files (not a copy of an earlier slot) or only duplicate copies. Omitted = all',
+    enum: ['all', 'unique', 'duplicate'],
+  })
+  @IsOptional()
+  @IsIn(['all', 'unique', 'duplicate'])
+  duplicate?: 'all' | 'unique' | 'duplicate';
+
+  @ApiPropertyOptional({ description: 'Only ULBs with an uploaded PDF (true) or without one (false)' })
+  @IsOptional()
+  @IsBoolean()
+  hasPdf?: boolean;
+
+  @ApiPropertyOptional({
+    description: 'ULB active flag: only active ULBs (default), only inactive ones, or all',
+    enum: ['active', 'inactive', 'all'],
+  })
+  @IsOptional()
+  @IsIn(['active', 'inactive', 'all'])
+  ulbStatus?: 'active' | 'inactive' | 'all';
+
+  @ApiPropertyOptional({
     description:
       'Enqueue endpoints only: also queue files v3 has already digitized (re-digitize). Files already queued / processing are still skipped',
   })

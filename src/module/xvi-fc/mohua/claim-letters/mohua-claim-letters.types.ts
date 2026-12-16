@@ -96,6 +96,8 @@ export interface MohuaClaimLetterReturnableStateForm {
   rejectsExemption: boolean;
   /** Live status of that State exemption request (5, 6 or 7); null when the letter relied on none. */
   exemptionStatus: number | null;
+  /** The SO's mark on this form while the letter is under SO review (TS-1507); null when unmarked. */
+  soDecision: 'APPROVED' | 'RETURNED' | null;
 }
 
 /** The band under a state's claim letters. Money is whole Rupees. */
