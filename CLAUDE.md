@@ -116,8 +116,13 @@ src/
 │   │                    # no spaces) and agencyName, required on every submit; forms submitted earlier keep them empty until support fills them
 │   │                    # `GET xvi-fc/form-status/:ulbId/:yearId` also returns `stateConditions` — the State-filed SFC answer, Elected
 │   │                    # Body status, FC Unspent Yes/No (per ULB; the amount is not sent) and ULB-wise allocation for that one ULB (`ulb-state-conditions.service.ts`). Each
-│   │                    # entry is `visible: false` with no value until PMU has approved all 5 State forms (each in `ULB_VISIBLE_STATE_FORM_STATUSES`:
-│   │                    # 15, 5 and 7; a whole-State SFC exemption counts for SFC); a ULB user may only read its own ULB
+│   │                    # entry is `visible: false` with no value until PMU has acted on all 5 State forms (approved 15/5/7 or returned 14/16/6,
+│   │                    # `ULB_PMU_DECIDED_STATE_FORM_STATUSES`; a whole-State SFC exemption counts for SFC); then each form on its own:
+│   │                    # approved -> `visible` with its value, returned -> `returned` (+ `ineligible` if PMU ticked it); a ULB user may only
+│   │                    # read its own ULB.
+│   │                    # `stateConditions.ineligibleForms` (TS-1490) lists the State forms PMU returned with "Mark ineligible" ticked
+│   │                    # (`markedIneligible` on the form, still at 14), with PMU's remark; not gated by `visible`, shown on every ULB's
+│   │                    # Conditions page until the State resubmits
 │   ├── state/           # sfc-status, elected-urban-local-bodies, devolution-formula, fc-unspent-declaration, gtc, dashboard,
 │   │                    # notifications (read-only feed for the State navbar bell + sidebar dots: the 5 State
 │   │                    # forms' raw status via MohuaStateConditionsService + a count of ULB forms awaiting
