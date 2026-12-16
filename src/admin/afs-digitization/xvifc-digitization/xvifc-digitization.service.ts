@@ -57,7 +57,7 @@ interface SourceRow {
   sectionType: 'audited' | 'unaudited';
   documents: {
     docId: string;
-    currentUpload?: { uploadId?: string; file?: { path?: string; pageCount?: number | null } };
+    currentUpload?: { uploadId?: string; file?: { path?: string; pageCount?: number | null; sizeKb?: number | null } };
   };
   pdf: string;
   status: string;
@@ -795,6 +795,7 @@ export class XviFcDigitizationService {
       pdfUrl: row.pdf || null,
       pdfUrlSigned: row.pdf ? sign(row.pdf) : null,
       pdfPageCount: row.documents.currentUpload?.file?.pageCount ?? null,
+      pdfSizeKb: row.documents.currentUpload?.file?.sizeKb ?? null,
       excelUrlSigned: excelKey ? sign(excelKey) : null,
       digitization: {
         status,
