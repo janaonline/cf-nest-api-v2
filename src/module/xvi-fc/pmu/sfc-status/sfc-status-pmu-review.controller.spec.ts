@@ -60,6 +60,27 @@ describe('SfcStatusPmuReviewController', () => {
       user,
       '127.0.0.1',
       'jest-agent',
+      false,
+    );
+  });
+
+  it('passes "Mark ineligible" on when ticked (TS-1490)', async () => {
+    await controller.rejectForm(
+      stateId,
+      yearId,
+      { rejectionRemarks: 'Not eligible.', markIneligible: true },
+      user,
+      '127.0.0.1',
+      'jest-agent',
+    );
+    expect(reviewService['rejectCompleteForm']).toHaveBeenLastCalledWith(
+      stateId,
+      yearId,
+      'Not eligible.',
+      user,
+      '127.0.0.1',
+      'jest-agent',
+      true,
     );
   });
 });
