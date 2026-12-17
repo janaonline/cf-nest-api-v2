@@ -1905,7 +1905,15 @@ describe('StateDashboardService', () => {
         ]),
       );
       bankAccountModel.find.mockReturnValue(
-        queryResult([{ ulb: ulbA, currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_MOHUA }]),
+        queryResult([
+          {
+            ulb: ulbA,
+            currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_MOHUA,
+            agencyUniqueId: 'MHAGY0001',
+            agencyName: 'Achalpur Municipal Council',
+            slsCode: 'MH2085',
+          },
+        ]),
       );
       slbFormModel.find.mockReturnValue(queryResult([]));
       durModel.find.mockReturnValue(queryResult([{ ulb: ulbA, currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_STATE }]));
@@ -1936,24 +1944,36 @@ describe('StateDashboardService', () => {
         'Audited Statements',
         'Provisional Statements',
         'PFMS Bank Account',
+        'PFMS Agency Unique ID',
+        'PFMS Agency Name',
+        'PFMS SLS Code',
         'SLB Form',
         'Detailed Utilisation Report',
       ]);
-      expect((sheet.getRow(7).values as unknown[]).slice(1)).toEqual([
+      const rowTexts = (rowNumber: number) =>
+        Array.from({ length: 10 }, (_, i) => sheet.getRow(rowNumber).getCell(i + 1).text);
+      expect(rowTexts(7)).toEqual([
         'Achalpur Municipal Council',
         '802685',
         'In Progress',
         'Under Review by State',
         'Under Review by MoHUA',
+        'MHAGY0001',
+        'Achalpur Municipal Council',
+        'MH2085',
         'Not Started',
         'Under Review by State',
       ]);
-      expect((sheet.getRow(8).values as unknown[]).slice(1)).toEqual([
+      // No bank account yet: the PFMS agency columns are blank.
+      expect(rowTexts(8)).toEqual([
         'Beta Nagar Panchayat',
         'SB-42',
         'Not Started',
         'Not Started',
         'Not Started',
+        '',
+        '',
+        '',
         'Not Started',
         'Not Started',
       ]);
@@ -2021,6 +2041,9 @@ describe('StateDashboardService', () => {
         'Audited Statements',
         'Provisional Statements',
         'PFMS Bank Account',
+        'PFMS Agency Unique ID',
+        'PFMS Agency Name',
+        'PFMS SLS Code',
         'SLB Form',
         'Detailed Utilisation Report',
       ]);
