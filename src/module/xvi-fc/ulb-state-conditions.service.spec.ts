@@ -210,6 +210,28 @@ describe('UlbStateConditionsService', () => {
       expect((await service.resolve(stateId, ulbId, yearId)).ineligibleForms).toEqual([]);
     });
 
+    it('keeps the form while the State is revising it as a draft (2)', async () => {
+      allAt(FORM_STATUS.UNDER_REVIEW_BY_SO);
+      gtcForm.findOne.mockReturnValue(
+        q({ _id: formId, currentFormStatus: FORM_STATUS.IN_PROGRESS, markedIneligible: true, rejectionRemarks: 'No GTC.' }),
+      );
+
+      expect((await service.resolve(stateId, ulbId, yearId)).ineligibleForms).toEqual([
+        { formName: 'Grant Transfer Certificate', remarks: 'No GTC.' },
+      ]);
+    });
+
+    it('leaves out SFC Status once the State has an SFC exemption', async () => {
+      allAt(FORM_STATUS.UNDER_REVIEW_BY_SO);
+      sfcModel.findOne.mockReturnValue(returned(true));
+      exemptions.resolveDiscretionary.mockResolvedValue({ currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_MOHUA });
+
+      const result = await service.resolve(stateId, ulbId, yearId);
+
+      expect(result.ineligibleForms).toEqual([]);
+      expect(result.sfcStatus).toMatchObject({ ineligible: false });
+    });
+
     it('gives null remarks when none were stored', async () => {
       unspentForm.findOne.mockReturnValue(returned(true, null));
 

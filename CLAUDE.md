@@ -97,7 +97,7 @@ src/
 │   │                    # approved -> `visible` with its value, returned -> `returned` (+ `ineligible` if PMU ticked it); a ULB user may only
 │   │                    # read its own ULB.
 │   │                    # `stateConditions.ineligibleForms` (TS-1490) lists the State forms PMU returned with "Mark ineligible" ticked
-│   │                    # (`markedIneligible` on the form, still at 14), with PMU's remark; not gated by `visible`, shown on every ULB's
+│   │                    # (`markedIneligible` on the form, still at 14 or a draft at 2; an exempt SFC is left out), with PMU's remark; not gated by `visible`, shown on every ULB's
 │   │                    # Conditions page until the State resubmits
 │   ├── state/           # sfc-status, elected-urban-local-bodies, devolution-formula, fc-unspent-declaration, gtc, dashboard,
 │   │                    # notifications (read-only feed for the State navbar bell + sidebar dots: the 5 State

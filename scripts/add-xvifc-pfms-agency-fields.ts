@@ -7,7 +7,8 @@
  * them (the ULB page shows them read-only with a note; only a form the ULB can still edit must fill them in).
  *
  * Afterwards clears the FormJson Redis cache (no TTL, so a stale copy would be served forever): every
- * `formJson:<NODE_ENV>:*` key. Skip that with `--no-cache-clear` and call DELETE xvi-fc/admin/cache instead.
+ * `formJson:<NODE_ENV>:*` key. Skip that with `--no-cache-clear` and call
+ * DELETE xvi-fc/admin/cache/form-json?formId=33 instead (plain DELETE xvi-fc/admin/cache does not touch FormJson).
  *
  * Re-runnable: a field that is already there is left as it is, and a document with nothing to change is reported as
  * up to date.
@@ -89,7 +90,7 @@ async function clearFormJsonCache(): Promise<void> {
   const redisUrl = process.env.REDIS_URL;
   if (!redisUrl) {
     console.warn(
-      'REDIS_URL is not set — cache NOT cleared. Call DELETE xvi-fc/admin/cache before relying on the change.',
+      'REDIS_URL is not set — cache NOT cleared. Call DELETE xvi-fc/admin/cache/form-json?formId=33 before relying on the change.',
     );
     return;
   }
