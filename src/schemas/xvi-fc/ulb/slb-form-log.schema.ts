@@ -65,6 +65,10 @@ export class SlbFormLog {
   @Prop({ type: Object })
   data?: Record<string, unknown> | null;
 
+  /** Correlates every row written by one bulk request. Omitted outside bulk actions. */
+  @Prop({ type: String })
+  batchId?: string;
+
   createdAt?: Date;
 }
 
@@ -72,3 +76,4 @@ export const SlbFormLogSchema = SchemaFactory.createForClass(SlbFormLog);
 
 SlbFormLogSchema.index({ slbFormId: 1, createdAt: -1 });
 SlbFormLogSchema.index({ ulb: 1, designYear: 1, createdAt: -1 });
+SlbFormLogSchema.index({ batchId: 1 }, { sparse: true });
