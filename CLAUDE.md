@@ -48,6 +48,10 @@ npm run migrate:xvifc-rejection-remarks   # Renames the 5 State forms' return re
                                           # Devolution, FC Unspent, GTC): moves `pmuRemarks` and, on Devolution/FC Unspent,
                                           # `mohuaRemarks` into it, then unsets both (scripts/migrate-xvifc-rejection-remarks.ts).
                                           # Run it with the deploy that renames the field. Re-runnable; `-- --dry-run` counts only
+npm run migrate:xvifc-pfms-agency-fields  # TS-1442: adds Agency Unique ID / Agency Name / SLS Code mapped to at the top of every active
+                                          # Bank Account (PFMS) formjson 33 (left column; IFSC/account fields move to the right column),
+                                          # from PFMS_AGENCY_FIELDS (scripts/add-xvifc-pfms-agency-fields.ts). Re-runnable; `-- --dry-run`
+                                          # reports only; clears the no-TTL FormJson cache unless `-- --no-cache-clear`
 npm run seed:xvifc-pmu-doe-menu           # Gives the MOHUA_PMU and DOE roles their sidebar rows (Overview, Profile > People
                                           # and Roles, Support) for every MoHUA menu year (scripts/seed-xvifc-pmu-doe-menu.ts).
                                           # Idempotent; `-- --dry-run` reports, `-- --year <id>` limits to one year. The side
@@ -84,6 +88,8 @@ src/
 │                        # an inline error, so changing it means updating both sides together
 ├── module/xvi-fc/       # 16th Finance Commission forms (state/ULB/MoHUA roles)
 │   ├── ulb/             # annual_accounts (OCR via ANNUAL_ACCOUNT_PROCESSING_QUEUE), bank-account, unspent-balance-disclosure
+│   │                    # Bank Account (PFMS, formId 33) also stores the PFMS agency details (TS-1442): agencyUniqueId / slsCode (saved upper case,
+│   │                    # no spaces) and agencyName, required on every submit; forms submitted earlier keep them empty until support fills them
 │   │                    # `GET xvi-fc/form-status/:ulbId/:yearId` also returns `stateConditions` — the State-filed SFC answer, Elected
 │   │                    # Body status, FC Unspent balance and ULB-wise allocation for that one ULB (`ulb-state-conditions.service.ts`). Each
 │   │                    # entry is `visible: false` with no value until PMU has acted on all 5 State forms (approved 15/5/7 or returned 14/16/6,
@@ -98,6 +104,9 @@ src/
 │   │                    # forms' raw status via MohuaStateConditionsService + a count of ULB forms awaiting
 │   │                    # State review + a count of claim letters MoHUA returned (16/6) with no letter submitted
 │   │                    # in the same slot since; stateless, nothing stored),
+│   │                    # state-profile (the State's own department details + PFMS SLS Code on its `states` document,
+│   │                    # `xviFcProfile` + top-level `slsCode`: GET/PUT xvi-fc/state-profile[/department|/pfms]; STATE scope only, state from the token;
+│   │                    # save needs MANAGE_USERS = the State Admin; shown on the State Team & Roles page; not yet used by the claim letter),
 │   │                    # request-exemption (discretionary STATE→MoHUA exemption requests, formId 34 — see
 │   │                    # master/form-json-config/CLAUDE.md's formId registry). Two branches share one collection
 │   │                    # (xvifc_eligibility_exemptions): per-ULB (`ulb` a real ObjectId, one document per

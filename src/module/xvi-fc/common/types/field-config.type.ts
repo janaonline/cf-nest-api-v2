@@ -239,6 +239,10 @@ export interface FieldConfig {
   fileViewType?: 'button' | 'dropzone' | 'list';
   labelHint?: string;
   hintText?: string;
+  /** Two-column forms (e.g. Bank Account / PFMS): 'start' = left column, 'end' = right column. Unset = full width. */
+  column?: 'start' | 'end';
+  /** Applied as the user types. 'upperNoSpaces' upper-cases and drops all whitespace (PFMS codes). */
+  textTransform?: 'upperNoSpaces';
   grid?: string;
   maxLength?: number;
   /** Card-style rendering hints (prefix/suffix text, description) also reused by 'actualTarget'
