@@ -213,6 +213,7 @@ export class FcUnspentPmuRowReviewDomainService {
     newAuditRevision: number,
     userOid: Types.ObjectId,
     session: ClientSession,
+    markIneligible = false,
   ): Promise<XviFcUnspentStateFormDocument> {
     const setFields: Record<string, unknown> = {
       currentFormStatus: toStatus,
@@ -220,6 +221,7 @@ export class FcUnspentPmuRowReviewDomainService {
       updatedBy: userOid,
     };
     if (rejectionRemarks !== undefined) setFields['rejectionRemarks'] = rejectionRemarks;
+    if (markIneligible) setFields['markedIneligible'] = true;
 
     return this.pmuReviewHelper.transitionForm<XviFcUnspentStateFormDocument>({
       formModel: this.formModel,

@@ -215,9 +215,11 @@ export class ElectedUrbanLocalBodiesPmuRowReviewDomainService {
     rejectionRemarks: string | null | undefined,
     userOid: Types.ObjectId,
     session: ClientSession,
+    markIneligible = false,
   ): Promise<EulbFormDocument> {
     const setFields: Record<string, unknown> = { currentFormStatus: toStatus, updatedBy: userOid };
     if (rejectionRemarks !== undefined) setFields['rejectionRemarks'] = rejectionRemarks;
+    if (markIneligible) setFields['markedIneligible'] = true;
 
     return this.pmuReviewHelper.transitionForm<EulbFormDocument>({
       formModel: this.formModel,
