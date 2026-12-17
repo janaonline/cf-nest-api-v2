@@ -218,9 +218,17 @@ export class SlbSubmissionsListService {
           ulb: { $in: ulbs.map((u) => u._id) },
           currentFormStatus: { $in: query.statuses },
         },
-        { ulb: 1, year: 1, currentFormStatus: 1 },
+        { ulb: 1, state: 1, year: 1, currentFormStatus: 1 },
       )
-      .lean<{ _id: Types.ObjectId; ulb: Types.ObjectId; year: Types.ObjectId; currentFormStatus: number }[]>()
+      .lean<
+        {
+          _id: Types.ObjectId;
+          ulb: Types.ObjectId;
+          state?: Types.ObjectId | null;
+          year: Types.ObjectId;
+          currentFormStatus: number;
+        }[]
+      >()
       .exec();
 
     const ulbById = new Map(ulbs.map((u) => [String(u._id), u]));
@@ -232,7 +240,8 @@ export class SlbSubmissionsListService {
           ulbId: form.ulb,
           ulbName: ulb?.name ?? '',
           censusCode: ulb?.censusCode || ulb?.sbCode || '',
-          stateId: query.stateId,
+          // The form's own State, as the return itself uses for the lock check; else the ULB's.
+          stateId: form.state ?? query.stateId,
           yearId: form.year,
           status: form.currentFormStatus,
         };
