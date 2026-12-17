@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
-import { Connection, Model, Types } from 'mongoose';
+import { ClientSession, Connection, Model, Types } from 'mongoose';
 import { FORM_STATUS, getFormStatusLabel } from 'src/common/constants/form-status.constants';
 import type { AuthUser } from 'src/module/auth/auth-user.interface';
 import { ExpectedUlbSetService } from 'src/module/xvi-fc/common/services/expected-ulb-set.service';
@@ -16,16 +16,29 @@ import {
   type ClaimLetterFinalPdf,
   type ClaimLetterInstallment,
 } from 'src/schemas/xvi-fc/state/claim-letter-batch.schema';
+import { PmuUndoEligibilityService } from 'src/module/xvi-fc/common/services/pmu-undo-eligibility.service';
 import {
   CLAIM_LETTER_ABANDONED_MESSAGE,
   CLAIM_LETTER_EDIT_LOCK_LEASE_MINUTES,
-  CLAIM_LETTER_MAX_BATCH_NUMBER,
 } from '../../constants/claim-letter.constants';
+import {
+  countOpenLetters,
+  isLastDraft,
+  openLettersFilter,
+  type OpenLetterStatus,
+  ulbsLeftOutMessage,
+  ulbsLeftOutNotConfirmedError,
+} from '../../helpers/claim-letter-cap.helpers';
+import { abortIfActive, toClaimLetterBusyConflict } from '../../helpers/claim-letter-concurrency.helpers';
 import { mapClaimLetterBatchDocToSummary } from '../../helpers/claim-letter-summary.helpers';
 import type { ClaimLetterBatchSummary } from '../../types/claim-letter.types';
-import { ClaimLetterActiveBatchService } from '../active-batch/claim-letter-active-batch.service';
 import { ClaimLetterEligibilityService } from '../eligibility/claim-letter-eligibility.service';
 import { ClaimLetterFinalPdfService, finalPdfOutdatedError } from '../final-pdf/claim-letter-final-pdf.service';
+import {
+  ClaimLetterFormJsonService,
+  type ClaimLetterLastLetterRules,
+} from '../form-json/claim-letter-form-json.service';
+import { ClaimLetterFormStatusService } from '../form-status/claim-letter-form-status.service';
 import { ClaimLetterHistoryService } from '../history/claim-letter-history.service';
 import { ClaimLetterLetterDetailsService } from '../letter-details/claim-letter-letter-details.service';
 
@@ -62,8 +75,10 @@ export class ClaimLetterSubmitService {
     private readonly expectedUlbSetService: ExpectedUlbSetService,
     private readonly historyService: ClaimLetterHistoryService,
     private readonly letterDetailsService: ClaimLetterLetterDetailsService,
-    private readonly activeBatchService: ClaimLetterActiveBatchService,
     private readonly finalPdfService: ClaimLetterFinalPdfService,
+    private readonly formJsonConfigService: ClaimLetterFormJsonService,
+    private readonly formStatusService: ClaimLetterFormStatusService,
+    private readonly undoEligibility: PmuUndoEligibilityService,
     @InjectConnection() private readonly connection: Connection,
     @InjectModel(ClaimLetterBatch.name)
     private readonly batchModel: Model<ClaimLetterBatchDocument>,
@@ -76,6 +91,8 @@ export class ClaimLetterSubmitService {
     finalPdfSourceKey: string,
     ip?: string,
     userAgent?: string,
+    /** How many ULBs left with no place the State accepted; only read while the last-letter rule is off (ADR 0010). */
+    confirmedUlbsLeftOut = 0,
   ): Promise<XviFcApiResponse<ClaimLetterBatchSummary>> {
     const parent = await this.batchModel
       .findOne({ _id: claimLetterId, assemblyStatus: 'READY' })
@@ -102,18 +119,21 @@ export class ClaimLetterSubmitService {
       { state: parent.state, year: parent.year, letterDetails: parent.letterDetails },
       'submitting',
     );
-    await this.activeBatchService.assertActive(parent);
     await this.assertBatchStillEligible(parent);
     await this.finalPdfService.assertReviewedKey(parent, finalPdfSourceKey);
-    if (parent.batchNumber === CLAIM_LETTER_MAX_BATCH_NUMBER) {
-      await this.assertFinalBatchIsComplete(String(parent.state), String(parent.year), parent.installment);
-    }
+    const rules = await this.assertNoUlbLeftOut(parent, confirmedUlbsLeftOut);
 
     const userOid = new Types.ObjectId(user._id);
     const session = await this.connection.startSession();
     let updated: SubmitBatch | null = null;
     try {
       session.startTransaction();
+
+      // One State's submits and SO decisions run one at a time; a State form returned since the gate check above
+      // refuses the submit here (ADR 0009).
+      await this.undoEligibility.touchClaimUndoGuard(parent.state, parent.year, session);
+      await this.formStatusService.assertStateFormsStillReady(parent._id, session);
+      const ulbsLeftOut = await this.assertNoUlbLeftOutInTransaction(parent, rules, confirmedUlbsLeftOut, session);
 
       updated = await this.batchModel
         .findOneAndUpdate(
@@ -156,6 +176,7 @@ export class ClaimLetterSubmitService {
             actionSource: 'DIRECT_STATE_REVIEW',
             // Both exist: the filter pinned both.
             submittedFiles: { signedClaimFile: updated.signedClaimFile!, finalClaimPdf: updated.finalClaimPdf! },
+            ulbsLeftOut,
             changedBy: userOid,
             requestId: randomUUID(),
             ipAddress: ip ?? null,
@@ -167,8 +188,8 @@ export class ClaimLetterSubmitService {
 
       await session.commitTransaction();
     } catch (err) {
-      await session.abortTransaction();
-      throw err;
+      await abortIfActive(session);
+      throw toClaimLetterBusyConflict(err);
     } finally {
       await session.endSession();
     }
@@ -221,28 +242,73 @@ export class ClaimLetterSubmitService {
     );
   }
 
-  /** The last batch slot is the State's last chance this installment: refuse it while any expected ULB
-   *  is in no batch, eligible or not, so none is stranded. */
-  private async assertFinalBatchIsComplete(stateId: string, yearId: string, installment: number): Promise<void> {
+  /**
+   * Once open letters (drafts, under review, approved) take every place under the cap, a ULB in no letter can only go
+   * into a draft, so the last draft is not submitted while one remains, eligible or not (ADR 0009). A ULB a draft
+   * holds counts as in a letter; if that draft later drops it, its own submit is refused here. With the rule switched
+   * off it asks for the State's confirmation instead (ADR 0010).
+   * The quick check before the transaction; returns the rules for the one inside it.
+   */
+  private async assertNoUlbLeftOut(parent: SubmitBatch, confirmed: number): Promise<ClaimLetterLastLetterRules> {
+    const [rules, openLetters] = await Promise.all([
+      this.formJsonConfigService.loadLastLetterRules(String(parent.year)),
+      this.findOpenLetters(parent),
+    ]);
+    await this.refuseLastDraftWithUlbsLeft(parent, openLetters, rules, confirmed);
+    return rules;
+  }
+
+  /**
+   * The same rule inside the transaction, after the per-State guard, on every submit: another draft may have dropped a
+   * ULB and been submitted since the check above, leaving this one the last. The guard serializes those writers, so
+   * the ULB read needs no session. Returns the ULBs the State confirmed leaving out, for the history row.
+   */
+  private async assertNoUlbLeftOutInTransaction(
+    parent: SubmitBatch,
+    rules: ClaimLetterLastLetterRules,
+    confirmed: number,
+    session: ClientSession,
+  ): Promise<Types.ObjectId[]> {
+    const openLetters = await this.findOpenLetters(parent, session);
+    return this.refuseLastDraftWithUlbsLeft(parent, openLetters, rules, confirmed);
+  }
+
+  private findOpenLetters(parent: SubmitBatch, session?: ClientSession): Promise<OpenLetterStatus[]> {
+    let query = this.batchModel.find(openLettersFilter(parent)).select('_id currentFormStatus assemblyStatus');
+    if (session) query = query.session(session);
+    return query.lean<OpenLetterStatus[]>().exec();
+  }
+
+  /** The last draft, while an expected ULB is in no letter, is refused naming those ULBs; with the rule off, only
+   *  while more are left out than the State confirmed. Returns the ULBs it lets the submit leave out. */
+  private async refuseLastDraftWithUlbsLeft(
+    parent: SubmitBatch,
+    openLetters: OpenLetterStatus[],
+    { maxClaimLetters, lastLetterNeedsAllUlbs }: ClaimLetterLastLetterRules,
+    confirmed: number,
+  ): Promise<Types.ObjectId[]> {
+    const { openLetterCount, otherDraftCount } = countOpenLetters(openLetters, String(parent._id));
+    if (!isLastDraft(openLetterCount, otherDraftCount, maxClaimLetters)) return [];
+
+    const stateId = String(parent.state);
+    const yearId = String(parent.year);
     const expectedUlbs = await this.expectedUlbSetService.resolve(stateId, yearId);
     const remainingUlbIds = await this.eligibilityService.resolveRemainingUlbIds(
       stateId,
       yearId,
-      installment,
+      parent.installment,
       expectedUlbs.map((u) => u.ulbId),
     );
-    if (remainingUlbIds.length === 0) return;
+    if (!remainingUlbIds.length) return [];
+    // A count, not a yes: the set may have grown since the page warned the State.
+    if (!lastLetterNeedsAllUlbs && remainingUlbIds.length <= confirmed) {
+      return remainingUlbIds.map((id) => new Types.ObjectId(id));
+    }
 
-    const remainingUlbIdSet = new Set(remainingUlbIds);
-    const remainingNames = expectedUlbs.filter((u) => remainingUlbIdSet.has(u.ulbId)).map((u) => u.name);
-    const shown = remainingNames.slice(0, 10);
-    const suffix = remainingNames.length > shown.length ? ` and ${remainingNames.length - shown.length} more` : '';
-
-    throw new BadRequestException(
-      `This is the final claim batch (Batch ${CLAIM_LETTER_MAX_BATCH_NUMBER} of ${CLAIM_LETTER_MAX_BATCH_NUMBER}) — ` +
-        `${remainingNames.length} ULB(s) are not yet included in any batch and must be added before this batch can ` +
-        `be submitted: ${shown.join(', ')}${suffix}.`,
-    );
+    const remaining = new Set(remainingUlbIds);
+    const names = expectedUlbs.filter((u) => remaining.has(u.ulbId)).map((u) => u.name);
+    if (!lastLetterNeedsAllUlbs) throw ulbsLeftOutNotConfirmedError(maxClaimLetters, names);
+    throw new BadRequestException(ulbsLeftOutMessage(maxClaimLetters, names));
   }
 
   /** Mirrors ClaimLetterAssemblyService's lease cutoff. */

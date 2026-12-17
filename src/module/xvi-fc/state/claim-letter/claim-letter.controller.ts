@@ -174,7 +174,14 @@ export class ClaimLetterController {
     @Ip() ip: string,
     @Headers('user-agent') userAgent: string,
   ) {
-    return this.submitService.submit(claimLetterId, user, dto.finalPdfSourceKey, ip, userAgent);
+    return this.submitService.submit(
+      claimLetterId,
+      user,
+      dto.finalPdfSourceKey,
+      ip,
+      userAgent,
+      dto.confirmedUlbsLeftOut ?? 0,
+    );
   }
 
   @ApiOperation({

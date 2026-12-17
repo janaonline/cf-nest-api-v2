@@ -109,6 +109,9 @@ export interface AuditTypeAggregateRow {
   digitizedPages: number;
   failed: number;
   failedPages: number;
+  /** Failed files whose error says the file is invalid; not counted under `failed` */
+  invalid: number;
+  invalidPages: number;
   withScores: number;
   accuracySum: number;
   accuracyCount: number;
@@ -147,6 +150,9 @@ export interface AuditTypeMetrics {
   digitizedPages: number;
   failed: number;
   failedPages: number;
+  /** Files that failed because the file itself is invalid (e.g. no table); not counted under `failed`. */
+  invalid: number;
+  invalidPages: number;
   /** Quality scores of the digitized files. */
   scores: {
     withScores: number;
@@ -188,6 +194,8 @@ function metricsFromRow(r: AuditTypeAggregateRow | undefined, uniq: UniquenessCo
     digitizedPages: r?.digitizedPages ?? 0,
     failed: r?.failed ?? 0,
     failedPages: r?.failedPages ?? 0,
+    invalid: r?.invalid ?? 0,
+    invalidPages: r?.invalidPages ?? 0,
     scores: {
       withScores: r?.withScores ?? 0,
       avgAccuracy: accuracyCount ? round1((r?.accuracySum ?? 0) / accuracyCount) : null,
@@ -302,6 +310,8 @@ export function withAllAuditTypes(metrics: AuditTypeMetricsMap): AuditTypeMetric
     digitizedPages: a.digitizedPages + u.digitizedPages,
     failed: a.failed + u.failed,
     failedPages: a.failedPages + u.failedPages,
+    invalid: a.invalid + u.invalid,
+    invalidPages: a.invalidPages + u.invalidPages,
     scores: {
       withScores: a.scores.withScores + u.scores.withScores,
       // Weighted by how many files each side's mean covers

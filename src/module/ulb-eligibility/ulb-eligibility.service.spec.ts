@@ -72,6 +72,21 @@ describe('UlbEligibilityService', () => {
       const call = redis.set.mock.calls[0] as unknown[];
       expect(call).toHaveLength(2); // no third (ttl) argument
     });
+
+    it('answers from Mongo when Redis cannot be read, and does not try to write to it', async () => {
+      redis.get.mockRejectedValue(new Error('Redis down'));
+
+      const ids = await service.getIneligibleUlbTypeIds('XVIFC');
+
+      expect(ids.map(String)).toEqual([cantonmentTypeId.toString()]);
+      expect(redis.set).not.toHaveBeenCalled();
+    });
+
+    it('still answers when the cache write fails', async () => {
+      redis.set.mockRejectedValue(new Error('Redis down'));
+
+      await expect(service.getIneligibleUlbTypeIds('XVIFC')).resolves.toEqual([cantonmentTypeId]);
+    });
   });
 
   describe('invalidate', () => {

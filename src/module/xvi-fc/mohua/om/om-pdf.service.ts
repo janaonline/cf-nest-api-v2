@@ -9,7 +9,14 @@ import type {
   ClaimLetterParagraph,
   ClaimLetterRun,
 } from 'src/module/xvi-fc/state/claim-letter/types/claim-letter-document.types';
-import type { OmContent, OmUlbLists } from './om.types';
+import { drawOmDocument } from './om-document-pdf.renderer';
+import type { OmContent, OmDocNode, OmFieldValues, OmUlbLists } from './om.types';
+
+/** The OM as the SO edited it after Generate, and the values its locked "No." / "Dated" chips print. */
+export interface OmEditedDocument {
+  document: OmDocNode;
+  values: OmFieldValues;
+}
 
 /** The claim letter's .docx layout in points: 1" margins, Times 12pt body, 11pt tables. */
 const MARGIN = 72;
@@ -46,12 +53,13 @@ interface ParagraphOptions {
 }
 
 /**
- * Draws the OM model as an A4 PDF, section by section in the order the portal preview shows, then the claim letter's
- * ULB lists (rows J and K) on landscape pages. The State's annexure documents are appended by OmService.
+ * Draws the OM as an A4 PDF - the SO's edited document when there is one, else the system model section by section in
+ * the order the portal preview shows - then the claim letter's ULB lists (rows J and K) on landscape pages. The
+ * State's annexure documents are appended by OmService.
  */
 @Injectable()
 export class OmPdfService {
-  render(content: OmContent): Promise<Buffer> {
+  render(content: OmContent, edited: OmEditedDocument | null = null): Promise<Buffer> {
     return new Promise((resolve, reject) => {
       const doc = new PDFDocument({ size: 'A4', margin: MARGIN });
       const chunks: Buffer[] = [];
@@ -59,7 +67,12 @@ export class OmPdfService {
       doc.on('end', () => resolve(Buffer.concat(chunks)));
       doc.on('error', reject);
       try {
-        this.draw(doc, content);
+        if (edited) {
+          drawOmDocument(doc, edited.document, edited.values);
+          if (content.ulbLists) this.drawUlbLists(doc, content.ulbLists);
+        } else {
+          this.draw(doc, content);
+        }
       } catch (err) {
         reject(err instanceof Error ? err : new Error(String(err)));
       }

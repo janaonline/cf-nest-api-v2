@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { ConflictException, Injectable, Logger } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { ConfigService } from '@nestjs/config';
 import { FilterQuery, Model, Types } from 'mongoose';
@@ -34,6 +34,7 @@ import {
   DevolutionFormulaRowDocument,
 } from 'src/schemas/xvi-fc/state/devolution-formula-row.schema';
 import { sumAmountsExactly } from '../../helpers/claim-letter-financial.helpers';
+import { failingStateFormNames, stateConditionsBlockMessage } from '../../helpers/claim-letter-returned.helpers';
 import { FormJsonService } from 'src/master/form-json/form-json.service';
 
 /** What no longer holds for a claim letter's ULBs (see `recheckClaimLetter`). Empty lists mean it still holds. */
@@ -155,6 +156,7 @@ export class ClaimLetterEligibilityService {
   /** One display build per cache key at a time (this process), so requests made together on a cold
    *  cache (the detail page loads the claim and its ULB rows at once) share one State-wide build. */
   private readonly displayBuilds = new Map<string, Promise<unknown>>();
+  private readonly logger = new Logger(ClaimLetterEligibilityService.name);
 
   constructor(
     private readonly formJsonService: FormJsonService,
@@ -192,12 +194,12 @@ export class ClaimLetterEligibilityService {
     installment: 1 | 2,
   ): Promise<ClaimLetterStateLevelGate> {
     const key = this.getStateGateCacheKey(stateId, designYearId, installment);
-    const cached = await this.redis.get(key);
+    const cached = await this.readDisplayCache(key);
     if (cached !== null) return JSON.parse(cached) as ClaimLetterStateLevelGate;
 
     return this.shareDisplayBuild(key, async () => {
       const result = await this.evaluateStateLevelGate(stateId, designYearId, installment);
-      await this.redis.set(key, JSON.stringify(result), ClaimLetterEligibilityService.DISPLAY_CACHE_TTL_SECONDS);
+      await this.writeDisplayCache(key, JSON.stringify(result));
       return result;
     });
   }
@@ -213,7 +215,7 @@ export class ClaimLetterEligibilityService {
     fullExpectedUlbIds?: string[],
   ): Promise<ClaimLetterUlbLevelEligibility> {
     const key = this.getUlbLevelCacheKey(stateId, designYearId, installment);
-    const cached = await this.redis.get(key);
+    const cached = await this.readDisplayCache(key);
     if (cached !== null) {
       return this.narrowUlbLevelEligibility(this.deserializeUlbLevelEligibility(cached), expectedUlbIds);
     }
@@ -222,14 +224,28 @@ export class ClaimLetterEligibilityService {
       const allExpectedUlbIds =
         fullExpectedUlbIds ?? (await this.expectedUlbSetService.resolve(stateId, designYearId)).map((u) => u.ulbId);
       const built = await this.resolveUlbLevelEligibility(stateId, designYearId, installment, allExpectedUlbIds);
-      await this.redis.set(
-        key,
-        this.serializeUlbLevelEligibility(built),
-        ClaimLetterEligibilityService.DISPLAY_CACHE_TTL_SECONDS,
-      );
+      await this.writeDisplayCache(key, this.serializeUlbLevelEligibility(built));
       return built;
     });
     return this.narrowUlbLevelEligibility(full, expectedUlbIds);
+  }
+
+  /** The display cache is only a cache: a Redis error reads as a miss (logged), so the page is computed fresh. */
+  private async readDisplayCache(key: string): Promise<string | null> {
+    try {
+      return await this.redis.get(key);
+    } catch (error) {
+      this.logger.warn(`Claim letter display cache read failed for ${key}: ${(error as Error).message}`);
+      return null;
+    }
+  }
+
+  private async writeDisplayCache(key: string, value: string): Promise<void> {
+    try {
+      await this.redis.set(key, value, ClaimLetterEligibilityService.DISPLAY_CACHE_TTL_SECONDS);
+    } catch (error) {
+      this.logger.warn(`Claim letter display cache write failed for ${key}: ${(error as Error).message}`);
+    }
   }
 
   private shareDisplayBuild<T>(key: string, build: () => Promise<T>): Promise<T> {
@@ -309,6 +325,19 @@ export class ClaimLetterEligibilityService {
       rowEvidenceByFormId: new Map(),
       perCriterion: [],
     };
+  }
+
+  /** A draft's download and signed upload wait while a State-level condition fails, e.g. a State form the SO returned
+   *  with another letter is being corrected (ADR 0009). Fresh, never the display cache. */
+  /** Fresh; 409 naming the failing State forms. Returns the passing gate, so a caller can keep what it passed on. */
+  async assertStateConditionsMet(
+    stateId: string,
+    designYearId: string,
+    installment: 1 | 2,
+  ): Promise<ClaimLetterStateLevelGate> {
+    const gate = await this.evaluateStateLevelGate(stateId, designYearId, installment);
+    if (!gate.passed) throw new ConflictException(stateConditionsBlockMessage(failingStateFormNames(gate.sources)));
+    return gate;
   }
 
   async evaluateStateLevelGate(

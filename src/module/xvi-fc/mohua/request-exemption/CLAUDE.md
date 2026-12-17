@@ -39,6 +39,12 @@ would race past a decision made between its read and the write; `assertUpdateMat
 still pay for the (more expensive) `assertSectionStillEligible` read on a request that's already
 decided.
 
+## Clearing MoHUA's ULB Eligibility page
+
+A decision made on its own, once its transaction commits, drops that State's cached check on MoHUA's ULB Eligibility
+page (`clearMohuaUlbEligibilityCache`, not awaited, best effort; see `mohua/claim-letters/CLAUDE.md`). Called with the
+SO's `session` (a claim letter's approve or return), it leaves that to the SO, which clears after its own commit.
+
 ## `assertSectionStillEligible` branches by formId, not by `doc.ulb`
 
 formId 30/31 (Annual Accounts) and formId 22 (SFC Status) block approval when the real target form

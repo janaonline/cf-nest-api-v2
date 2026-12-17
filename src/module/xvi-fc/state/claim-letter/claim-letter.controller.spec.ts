@@ -154,7 +154,22 @@ describe('ClaimLetterController', () => {
 
   it('POST :claimLetterId/submit delegates to ClaimLetterSubmitService.submit with ip/userAgent', async () => {
     await controller.submit(claimLetterId, { finalPdfSourceKey: 'key-1' }, user, '127.0.0.1', 'jest-agent');
-    expect(submitService['submit']).toHaveBeenCalledWith(claimLetterId, user, 'key-1', '127.0.0.1', 'jest-agent');
+    expect(submitService['submit']).toHaveBeenCalledWith(claimLetterId, user, 'key-1', '127.0.0.1', 'jest-agent', 0);
+    await controller.submit(
+      claimLetterId,
+      { finalPdfSourceKey: 'key-1', confirmedUlbsLeftOut: 2 },
+      user,
+      '127.0.0.1',
+      'jest-agent',
+    );
+    expect(submitService['submit']).toHaveBeenLastCalledWith(
+      claimLetterId,
+      user,
+      'key-1',
+      '127.0.0.1',
+      'jest-agent',
+      2,
+    );
     expect(requiredPermissions('submit')).toEqual([Permission.FINAL_SUBMIT_TO_MOHUA]);
   });
 

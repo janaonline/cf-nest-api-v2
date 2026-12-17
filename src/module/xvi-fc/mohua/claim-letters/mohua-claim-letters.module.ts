@@ -13,9 +13,11 @@ import {
   XviFcEligibilityExemptionSchema,
 } from 'src/schemas/xvi-fc/state/xvi-fc-eligibility-exemption.schema';
 import { OmUlb, OmUlbSchema } from 'src/schemas/xvi-fc/mohua/om-ulb.schema';
+import { Om, OmSchema } from 'src/schemas/xvi-fc/mohua/om.schema';
 import { RequestExemptionMohuaModule } from '../request-exemption/request-exemption-mohua.module';
 import { MohuaClaimLettersController } from './mohua-claim-letters.controller';
 import { MohuaClaimLettersService } from './mohua-claim-letters.service';
+import { MohuaUlbEligibilityService } from './mohua-ulb-eligibility.service';
 
 /** MoHUA-side claim letter screens — read-only, decoupled from the State-side claim-letter module. */
 @Module({
@@ -29,12 +31,13 @@ import { MohuaClaimLettersService } from './mohua-claim-letters.service';
       { name: GrantAllocation.name, schema: GrantAllocationSchema },
       { name: XviFcEligibilityExemption.name, schema: XviFcEligibilityExemptionSchema },
       { name: OmUlb.name, schema: OmUlbSchema },
+      { name: Om.name, schema: OmSchema },
     ]),
     XviFcCommonModule,
     ClaimLetterModule,
     RequestExemptionMohuaModule,
   ],
   controllers: [MohuaClaimLettersController],
-  providers: [MohuaClaimLettersService],
+  providers: [MohuaClaimLettersService, MohuaUlbEligibilityService],
 })
 export class MohuaClaimLettersModule {}

@@ -105,7 +105,8 @@ function getStateLookup() {
   ];
 }
 
-export function getUlbsLookupPipeline(query: DigitizationReportQueryDto) {
+/** `isActive`: only active (default) or only inactive ULBs; undefined = both. */
+export function getUlbsLookupPipeline(query: DigitizationReportQueryDto, isActive: boolean | undefined = true) {
   const stateObjectIds =
     query.stateId && query.stateId.length > 0 ? query.stateId.map((id) => new Types.ObjectId(id)) : undefined;
   const populationRange = buildPopulationMatch(query.populationCategory || '');
@@ -119,7 +120,7 @@ export function getUlbsLookupPipeline(query: DigitizationReportQueryDto) {
         pipeline: [
           {
             $match: {
-              isActive: true,
+              ...(isActive !== undefined && { isActive }),
               isPublish: true,
               ...(stateObjectIds && { state: { $in: stateObjectIds } }),
               ...(query.populationCategory && populationRange),

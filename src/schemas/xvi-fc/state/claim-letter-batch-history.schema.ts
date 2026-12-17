@@ -2,6 +2,10 @@ import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { HydratedDocument, Schema as MongooseSchema, Types } from 'mongoose';
 import { FileInfo, FileInfoSchema } from 'src/schemas/common/file.schema';
 import {
+  CLAIM_LETTER_BATCH_NUMBER_VALIDATE,
+  CLAIM_LETTER_MAX_LETTERS_LIMIT,
+} from 'src/module/xvi-fc/state/claim-letter/constants/claim-letter.constants';
+import {
   ClaimLetterFinalPdf,
   ClaimLetterFinalPdfSchema,
   type ClaimLetterBatchNumber,
@@ -9,9 +13,9 @@ import {
 } from './claim-letter-batch.schema';
 
 /**
- * Brain §16.5's action-source vocabulary. Only 'DIRECT_STATE_REVIEW' is written in V1 (create
- * draft, submit, abandon) — the others are reserved for the future MoHUA-review phase so this
- * schema doesn't need to change when that work lands.
+ * Brain §16.5's action-source vocabulary: 'DIRECT_STATE_REVIEW' (create, submit, abandon), 'DIRECT_MOHUA_REVIEW' (SO
+ * approve), 'CLAIM_LETTER_REJECTION' (SO return) and 'DEPENDENCY_INVALIDATION' (a letter returned with another
+ * letter's State form, ADR 0009). 'CLAIM_LETTER_APPROVAL' is reserved for MoHUA's final step.
  */
 export type ClaimLetterHistoryActionSource =
   | 'DIRECT_STATE_REVIEW'
@@ -42,6 +46,11 @@ export class ClaimLetterRejectedSourceRef {
 
   @Prop({ type: String, required: true })
   remark!: string;
+
+  // The return rejected an exemption request for this form rather than reopening it. Frozen with the return, so the
+  // State's summary doesn't depend on the ULB's SO mark staying as it was; absent on rows written before it existed.
+  @Prop({ type: Boolean, default: undefined })
+  exemption?: boolean;
 }
 
 export const ClaimLetterRejectedSourceRefSchema = SchemaFactory.createForClass(ClaimLetterRejectedSourceRef);
@@ -80,7 +89,13 @@ export class ClaimLetterBatchHistory {
   @Prop({ type: Number, enum: [1, 2], required: true })
   installment!: ClaimLetterInstallment;
 
-  @Prop({ type: Number, enum: [1, 2, 3], required: true })
+  @Prop({
+    type: Number,
+    min: 1,
+    max: CLAIM_LETTER_MAX_LETTERS_LIMIT,
+    validate: CLAIM_LETTER_BATCH_NUMBER_VALIDATE,
+    required: true,
+  })
   batchNumber!: ClaimLetterBatchNumber;
 
   @Prop({ type: Number, required: true })
@@ -115,6 +130,11 @@ export class ClaimLetterBatchHistory {
   // Set only on the submit transition.
   @Prop({ type: ClaimLetterSubmittedFilesSchema, default: null })
   submittedFiles?: ClaimLetterSubmittedFiles | null;
+
+  // Submit only, with the last-letter rule off: the ULBs in no letter the State confirmed leaving out (ADR 0010).
+  // No default, so other rows don't carry an empty array.
+  @Prop({ type: [MongooseSchema.Types.ObjectId], ref: 'Ulb', default: undefined })
+  ulbsLeftOut?: Types.ObjectId[];
 
   @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'User', required: true })
   changedBy!: Types.ObjectId;
