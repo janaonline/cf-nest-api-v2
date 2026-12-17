@@ -39,7 +39,7 @@ describe('UlbFormWorkflowService', () => {
 
   let raw: Record<string, unknown>;
   let model: Record<string, jest.Mock>;
-  let adapter: UlbFormWorkflowAdapter & { writeLogs: jest.Mock; latestLog: jest.Mock; pickableDocIds: jest.Mock };
+  let adapter: UlbFormWorkflowAdapter & { writeLogs: jest.Mock; historyLogs: jest.Mock; pickableDocIds: jest.Mock };
   let undoGuard: { touchClaimUndoGuard: jest.Mock };
   let claimLocks: { find: jest.Mock; lockYears: jest.Mock };
   let redis: Record<string, jest.Mock>;
@@ -92,7 +92,7 @@ describe('UlbFormWorkflowService', () => {
       yearFilter: (y: Types.ObjectId) => ({ design_year: y }),
       lockYearOf: (r: UlbFormRecord) => r.yearId,
       pickableDocIds: jest.fn().mockResolvedValue(['balance-sheet', 'auditors-report']),
-      latestLog: jest.fn().mockResolvedValue(null),
+      historyLogs: jest.fn().mockResolvedValue([]),
       writeLogs: jest.fn().mockResolvedValue(undefined),
     };
     undoGuard = { touchClaimUndoGuard: jest.fn().mockResolvedValue(undefined) };
@@ -275,12 +275,12 @@ describe('UlbFormWorkflowService', () => {
         ],
         ...extra,
       };
-      adapter.latestLog.mockResolvedValue({ actorStage: 'PMU', toStatus: FORM_STATUS.RETURNED_BY_PMU });
+      adapter.historyLogs.mockResolvedValue([{ actorStage: 'PMU', toStatus: FORM_STATUS.RETURNED_BY_PMU }]);
     };
 
     it("refuses when the form's latest decision isn't PMU's", async () => {
       raw['form_status_id'] = FORM_STATUS.UNDER_REVIEW_BY_SO;
-      adapter.latestLog.mockResolvedValue({ actorStage: 'MOHUA', toStatus: FORM_STATUS.UNDER_REVIEW_BY_SO });
+      adapter.historyLogs.mockResolvedValue([{ actorStage: 'MOHUA', toStatus: FORM_STATUS.UNDER_REVIEW_BY_SO }]);
       await expect(service.run(adapter, id(), 'pmuUndo', {}, actor)).rejects.toThrow(/not decided by PMU/);
     });
 
@@ -358,7 +358,7 @@ describe('UlbFormWorkflowService', () => {
 
     it('undoes an approval (15 -> 8) without touching documents', async () => {
       raw['form_status_id'] = FORM_STATUS.UNDER_REVIEW_BY_SO;
-      adapter.latestLog.mockResolvedValue({ actorStage: 'PMU', toStatus: FORM_STATUS.UNDER_REVIEW_BY_SO });
+      adapter.historyLogs.mockResolvedValue([{ actorStage: 'PMU', toStatus: FORM_STATUS.UNDER_REVIEW_BY_SO }]);
 
       await service.run(adapter, id(), 'pmuUndo', {}, actor);
 

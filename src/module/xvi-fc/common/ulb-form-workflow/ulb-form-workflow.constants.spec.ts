@@ -4,8 +4,10 @@ import {
   decisionActor,
   getUlbAudienceStatusLabel,
   logActorFor,
+  logStageFor,
   pmuReturnInfo,
   statusLabelFor,
+  ulbFormStatusLabelFor,
 } from './ulb-form-workflow.constants';
 
 describe('ULB form workflow masking (S7)', () => {
@@ -48,5 +50,19 @@ describe('ULB form workflow masking (S7)', () => {
     });
     expect(pmuReturnInfo(FORM_STATUS.IN_PROGRESS, decision)).toBeNull();
     expect(pmuReturnInfo(FORM_STATUS.RETURNED_BY_PMU, null)).toBeNull();
+  });
+
+  it('words a status for the viewer: PMU stages for national viewers, MoHUA for ULB and State users', () => {
+    expect(ulbFormStatusLabelFor({ scope: Scope.PMU }, FORM_STATUS.RETURNED_BY_PMU)).toBe('Returned by PMU');
+    expect(ulbFormStatusLabelFor({ scope: Scope.ADMIN }, FORM_STATUS.UNDER_REVIEW_BY_SO)).toBe('Approved by PMU');
+    expect(ulbFormStatusLabelFor({ scope: Scope.STATE }, FORM_STATUS.RETURNED_BY_PMU)).toBe('Returned by MoHUA');
+    expect(ulbFormStatusLabelFor({ scope: Scope.ULB }, FORM_STATUS.UNDER_REVIEW_BY_SO)).toBe('Under Review by MoHUA');
+  });
+
+  it('shows a PMU log stage as MoHUA to ULB and State users only', () => {
+    expect(logStageFor({ scope: Scope.ULB }, 'PMU')).toBe('MOHUA');
+    expect(logStageFor({ scope: Scope.STATE }, 'PMU')).toBe('MOHUA');
+    expect(logStageFor({ scope: Scope.MOHUA }, 'PMU')).toBe('PMU');
+    expect(logStageFor({ scope: Scope.STATE }, 'ULB')).toBe('ULB');
   });
 });

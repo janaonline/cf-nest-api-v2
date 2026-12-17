@@ -7,11 +7,7 @@ import { toObjectIdString } from 'src/common/utils/objectid.util';
 import type { AuthUser } from 'src/module/auth/auth-user.interface';
 import { Permission, Scope } from 'src/module/auth/enum/roles-xvi-fc.enum';
 import { getEffectivePermissions } from 'src/module/auth/permissions.map';
-import {
-  getNationalUlbStatusLabel,
-  getUlbAudienceStatusLabel,
-  seesPmu,
-} from 'src/module/xvi-fc/common/ulb-form-workflow/ulb-form-workflow.constants';
+import { ulbFormStatusLabelFor } from 'src/module/xvi-fc/common/ulb-form-workflow/ulb-form-workflow.constants';
 import { resolveStateScopeFilter } from 'src/module/xvi-fc/common/utils/xvi-fc-scope-filter.util';
 import { UlbEligibilityService } from 'src/module/ulb-eligibility/ulb-eligibility.service';
 import { State, type StateDocument } from 'src/schemas/state.schema';
@@ -365,7 +361,7 @@ export class StateDashboardService {
       'Detailed Utilisation Report',
     ];
     // State users never see PMU or the SO: 14/15 read as MoHUA, as on their screens.
-    const labelOf = seesPmu(user) ? getNationalUlbStatusLabel : getUlbAudienceStatusLabel;
+    const labelOf = (status: number) => ulbFormStatusLabelFor(user, status);
     const rows = ulbs.map((ulb) => {
       const id = ulb._id.toString();
       return [

@@ -388,7 +388,7 @@ export class UlbFormWorkflowService {
     }
     if (action !== 'pmuUndo') return null;
 
-    const latest = await adapter.latestLog(record, session);
+    const [latest] = await adapter.historyLogs(record, { limit: 1 }, session);
     if (latest?.actorStage !== 'PMU' || latest.toStatus !== record.status) {
       return 'This form was not decided by PMU, so there is no PMU decision to undo.';
     }

@@ -1,4 +1,4 @@
-import type { ClientSession, Model, Types } from 'mongoose';
+import type { ClientSession, FilterQuery, Model, Types } from 'mongoose';
 import type { AuthUser } from 'src/module/auth/auth-user.interface';
 import type { DecisionRecord } from '../utils/xvi-fc-decision.util';
 
@@ -58,6 +58,24 @@ export interface UlbFormLogEntry {
   documents?: { docId: string; decision?: 'APPROVED' | 'RETURNED'; comment?: string; filePath?: string }[];
 }
 
+/** One log row, the same shape whatever the form's log collection. */
+export interface UlbFormHistoryLog {
+  _id: Types.ObjectId;
+  toStatus: number;
+  actorStage: string;
+  action: string;
+  note: string | null;
+  createdAt: Date;
+}
+
+export interface UlbFormHistoryQuery {
+  limit: number;
+  /** Rows older than a cursor (`olderThanCursor(cursor, 'createdAt')`). */
+  olderThan?: FilterQuery<unknown>;
+  /** Leaves out each undo's marker row (status 10); the row after it is the undo itself. */
+  skipUndoMarkers?: boolean;
+}
+
 export interface UlbFormActor {
   user: AuthUser;
   name: string | null;
@@ -90,8 +108,8 @@ export interface UlbFormWorkflowAdapter {
   pickableDocIds(record: UlbFormRecord): Promise<string[] | null>;
   /** Reason to refuse undoing a PMU return, or null. */
   pmuUndoBlockReason?(record: UlbFormRecord, session?: ClientSession): Promise<string | null>;
-  /** The form's latest log row, newest first. */
-  latestLog(record: UlbFormRecord, session?: ClientSession): Promise<{ actorStage: string; toStatus: number } | null>;
+  /** The form's log rows, newest first. */
+  historyLogs(record: UlbFormRecord, query: UlbFormHistoryQuery, session?: ClientSession): Promise<UlbFormHistoryLog[]>;
   writeLogs(items: { record: UlbFormRecord; entries: UlbFormLogEntry[] }[], session: ClientSession): Promise<void>;
 }
 

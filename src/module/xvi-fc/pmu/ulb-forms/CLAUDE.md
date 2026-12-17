@@ -26,3 +26,6 @@ Portal Admin can view but not decide (the admin reviewer bypass of the State-for
   after it are skipped. Throttled to 10 a minute.
 
 A form whose gate doesn't include 15 gets 409 `PMU_REVIEW_OFF_MESSAGE` on every POST.
+
+The worklist's status pill opens the form's status history from the shared `GET xvi-fc/form-history/ulb/:formId/:id`
+(`common/form-history`), not a PMU route, so other roles' pages can use it too.

@@ -13,6 +13,7 @@ import {
   type ExemptionResolverService,
 } from '../../common/services/exemption-resolver.service';
 import type {
+  UlbFormHistoryQuery,
   UlbFormLogEntry,
   UlbFormRecord,
   UlbFormWorkflowAdapter,
@@ -105,14 +106,33 @@ export class AnnualAccountWorkflowAdapter implements UlbFormWorkflowAdapter {
       : null;
   }
 
-  async latestLog(record: UlbFormRecord, session?: ClientSession) {
-    const row = await this.logModel
-      .findOne({ ulb: record.ulb, designYear: record.yearId, section: this.section }, { actorStage: 1, toStatus: 1 })
+  async historyLogs(
+    record: UlbFormRecord,
+    { limit, olderThan, skipUndoMarkers }: UlbFormHistoryQuery,
+    session?: ClientSession,
+  ) {
+    const rows = await this.logModel
+      .find(
+        {
+          ...{ ulb: record.ulb, designYear: record.yearId, section: this.section },
+          ...(skipUndoMarkers && { toStatus: { $ne: AnnualAccountFormStatus.UNDO } }),
+          ...olderThan,
+        },
+        { toStatus: 1, actorStage: 1, action: 1, note: 1, createdAt: 1 },
+      )
       .sort({ createdAt: -1, _id: -1 })
+      .limit(limit)
       .session(session ?? null)
       .lean()
       .exec();
-    return row ? { actorStage: row.actorStage, toStatus: FORM_STATUS_ID[row.toStatus] } : null;
+    return rows.map((row) => ({
+      _id: row._id,
+      toStatus: FORM_STATUS_ID[row.toStatus],
+      actorStage: row.actorStage,
+      action: row.action,
+      note: row.note ?? null,
+      createdAt: (row as unknown as { createdAt: Date }).createdAt,
+    }));
   }
 
   async writeLogs(items: { record: UlbFormRecord; entries: UlbFormLogEntry[] }[], session: ClientSession) {

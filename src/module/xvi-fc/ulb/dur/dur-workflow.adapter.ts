@@ -1,11 +1,12 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import type { ClientSession, Model, Types } from 'mongoose';
-import { getFormStatusLabel } from 'src/common/constants/form-status.constants';
+import { FORM_STATUS, getFormStatusLabel } from 'src/common/constants/form-status.constants';
 import { XviFcDur, type XviFcDurDocument } from 'src/schemas/xvi-fc/dur.schema';
 import { XviFcDurFormLog, type XviFcDurFormLogDocument } from 'src/schemas/xvi-fc/dur-form-log.schema';
 import { getUlbAudienceStatusLabel } from '../../common/ulb-form-workflow/ulb-form-workflow.constants';
 import type {
+  UlbFormHistoryQuery,
   UlbFormLogEntry,
   UlbFormRecord,
   UlbFormWorkflowAdapter,
@@ -51,14 +52,33 @@ export class DurWorkflowAdapter implements UlbFormWorkflowAdapter {
     return Promise.resolve(null);
   }
 
-  async latestLog(record: UlbFormRecord, session?: ClientSession) {
-    const row = await this.logModel
-      .findOne({ durId: record._id }, { actorStage: 1, toStatus: 1 })
+  async historyLogs(
+    record: UlbFormRecord,
+    { limit, olderThan, skipUndoMarkers }: UlbFormHistoryQuery,
+    session?: ClientSession,
+  ) {
+    const rows = await this.logModel
+      .find(
+        {
+          ...{ durId: record._id },
+          ...(skipUndoMarkers && { toStatus: { $ne: FORM_STATUS.UNDO } }),
+          ...olderThan,
+        },
+        { toStatus: 1, actorStage: 1, action: 1, note: 1, createdAt: 1 },
+      )
       .sort({ createdAt: -1, _id: -1 })
+      .limit(limit)
       .session(session ?? null)
       .lean()
       .exec();
-    return row ? { actorStage: row.actorStage, toStatus: row.toStatus } : null;
+    return rows.map((row) => ({
+      _id: row._id,
+      toStatus: row.toStatus,
+      actorStage: row.actorStage,
+      action: row.action,
+      note: row.note ?? null,
+      createdAt: (row as unknown as { createdAt: Date }).createdAt,
+    }));
   }
 
   async writeLogs(items: { record: UlbFormRecord; entries: UlbFormLogEntry[] }[], session: ClientSession) {

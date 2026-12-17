@@ -171,7 +171,9 @@ src/
 │   │                    # PMU (read-only monitoring) and ADMIN; draft, generate, edits and the signed upload are MoHUA's. The SO's approve copies
 │   │                    # the letter's ULBs into xvifc_om_ulbs; rows A-K come from the claim letter's own document — see mohua/om/CLAUDE.md)
 │   ├── pmu/ulb-forms/   # PMU review of ULB forms (AFS/PFS/PFMS/DUR): approve 8 -> 15, return 8 -> 14, undo, bulk approve;
-│   │                    # shown to ULB/State users as MoHUA. Writes go through common/ulb-form-workflow (per-form adapters).
+│   │                    # shown to ULB/State users as MoHUA. Writes go through common/ulb-form-workflow (per-form adapters,
+│   │                    # registered once in its UlbFormWorkflowAdaptersModule). A ULB form's status history is the shared
+│   │                    # GET xvi-fc/form-history/ulb/:formId/:id (common/form-history, any role, scoped).
 │   │                    # See pmu/ulb-forms/CLAUDE.md and its ADR 0001
 │   ├── admin/form-actions/ # Portal Admin (ADMIN scope only) actions on ULB forms, driven by `formjsons.adminWorkflow`
 │   │                    # (read + validated by common/admin-workflow) and bounded by a per-form adapter. SLB only today: "Return to ULB"

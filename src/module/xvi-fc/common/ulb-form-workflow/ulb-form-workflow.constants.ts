@@ -46,16 +46,24 @@ export function seesPmu(user: Pick<AuthUser, 'scope'>): boolean {
   return user.scope === Scope.ADMIN || isNationalDashboardScope(user);
 }
 
-/** One ULB-form log row's actor as `user` may see it: ULB and State users read PMU as MoHUA, with no role. */
+/** A ULB form status as `user` may read it: PMU's stages for national viewers, MoHUA wording for ULB and State users. */
+export function ulbFormStatusLabelFor(user: Pick<AuthUser, 'scope'>, status: number): string {
+  return seesPmu(user) ? getNationalUlbStatusLabel(status) : getUlbAudienceStatusLabel(status);
+}
+
+/** One ULB-form log row's stage as `user` may see it: ULB and State users read PMU as MoHUA. */
+export function logStageFor<S extends string>(user: Pick<AuthUser, 'scope'>, actorStage: S): S | 'MOHUA' {
+  return seesPmu(user) || actorStage !== 'PMU' ? actorStage : 'MOHUA';
+}
+
+/** One ULB-form log row's actor as `user` may see it: a PMU actor shown as MoHUA loses its role. */
 export function logActorFor<S extends string>(
   user: Pick<AuthUser, 'scope'>,
   actorStage: S,
   role: string,
 ): { actorStage: S | 'MOHUA'; actorRole: string | null } {
-  if (seesPmu(user) || actorStage !== 'PMU') {
-    return { actorStage, actorRole: role };
-  }
-  return { actorStage: 'MOHUA', actorRole: null };
+  const stage = logStageFor(user, actorStage);
+  return { actorStage: stage, actorRole: stage === actorStage ? role : null };
 }
 
 /** A stored status label as `user` may see it (Bank/DUR logs keep the real one). */
