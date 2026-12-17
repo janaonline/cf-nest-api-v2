@@ -6,7 +6,7 @@ import { UserInfo, UserInfoSchema } from 'src/schemas/xvi-fc/annual-account.sche
 export type XviFcBankAccountFormLogDocument = HydratedDocument<XviFcBankAccountFormLog>;
 
 export type BankAccountFormLogAction = 'SUBMITTED' | 'APPROVED' | 'RETURNED' | 'UNDO';
-export type BankAccountFormLogActorStage = 'ULB' | 'STATE' | 'MOHUA';
+export type BankAccountFormLogActorStage = 'ULB' | 'STATE' | 'PMU' | 'MOHUA';
 
 /**
  * Append-only audit trail for bank account (PFMS) form events — one row per event
@@ -45,6 +45,8 @@ export class XviFcBankAccountFormLog {
       FORM_STATUS.APPROVED_BY_STATE,
       FORM_STATUS.AWAITING_CLAIM_LETTER,
       FORM_STATUS.UNDO,
+      FORM_STATUS.RETURNED_BY_PMU,
+      FORM_STATUS.UNDER_REVIEW_BY_SO,
       FORM_STATUS.RETURNED_BY_SO,
     ],
     required: true,
@@ -55,7 +57,7 @@ export class XviFcBankAccountFormLog {
   @Prop({ type: String, required: true })
   toStatusLabel!: string;
 
-  @Prop({ type: String, enum: ['ULB', 'STATE', 'MOHUA'], required: true })
+  @Prop({ type: String, enum: ['ULB', 'STATE', 'PMU', 'MOHUA'], required: true })
   actorStage!: BankAccountFormLogActorStage;
 
   @Prop({ type: UserInfoSchema, required: true })

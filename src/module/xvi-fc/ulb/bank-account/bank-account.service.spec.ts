@@ -24,7 +24,7 @@ function q<T>(value: T) {
 
 describe('BankAccountService scope enforcement', () => {
   let service: BankAccountService;
-  let bankAccountModel: { findOne: jest.Mock; findOneAndUpdate: jest.Mock };
+  let bankAccountModel: { findOne: jest.Mock; findOneAndUpdate: jest.Mock; findById: jest.Mock };
   let formLogModel: { create: jest.Mock };
   let ulbModel: { findById: jest.Mock; aggregate: jest.Mock };
   let userModel: { findById: jest.Mock };
@@ -34,6 +34,7 @@ describe('BankAccountService scope enforcement', () => {
   let formJsonService: { findActiveByDesignYearAndFormId: jest.Mock };
   let formJsonConfigService: { findByFormId: jest.Mock };
   let formReturnedNotification: { notifyReturned: jest.Mock };
+  let workflow: { run: jest.Mock; load: jest.Mock; refusal: jest.Mock };
   const originalEncryptionKey = process.env.BANK_ACCOUNT_ENCRYPTION_KEY;
   const originalHashSecret = process.env.BANK_ACCOUNT_HASH_SECRET;
 
@@ -90,8 +91,10 @@ describe('BankAccountService scope enforcement', () => {
     process.env.BANK_ACCOUNT_HASH_SECRET = 'test-bank-account-hash-secret';
 
     bankAccountModel = {
-      findOne: jest.fn(),
+      // Default: no record yet, so a submit is a first submit.
+      findOne: jest.fn(() => q(null)),
       findOneAndUpdate: jest.fn(),
+      findById: jest.fn(() => q(null)),
     };
     formLogModel = {
       create: jest.fn().mockResolvedValue({}),
@@ -123,6 +126,7 @@ describe('BankAccountService scope enforcement', () => {
     formReturnedNotification = {
       notifyReturned: jest.fn().mockResolvedValue(undefined),
     };
+    workflow = { run: jest.fn(), load: jest.fn().mockResolvedValue(null), refusal: jest.fn().mockResolvedValue(null) };
     service = new BankAccountService(
       bankAccountModel as never,
       formLogModel as never,
@@ -134,6 +138,8 @@ describe('BankAccountService scope enforcement', () => {
       formJsonService as never,
       formJsonConfigService as never,
       formReturnedNotification as never,
+      workflow as never,
+      {} as never,
     );
 
     // Default Razorpay IFSC lookup used by submitBankAccount()'s verifyIfscCode() — matches
@@ -484,7 +490,13 @@ describe('BankAccountService scope enforcement', () => {
     it('allows resubmission for the same design year when submissionScope is ONCE_EVER', async () => {
       const dto = makeSubmitDto();
       formJsonConfigService.findByFormId.mockResolvedValue({ formId: 33, submissionScope: 'ONCE_EVER' });
-      bankAccountModel.findOne.mockReturnValue(q({ designYear: new Types.ObjectId(dto.designYearId) }));
+      bankAccountModel.findOne.mockReturnValue(
+        q({
+          _id: new Types.ObjectId(),
+          designYear: new Types.ObjectId(dto.designYearId),
+          currentFormStatus: FORM_STATUS.RETURNED_BY_STATE,
+        }),
+      );
       bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) => q({ _id: new Types.ObjectId(), ...update.$set }));
       const user = makeUser({ role: UserRole.ADMIN, scope: Scope.ADMIN, accessLevel: AccessLevel.ADMIN });
 
@@ -513,8 +525,55 @@ describe('BankAccountService scope enforcement', () => {
 
       await service.submitBankAccount(dto, user);
 
-      expect(bankAccountModel.findOne).not.toHaveBeenCalled();
+      // Only the status read for this year, never the {ulb}-only cross-year lookup.
+      expect(bankAccountModel.findOne).toHaveBeenCalledTimes(1);
+      expect(bankAccountModel.findOne.mock.calls[0][0]).toEqual({
+        ulb: new Types.ObjectId(dto.ulbId),
+        designYear: new Types.ObjectId(dto.designYearId),
+      });
       expect(bankAccountModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([FORM_STATUS.APPROVED_BY_STATE, FORM_STATUS.UNDER_REVIEW_BY_SO, FORM_STATUS.UNDER_REVIEW_BY_MOHUA])(
+      'refuses a resubmit over a decided form (status %i) and writes nothing',
+      async (status) => {
+        const dto = makeSubmitDto();
+        bankAccountModel.findOne.mockReturnValue(q({ _id: new Types.ObjectId(), currentFormStatus: status }));
+        const user = makeUser({ role: UserRole.ADMIN, scope: Scope.ADMIN, accessLevel: AccessLevel.ADMIN });
+
+        await expect(service.submitBankAccount(dto, user)).rejects.toThrow(ConflictException);
+        expect(bankAccountModel.findOneAndUpdate).not.toHaveBeenCalled();
+      },
+    );
+
+    it('words the refusal for the ULB (never the SO), and a stale State decide is a 409 (not a logout 403)', async () => {
+      const id = new Types.ObjectId();
+      bankAccountModel.findOne.mockReturnValue(q({ _id: id, currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_SO }));
+      bankAccountModel.findById.mockReturnValue(
+        q({ _id: id, ulb: new Types.ObjectId(), currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_SO }),
+      );
+      const user = makeUser({ role: UserRole.ADMIN, scope: Scope.ADMIN, accessLevel: AccessLevel.ADMIN });
+
+      await expect(service.submitBankAccount(makeSubmitDto(), user)).rejects.toThrow(
+        'while its status is Under Review by MoHUA.',
+      );
+      const decide = service.decideBankAccount(String(id), { decision: 'APPROVED' } as never, user);
+      await expect(decide).rejects.toBeInstanceOf(ConflictException);
+      await expect(decide).rejects.toThrow('while its status is Under Review by MoHUA.');
+    });
+
+    it('pins a resubmit at 14 to that status, without upsert, and 409s when it moved meanwhile', async () => {
+      const dto = makeSubmitDto();
+      const existingId = new Types.ObjectId();
+      bankAccountModel.findOne.mockReturnValue(q({ _id: existingId, currentFormStatus: FORM_STATUS.RETURNED_BY_PMU }));
+      bankAccountModel.findOneAndUpdate.mockReturnValue(q(null));
+      const user = makeUser({ role: UserRole.ADMIN, scope: Scope.ADMIN, accessLevel: AccessLevel.ADMIN });
+
+      await expect(service.submitBankAccount(dto, user)).rejects.toThrow(ConflictException);
+      const [filter, , options] = bankAccountModel.findOneAndUpdate.mock.calls[0];
+      expect(filter).toEqual({ _id: existingId, currentFormStatus: FORM_STATUS.RETURNED_BY_PMU });
+      expect(options).toMatchObject({ upsert: false });
+      expect(formLogModel.create).not.toHaveBeenCalled();
     });
 
     it('denormalizes submissionScope onto the upserted document, for the {ulb} partial unique index to key off', async () => {

@@ -1959,6 +1959,35 @@ describe('StateDashboardService', () => {
       ]);
     });
 
+    it("shows the State PMU's 14/15 as MoHUA, the wording on its own screens", async () => {
+      annualAccountModel.find.mockReturnValue(
+        queryResult([
+          { ulb: ulbA, sectionType: 'audited', form_status_id: FORM_STATUS.RETURNED_BY_PMU },
+          { ulb: ulbA, sectionType: 'unaudited', form_status_id: FORM_STATUS.UNDER_REVIEW_BY_SO },
+        ]),
+      );
+      bankAccountModel.find.mockReturnValue(
+        queryResult([{ ulb: ulbA, currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_SO }]),
+      );
+      slbFormModel.find.mockReturnValue(queryResult([]));
+      durModel.find.mockReturnValue(queryResult([{ ulb: ulbA, currentFormStatus: FORM_STATUS.RETURNED_BY_PMU }]));
+
+      const { buffer } = await service.exportAllFormsCsv({ designYearId: yearId }, makeUser({ xviFcSubrole: 'admin' }));
+
+      const workbook = new ExcelJS.Workbook();
+      await workbook.xlsx.load(buffer as unknown as Buffer);
+      const row = (workbook.getWorksheet('ULB Submissions')!.getRow(7).values as unknown[]).slice(1);
+      expect(row).toEqual([
+        'Achalpur Municipal Council',
+        '802685',
+        'Returned by MoHUA',
+        'Under Review by MoHUA',
+        'Under Review by MoHUA',
+        'Not Started',
+        'Returned by MoHUA',
+      ]);
+    });
+
     it("scopes the ULB list to the requesting STATE user's own state", async () => {
       annualAccountModel.find.mockReturnValue(queryResult([]));
       bankAccountModel.find.mockReturnValue(queryResult([]));

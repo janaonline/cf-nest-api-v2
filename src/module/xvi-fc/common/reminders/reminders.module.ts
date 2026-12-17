@@ -1,5 +1,6 @@
 import { Logger, Module, OnModuleInit } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
+import { FormJsonModule } from 'src/master/form-json/form-json.module';
 import { EmailQueueModule } from 'src/core/queue/email-queue/email-queue.module';
 import { EmailTemplatesModule } from 'src/admin/email-templates/email-templates.module';
 import { EmailTemplate, EmailTemplateSchema } from 'src/schemas/email-template.schema';
@@ -23,6 +24,7 @@ import { RemindersController } from './reminders.controller';
  */
 @Module({
   imports: [
+    FormJsonModule,
     MongooseModule.forFeature([
       { name: XviFcAnnualAccount.name, schema: XviFcAnnualAccountSchema },
       { name: XviFcBankAccount.name, schema: XviFcBankAccountSchema },

@@ -64,6 +64,7 @@ import { SfcStatusPmuReviewModule } from './pmu/sfc-status/sfc-status-pmu-review
 import { GtcPmuReviewModule } from './pmu/gtc/gtc-pmu-review.module';
 import { DevolutionFormulaPmuReviewModule } from './pmu/devolution-formula/devolution-formula-pmu-review.module';
 import { PmuUndoModule } from './pmu/undo/pmu-undo.module';
+import { UlbFormsPmuModule } from './pmu/ulb-forms/ulb-forms-pmu.module';
 import { StateDashboardModule } from './state/dashboard/state-dashboard.module';
 import { StateNotificationsModule } from './state/notifications/state-notifications.module';
 import { SlbModule } from './ulb/slb/slb.module';
@@ -123,6 +124,7 @@ import { AdminWorkflowModule } from './common/admin-workflow/admin-workflow.modu
     GtcPmuReviewModule,
     DevolutionFormulaPmuReviewModule,
     PmuUndoModule,
+    UlbFormsPmuModule,
     StateDashboardModule,
     StateNotificationsModule,
     SlbModule,

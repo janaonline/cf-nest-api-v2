@@ -4,6 +4,7 @@ import { FORM_STATUS } from 'src/common/constants/form-status.constants';
 import { Scope } from 'src/module/auth/enum/roles-xvi-fc.enum';
 import type { AuthUser } from 'src/module/auth/auth-user.interface';
 import { DUR_FORM_ID } from './constants/dur-form.constants';
+import { ULB_EDITABLE_STATUS_IDS } from 'src/module/xvi-fc/common/utils/xvi-fc-form-status-access.util';
 
 /** Mimics a Mongoose query chain — `.select()`/`.lean()` are no-ops, `.exec()` resolves the value. */
 function mockQuery<T>(result: T) {
@@ -36,6 +37,8 @@ describe('DurService', () => {
   let mockS3Service: { headObject: jest.Mock; getPdfBufferFromS3: jest.Mock; getPdfPageCountFromBuffer: jest.Mock };
   let mockDurQueue: { add: jest.Mock };
   let mockUlbEligibilityService: { assertUlbEligibleForGrantCycle: jest.Mock; getIneligibleUlbTypeIds: jest.Mock };
+  let mockWorkflow: { run: jest.Mock; load: jest.Mock; refusal: jest.Mock };
+  const mockWorkflowAdapter = { formId: DUR_FORM_ID };
 
   const ulbId = '507f1f77bcf86cd799439001';
   const stateId = '507f1f77bcf86cd799439002';
@@ -102,6 +105,11 @@ describe('DurService', () => {
       getIneligibleUlbTypeIds: jest.fn().mockResolvedValue([]),
     };
 
+    mockWorkflow = {
+      run: jest.fn().mockResolvedValue({ toStatus: FORM_STATUS.UNDER_REVIEW_BY_STATE }),
+      load: jest.fn().mockResolvedValue(null),
+      refusal: jest.fn().mockResolvedValue(null),
+    };
     service = new DurService(
       mockDurModel as any,
       mockFormLogModel as any,
@@ -118,6 +126,8 @@ describe('DurService', () => {
       { signFileUrl: jest.fn().mockReturnValue('https://signed.example.com/file.pdf') } as any,
       mockYearAccessService as any,
       mockExemptionResolverService as any,
+      mockWorkflow as any,
+      mockWorkflowAdapter as any,
     );
   });
 
@@ -247,6 +257,7 @@ describe('DurService', () => {
       expect(mockDurModel.updateOne).toHaveBeenCalledWith(
         {
           _id: durId,
+          currentFormStatus: { $in: ULB_EDITABLE_STATUS_IDS },
           documents: { $elemMatch: { docId: 'tiedGrant', 'currentUpload.uploadId': null, processingStatus: null } },
         },
         expect.anything(),
@@ -434,9 +445,19 @@ describe('DurService', () => {
       );
     });
 
+    it('answers a stale page with 409 (not 403, which logs out) and never names PMU or the SO', async () => {
+      mockDurModel.findById.mockReturnValue(
+        mockQuery({ ...baseDur, currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_SO }),
+      );
+
+      const attempt = service.decideDur(durId, { decision: 'APPROVED' }, stateUser);
+      await expect(attempt).rejects.toBeInstanceOf(ConflictException);
+      await expect(attempt).rejects.toThrow('while its status is Under Review by MoHUA.');
+    });
+
     it('approves the form, writes stateDecision + log, and sends no return notification', async () => {
       mockDurModel.findById.mockReturnValue(mockQuery(baseDur));
-      mockDurModel.findByIdAndUpdate.mockReturnValue(
+      mockDurModel.findOneAndUpdate.mockReturnValue(
         mockQuery({
           _id: durId,
           currentFormStatus: FORM_STATUS.APPROVED_BY_STATE,
@@ -446,8 +467,8 @@ describe('DurService', () => {
 
       const result = await service.decideDur(durId, { decision: 'APPROVED' }, stateUser);
 
-      expect(mockDurModel.findByIdAndUpdate).toHaveBeenCalledWith(
-        durId,
+      expect(mockDurModel.findOneAndUpdate).toHaveBeenCalledWith(
+        { _id: durId, currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_STATE },
         expect.objectContaining({
           $set: expect.objectContaining({ currentFormStatus: FORM_STATUS.APPROVED_BY_STATE }),
         }),
@@ -462,7 +483,7 @@ describe('DurService', () => {
 
     it('returns the form and fires the return notification', async () => {
       mockDurModel.findById.mockReturnValue(mockQuery(baseDur));
-      mockDurModel.findByIdAndUpdate.mockReturnValue(
+      mockDurModel.findOneAndUpdate.mockReturnValue(
         mockQuery({
           _id: durId,
           currentFormStatus: FORM_STATUS.RETURNED_BY_STATE,
@@ -482,6 +503,16 @@ describe('DurService', () => {
   });
 
   describe('undoDurApproval', () => {
+    it('answers 409, in MoHUA wording, when PMU acted after the page loaded (a 403 would log the user out)', async () => {
+      mockDurModel.findById.mockReturnValue(
+        mockQuery({ ...baseDur, currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_SO }),
+      );
+
+      const result = service.undoDurApproval(durId, stateUser);
+      await expect(result).rejects.toBeInstanceOf(ConflictException);
+      await expect(result).rejects.toThrow(/while its status is Under Review by MoHUA/);
+    });
+
     it('rejects undo when the form is not APPROVED_BY_STATE', async () => {
       mockDurModel.findById.mockReturnValue(
         mockQuery({ ...baseDur, currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_STATE }),
@@ -492,43 +523,37 @@ describe('DurService', () => {
       );
     });
 
-    it('resets the form to UNDER_REVIEW_BY_STATE, clears stateDecision, and writes two log entries', async () => {
+    it('undoes through the workflow engine, pinned on Approved by State', async () => {
       mockDurModel.findById.mockReturnValue(
         mockQuery({ ...baseDur, currentFormStatus: FORM_STATUS.APPROVED_BY_STATE }),
       );
-      mockDurModel.findByIdAndUpdate.mockReturnValue(
-        mockQuery({
-          _id: durId,
-          currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_STATE,
-          currentFormStatusLabel: 'Under Review By State',
-        }),
-      );
 
-      await service.undoDurApproval(durId, stateUser);
+      const result = await service.undoDurApproval(durId, stateUser);
 
-      expect(mockDurModel.findByIdAndUpdate).toHaveBeenCalledWith(
+      expect(mockWorkflow.run).toHaveBeenCalledWith(
+        mockWorkflowAdapter,
         durId,
-        expect.objectContaining({
-          $set: expect.objectContaining({ stateDecision: null, currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_STATE }),
-        }),
-        { new: true },
+        'stateUndo',
+        { expectedStatus: FORM_STATUS.APPROVED_BY_STATE },
+        expect.objectContaining({ user: stateUser }),
       );
-      expect(mockFormLogModel.create).toHaveBeenCalledTimes(2);
-      expect(mockFormLogModel.create).toHaveBeenNthCalledWith(
-        1,
-        expect.objectContaining({ toStatus: FORM_STATUS.UNDO }),
+      expect(result.data).toMatchObject({ currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_STATE });
+    });
+
+    it('passes on the engine refusal, e.g. the ULB is in a claim letter', async () => {
+      mockDurModel.findById.mockReturnValue(
+        mockQuery({ ...baseDur, currentFormStatus: FORM_STATUS.APPROVED_BY_STATE }),
       );
-      expect(mockFormLogModel.create).toHaveBeenNthCalledWith(
-        2,
-        expect.objectContaining({ toStatus: FORM_STATUS.UNDER_REVIEW_BY_STATE }),
-      );
+      mockWorkflow.run.mockRejectedValue(new ConflictException('This ULB is in a claim letter'));
+
+      await expect(service.undoDurApproval(durId, stateUser)).rejects.toBeInstanceOf(ConflictException);
     });
   });
 
   describe('bulkDecideDur', () => {
     it('decides each id independently and tallies success/failure', async () => {
       mockDurModel.findById.mockReturnValueOnce(mockQuery(baseDur)).mockReturnValueOnce(mockQuery(null));
-      mockDurModel.findByIdAndUpdate.mockReturnValue(
+      mockDurModel.findOneAndUpdate.mockReturnValue(
         mockQuery({
           _id: durId,
           currentFormStatus: FORM_STATUS.APPROVED_BY_STATE,
@@ -735,6 +760,71 @@ describe('DurService', () => {
 
       expect(mockUlbModel.find).not.toHaveBeenCalled();
       expect(mockExemptionResolverService.resolveBulk).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('submitToState', () => {
+    const ulbUser = { _id: '507f1f77bcf86cd799439093', role: 'ULB', scope: Scope.ULB, ulb: ulbId } as AuthUser;
+    const doc = (docId: string) => ({ docId, processingStatus: 'PASSED', currentUpload: { uploadId: `up-${docId}` } });
+
+    it('pins the write on the files it checked, and 409s when one changed meanwhile', async () => {
+      mockDurModel.findById.mockReturnValue(
+        mockQuery({
+          ...baseDur,
+          currentFormStatus: FORM_STATUS.IN_PROGRESS,
+          documents: [doc('tiedGrant'), doc('untiedGrant')],
+        }),
+      );
+      mockDurModel.updateOne.mockResolvedValue({ matchedCount: 0, modifiedCount: 0 });
+
+      await expect(service.submitToState(durId, {} as never, ulbUser)).rejects.toBeInstanceOf(ConflictException);
+      expect(mockDurModel.updateOne.mock.calls[0][0].$and).toEqual([
+        {
+          documents: {
+            $elemMatch: { docId: 'tiedGrant', 'currentUpload.uploadId': 'up-tiedGrant', processingStatus: 'PASSED' },
+          },
+        },
+        {
+          documents: {
+            $elemMatch: {
+              docId: 'untiedGrant',
+              'currentUpload.uploadId': 'up-untiedGrant',
+              processingStatus: 'PASSED',
+            },
+          },
+        },
+      ]);
+      expect(mockFormLogModel.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('getProcessingStatus', () => {
+    it("never sends the reviewers' or uploader's IP address and browser", async () => {
+      const decidedBy = { userId: 'u', role: 'STATE', name: 'S', ipAddress: '10.0.0.1', userAgent: 'Firefox' };
+      mockDurModel.findById.mockReturnValue(
+        mockQuery({
+          ...baseDur,
+          stateDecision: { status: 'APPROVED', note: null, decidedAt: new Date(), decidedBy },
+          mohuaDecision: { status: 'APPROVED', note: null, decidedAt: new Date(), decidedBy },
+          documents: [
+            {
+              docId: 'tiedGrant',
+              processingStatus: 'PASSED',
+              stateDecision: { status: 'APPROVED', note: null, decidedAt: new Date(), decidedBy },
+              currentUpload: {
+                uploadId: 'up-1',
+                file: { path: 'k' },
+                userInfo: { userId: 'u', ipAddress: '10.0.0.2', userAgent: 'Edge' },
+              },
+            },
+          ],
+        }),
+      );
+
+      const result = await service.getProcessingStatus(durId, adminUser);
+
+      expect(JSON.stringify(result)).not.toMatch(/ipAddress|userAgent/);
+      expect(result.stateDecision?.decidedBy).toMatchObject({ name: 'S', role: 'STATE' });
     });
   });
 

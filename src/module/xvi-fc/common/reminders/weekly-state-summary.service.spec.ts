@@ -14,6 +14,7 @@ describe('WeeklyStateSummaryService', () => {
   let ulbModel: { aggregate: jest.Mock; distinct: jest.Mock };
   let annualAccountModel: { countDocuments: jest.Mock };
   let ulbEligibilityService: { getIneligibleUlbTypeIds: jest.Mock; getEligibleUlbFilter: jest.Mock };
+  let formJsonService: { findEnabledClaimEligibilitySources: jest.Mock };
 
   beforeEach(() => {
     ulbModel = {
@@ -28,6 +29,8 @@ describe('WeeklyStateSummaryService', () => {
         .mockImplementation((stateId: Types.ObjectId) => Promise.resolve({ state: stateId, isActive: true })),
     };
 
+    formJsonService = { findEnabledClaimEligibilitySources: jest.fn().mockResolvedValue([]) };
+
     service = new WeeklyStateSummaryService(
       annualAccountModel as never,
       {} as never,
@@ -38,6 +41,7 @@ describe('WeeklyStateSummaryService', () => {
       {} as never,
       {} as never,
       ulbEligibilityService as never,
+      formJsonService as never,
     );
   });
 
@@ -67,6 +71,44 @@ describe('WeeklyStateSummaryService', () => {
         ulbType: { $nin: [cantonmentTypeId] },
       });
       expect(ulbEligibilityService.getIneligibleUlbTypeIds).toHaveBeenCalledWith('XVIFC');
+    });
+  });
+
+  describe("readyForClaim follows each year's AFS gate", () => {
+    const stateId = new Types.ObjectId();
+    const year = new Types.ObjectId();
+    const count = () =>
+      (service as unknown as { countByStatus(id: Types.ObjectId): Promise<{ readyForClaim: number }> }).countByStatus(
+        stateId,
+      );
+    const gate = (accepted: number[]) =>
+      formJsonService.findEnabledClaimEligibilitySources.mockResolvedValue([
+        { formId: 30, claimEligibility: { acceptedFormStatuses: accepted } },
+      ]);
+
+    beforeEach(() => {
+      ulbModel.aggregate.mockReturnValue(
+        aggregateResult([
+          { _id: { status: 8, year }, count: 5 },
+          { _id: { status: 15, year }, count: 3 },
+          { _id: { status: 1, year: null }, count: 2 },
+        ]),
+      );
+    });
+
+    it('counts 8 before the PMU switch', async () => {
+      gate([5, 7, 8]);
+      expect((await count()).readyForClaim).toBe(5);
+    });
+
+    it('counts 15 once PMU review is on', async () => {
+      gate([15, 5, 7]);
+      expect((await count()).readyForClaim).toBe(3);
+    });
+
+    it('counts both after a rollback to [8,15,5,7]', async () => {
+      gate([8, 15, 5, 7]);
+      expect((await count()).readyForClaim).toBe(8);
     });
   });
 

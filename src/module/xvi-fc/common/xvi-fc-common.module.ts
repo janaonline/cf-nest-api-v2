@@ -15,6 +15,9 @@ import { StateFormPmuReviewHelper } from './services/state-form-pmu-review.helpe
 import { PmuRowReviewHelper } from './services/pmu-row-review.helper';
 import { PmuUndoEligibilityService } from './services/pmu-undo-eligibility.service';
 import { ClaimLetterUlbLock, ClaimLetterUlbLockSchema } from 'src/schemas/xvi-fc/state/claim-letter-ulb-lock.schema';
+import { ClaimLetterBatch, ClaimLetterBatchSchema } from 'src/schemas/xvi-fc/state/claim-letter-batch.schema';
+import { UlbClaimLockService } from './services/ulb-claim-lock.service';
+import { UlbFormWorkflowService } from './ulb-form-workflow/ulb-form-workflow.service';
 import { ClaimUndoGuard, ClaimUndoGuardSchema } from 'src/schemas/xvi-fc/state/claim-undo-guard.schema';
 import {
   DevolutionFormulaFormHistory,
@@ -47,6 +50,7 @@ import {
       { name: Year.name, schema: YearSchema },
       { name: XviFcEligibilityExemption.name, schema: XviFcEligibilityExemptionSchema },
       { name: ClaimLetterUlbLock.name, schema: ClaimLetterUlbLockSchema },
+      { name: ClaimLetterBatch.name, schema: ClaimLetterBatchSchema },
       // PmuUndoEligibilityService: the claim/undo guard, and each State form's history to tell a PMU
       // decision from a status set before the PMU stage existed.
       { name: ClaimUndoGuard.name, schema: ClaimUndoGuardSchema },
@@ -75,6 +79,8 @@ import {
     StateFormPmuReviewHelper,
     PmuRowReviewHelper,
     PmuUndoEligibilityService,
+    UlbClaimLockService,
+    UlbFormWorkflowService,
   ],
   exports: [
     DynamicFormValidationService,
@@ -89,6 +95,8 @@ import {
     StateFormPmuReviewHelper,
     PmuRowReviewHelper,
     PmuUndoEligibilityService,
+    UlbClaimLockService,
+    UlbFormWorkflowService,
     // Re-exported so every PMU/MoHUA review module can inject FormReturnedNotificationService.
     RemindersModule,
   ],

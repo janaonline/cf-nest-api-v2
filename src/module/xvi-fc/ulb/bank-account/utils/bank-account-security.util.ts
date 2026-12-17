@@ -1,5 +1,7 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'crypto';
 import { getFormStatusLabel, type FormStatusType } from 'src/common/constants/form-status.constants';
+import { pmuReturnInfo } from 'src/module/xvi-fc/common/ulb-form-workflow/ulb-form-workflow.constants';
+import { decisionWithoutClientInfo } from 'src/module/xvi-fc/common/utils/xvi-fc-decision.util';
 import {
   DEFAULT_XVI_FC_BANK_ACCOUNT_PROOF_FILE,
   type XviFcBankAccountProofFile,
@@ -113,8 +115,9 @@ export function buildSafeBankAccountResponse(
     currentFormStatus,
     // Existing records predating this field won't have it stored — fall back to computing it.
     currentFormStatusLabel: (source.currentFormStatusLabel as string | undefined) ?? getFormStatusLabel(currentFormStatus),
-    stateDecision: (source.stateDecision as XviFcBankAccountResponse['stateDecision']) ?? null,
-    mohuaDecision: (source.mohuaDecision as XviFcBankAccountResponse['mohuaDecision']) ?? null,
+    stateDecision: decisionWithoutClientInfo(source.stateDecision as XviFcBankAccountResponse['stateDecision']),
+    mohuaDecision: decisionWithoutClientInfo(source.mohuaDecision as XviFcBankAccountResponse['mohuaDecision']),
+    returnInfo: pmuReturnInfo(currentFormStatus, source.pmuDecision as Parameters<typeof pmuReturnInfo>[1]),
     submittedBy: toOptionalResponseString(source.submittedBy),
     submittedAt: toOptionalDateString(source.submittedAt),
     createdAt: toOptionalDateString(source.createdAt),

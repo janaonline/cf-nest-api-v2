@@ -1,7 +1,11 @@
 import { Module } from '@nestjs/common';
 import { HttpModule } from '@nestjs/axios';
 import { BullModule } from '@nestjs/bullmq';
-import { MongooseModule } from '@nestjs/mongoose';
+import { getModelToken, MongooseModule } from '@nestjs/mongoose';
+import type { Model } from 'mongoose';
+import { FormJsonService } from '../../../../master/form-json/form-json.service';
+import { ExemptionResolverService } from '../../common/services/exemption-resolver.service';
+import { ANNUAL_ACCOUNT_WORKFLOW_ADAPTERS, AnnualAccountWorkflowAdapter } from './annual-account-workflow.adapter';
 import { S3Module } from '../../../../core/s3/s3.module';
 import { S3Service } from '../../../../core/s3/s3.service';
 import { FileModule } from '../../../file/file.module';
@@ -74,7 +78,25 @@ import { XviFcCommonModule } from '../../common/xvi-fc-common.module';
     AnnualAccountOcrResultWriter,
     AnnualAccountStatusSyncService,
     ExcelService,
+    {
+      provide: ANNUAL_ACCOUNT_WORKFLOW_ADAPTERS,
+      useFactory: (
+        model: Model<never>,
+        logModel: Model<never>,
+        formJson: FormJsonService,
+        exemptions: ExemptionResolverService,
+      ) =>
+        (['audited', 'unaudited'] as const).map(
+          (section) => new AnnualAccountWorkflowAdapter(section, model, logModel, formJson, exemptions),
+        ),
+      inject: [
+        getModelToken(XviFcAnnualAccount.name),
+        getModelToken(XviFcAnnualAccountFormLog.name),
+        FormJsonService,
+        ExemptionResolverService,
+      ],
+    },
   ],
-  exports: [AnnualAccountsService, AnnualAccountManualReviewService],
+  exports: [AnnualAccountsService, AnnualAccountManualReviewService, ANNUAL_ACCOUNT_WORKFLOW_ADAPTERS],
 })
 export class AnnualAccountsModule {}

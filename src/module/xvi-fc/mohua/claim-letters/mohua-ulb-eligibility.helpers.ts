@@ -24,6 +24,8 @@ const hasStarted = (status: number | null): boolean => status !== null && !NOT_S
 
 /** Shorter than the form label, to keep the table's cells narrow. */
 const LIVE_STATUS_LABELS: Readonly<Partial<Record<number, string>>> = {
+  [FORM_STATUS.APPROVED_BY_STATE]: 'Awaiting PMU Review',
+  [FORM_STATUS.RETURNED_BY_PMU]: 'Returned by PMU',
   [FORM_STATUS.RETURNED_BY_SO]: 'Returned',
 };
 

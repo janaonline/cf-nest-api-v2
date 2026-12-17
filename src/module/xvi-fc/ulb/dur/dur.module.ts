@@ -35,6 +35,7 @@ import { DurValidationApiService } from './dur-validation-api.service';
 import { DurValidationProcessor } from './dur-validation.processor';
 import { DurValidationResultWriter } from './dur-validation-result-writer.service';
 import { DurStatusSyncService } from './dur-status-sync.service';
+import { DurWorkflowAdapter } from './dur-workflow.adapter';
 
 /**
  * ULB + STATE-review slices of DUR (Detailed Utilisation Report) — presign(generic)/confirm-upload/
@@ -72,7 +73,8 @@ import { DurStatusSyncService } from './dur-status-sync.service';
     DurValidationProcessor,
     DurStatusSyncService,
     DocumentActionGatesService,
+    DurWorkflowAdapter,
   ],
-  exports: [DurService, DurManualReviewService],
+  exports: [DurService, DurManualReviewService, DurWorkflowAdapter],
 })
 export class DurModule {}

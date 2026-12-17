@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { ClientSession, Model, Types } from 'mongoose';
-import { FORM_STATUS, getFormStatusLabel } from 'src/common/constants/form-status.constants';
+import { FORM_STATUS } from 'src/common/constants/form-status.constants';
 import type { AuthUser } from 'src/module/auth/auth-user.interface';
 import { FormReturnedNotificationService } from 'src/module/xvi-fc/common/reminders/form-returned-notification.service';
 import { buildDecisionRecord } from 'src/module/xvi-fc/common/utils/xvi-fc-decision.util';
@@ -16,11 +16,7 @@ import type {
   AdminFormUlbList,
   AdminFormUlbListQuery,
 } from 'src/module/xvi-fc/common/admin-workflow/admin-workflow.types';
-import { ClaimLetterBatch, type ClaimLetterBatchDocument } from 'src/schemas/xvi-fc/state/claim-letter-batch.schema';
-import {
-  ClaimLetterUlbLock,
-  type ClaimLetterUlbLockDocument,
-} from 'src/schemas/xvi-fc/state/claim-letter-ulb-lock.schema';
+import { UlbClaimLockService } from 'src/module/xvi-fc/common/services/ulb-claim-lock.service';
 import {
   SLB_FORM_ID,
   SLB_FORM_TYPE,
@@ -32,13 +28,6 @@ import { SlbFormLog, type SlbFormLogAction, type SlbFormLogDocument } from 'src/
 import { SlbService, type SlbSubmissionsListParams } from '../slb.service';
 
 export const SLB_FORM_NAME = 'Service Level Benchmarks';
-
-/** Only picks the message: any lock blocks, see `getBlockReason`. */
-const SUBMITTED_LETTER_STATUSES: ReadonlySet<number> = new Set([
-  FORM_STATUS.UNDER_REVIEW_BY_SO,
-  FORM_STATUS.UNDER_REVIEW_BY_MOHUA,
-  FORM_STATUS.SUBMISSION_ACKNOWLEDGED_BY_MOHUA,
-]);
 
 const LOG_ACTION: Record<AdminFormActionType, SlbFormLogAction> = { RETURN_TO_ULB: 'RETURNED' };
 const HISTORY_LIMIT = 200;
@@ -71,8 +60,7 @@ export class SlbAdminActionAdapter implements AdminFormActionAdapter {
   constructor(
     @InjectModel(SlbForm.name) private readonly model: Model<SlbFormDocument>,
     @InjectModel(SlbFormLog.name) private readonly logModel: Model<SlbFormLogDocument>,
-    @InjectModel(ClaimLetterUlbLock.name) private readonly lockModel: Model<ClaimLetterUlbLockDocument>,
-    @InjectModel(ClaimLetterBatch.name) private readonly batchModel: Model<ClaimLetterBatchDocument>,
+    private readonly claimLocks: UlbClaimLockService,
     private readonly slbService: SlbService,
     private readonly notifications: FormReturnedNotificationService,
   ) {}
@@ -141,32 +129,8 @@ export class SlbAdminActionAdapter implements AdminFormActionAdapter {
     record: AdminFormRecord,
     session?: ClientSession,
   ): Promise<string | null> {
-    const locks = await this.lockModel
-      .find({ state: record.stateId, year: record.yearId, ulbId: record.ulbId }, { claimLetter: 1 })
-      .session(session ?? null)
-      .lean()
-      .exec();
-    if (!locks.length) return null;
-
-    const letters = await this.batchModel
-      .find({ _id: { $in: locks.map((l) => l.claimLetter) } }, { installment: 1, batchNumber: 1, currentFormStatus: 1 })
-      .session(session ?? null)
-      .lean()
-      .exec();
-    const submitted = letters.find((l) => SUBMITTED_LETTER_STATUSES.has(l.currentFormStatus));
-    if (submitted) {
-      return (
-        `This ULB is in a submitted claim letter (Installment ${submitted.installment}, Batch ${submitted.batchNumber}, ` +
-        `${getFormStatusLabel(submitted.currentFormStatus)}), so its SLB can't be returned while it is in that letter.`
-      );
-    }
-    const draft = letters[0];
-    if (!draft) return "This ULB is in a claim letter, so its SLB can't be returned now.";
-    return (
-      `This ULB is in a claim letter the State hasn't submitted yet (Installment ${draft.installment}, ` +
-      `Batch ${draft.batchNumber}). Ask the State to remove it from the letter, or discard the letter, ` +
-      'before returning its SLB.'
-    );
+    const locks = await this.claimLocks.find(record.stateId ?? null, record.yearId, record.ulbId, session);
+    return UlbClaimLockService.blockReason(locks, { cannot: "its SLB can't be returned", before: 'returning its SLB' });
   }
 
   async applyAction(

@@ -2,11 +2,16 @@ import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/commo
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import * as ExcelJS from 'exceljs';
-import { FORM_STATUS, getFormStatusLabel, type FormStatusType } from 'src/common/constants/form-status.constants';
+import { FORM_STATUS, type FormStatusType } from 'src/common/constants/form-status.constants';
 import { toObjectIdString } from 'src/common/utils/objectid.util';
 import type { AuthUser } from 'src/module/auth/auth-user.interface';
 import { Permission, Scope } from 'src/module/auth/enum/roles-xvi-fc.enum';
 import { getEffectivePermissions } from 'src/module/auth/permissions.map';
+import {
+  getNationalUlbStatusLabel,
+  getUlbAudienceStatusLabel,
+  seesPmu,
+} from 'src/module/xvi-fc/common/ulb-form-workflow/ulb-form-workflow.constants';
 import { resolveStateScopeFilter } from 'src/module/xvi-fc/common/utils/xvi-fc-scope-filter.util';
 import { UlbEligibilityService } from 'src/module/ulb-eligibility/ulb-eligibility.service';
 import { State, type StateDocument } from 'src/schemas/state.schema';
@@ -359,17 +364,19 @@ export class StateDashboardService {
       'SLB Form',
       'Detailed Utilisation Report',
     ];
+    // State users never see PMU or the SO: 14/15 read as MoHUA, as on their screens.
+    const labelOf = seesPmu(user) ? getNationalUlbStatusLabel : getUlbAudienceStatusLabel;
     const rows = ulbs.map((ulb) => {
       const id = ulb._id.toString();
       return [
         ulb.name,
         ...(includeStateColumn ? [stateNameById.get(ulb.state?.toString() ?? '') ?? ''] : []),
         ulb.censusCode || ulb.sbCode || '',
-        getFormStatusLabel(auditedByUlb.get(id) ?? FORM_STATUS.NOT_STARTED),
-        getFormStatusLabel(provisionalByUlb.get(id) ?? FORM_STATUS.NOT_STARTED),
-        getFormStatusLabel(bankAccountByUlb.get(id) ?? FORM_STATUS.NOT_STARTED),
+        labelOf(auditedByUlb.get(id) ?? FORM_STATUS.NOT_STARTED),
+        labelOf(provisionalByUlb.get(id) ?? FORM_STATUS.NOT_STARTED),
+        labelOf(bankAccountByUlb.get(id) ?? FORM_STATUS.NOT_STARTED),
         slbLabelOf(slbByUlb.get(id) ?? FORM_STATUS.NOT_STARTED),
-        getFormStatusLabel(durByUlb.get(id) ?? FORM_STATUS.NOT_STARTED),
+        labelOf(durByUlb.get(id) ?? FORM_STATUS.NOT_STARTED),
       ];
     });
 

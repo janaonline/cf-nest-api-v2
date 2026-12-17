@@ -1,6 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import { FORM_STATUS, getFormStatusLabel } from 'src/common/constants/form-status.constants';
+import { FormJsonService } from 'src/master/form-json/form-json.service';
 import { AdminWorkflowConfigService } from 'src/module/xvi-fc/common/admin-workflow/admin-workflow-config.service';
+import { ulbFormInPmuReview } from 'src/module/xvi-fc/common/utils/claim-gate.util';
+import { getNationalUlbStatusLabel } from 'src/module/xvi-fc/common/ulb-form-workflow/ulb-form-workflow.constants';
 import { SLB_FORM_ID } from 'src/schemas/xvi-fc/ulb/slb-form.schema';
 import { MohuaOverviewUlbProgressService, type UlbFormStatusCodes } from './mohua-overview-ulb-progress.service';
 import {
@@ -20,19 +23,30 @@ export class MohuaUlbFormsService {
   constructor(
     private readonly ulbProgressService: MohuaOverviewUlbProgressService,
     private readonly adminWorkflowConfig: AdminWorkflowConfigService,
+    private readonly formJson: FormJsonService,
   ) {}
 
   async get(ulbId: string, yearId: string): Promise<MohuaUlbForms> {
-    const [codes, slbLabels] = await Promise.all([
+    const [codes, slbLabels, sources] = await Promise.all([
       this.ulbProgressService.loadUlbFormStatuses(yearId, ulbId),
       this.adminWorkflowConfig.getStatusLabels(SLB_FORM_ID, yearId),
+      this.formJson.findEnabledClaimEligibilitySources(yearId),
     ]);
     const slbLabelOf = (code: number) => slbLabels[code] ?? getFormStatusLabel(code);
+    // 8 reads "Pending PMU Review" only once the form's gate needs PMU (rollout 05); before that, or after a rollback,
+    // it is still "Approved by State".
+    const inReview = new Set(
+      sources.filter((s) => ulbFormInPmuReview(s.claimEligibility?.acceptedFormStatuses)).map((s) => s.formId),
+    );
+    const ulbLabelOf = (formId: number) => (code: number) =>
+      code === FORM_STATUS.APPROVED_BY_STATE && !inReview.has(formId)
+        ? getFormStatusLabel(code)
+        : getNationalUlbStatusLabel(code);
 
     const status = (
       key: keyof UlbFormStatusCodes,
       submittedStatuses: ReadonlySet<number>,
-      labelOf: (code: number) => string = getFormStatusLabel,
+      labelOf: (code: number) => string,
       notStartedLabel = NOT_STARTED_LABEL,
     ): MohuaUlbFormStatus => {
       const statusCode = codes[key];
@@ -45,9 +59,9 @@ export class MohuaUlbFormsService {
 
     return {
       forms: {
-        audited: status('audited', MOHUA_OVERVIEW_ULB_SUBMITTED_STATUSES),
-        unaudited: status('unaudited', MOHUA_OVERVIEW_ULB_SUBMITTED_STATUSES),
-        pfms: status('pfms', MOHUA_OVERVIEW_ULB_SUBMITTED_STATUSES),
+        audited: status('audited', MOHUA_OVERVIEW_ULB_SUBMITTED_STATUSES, ulbLabelOf(30)),
+        unaudited: status('unaudited', MOHUA_OVERVIEW_ULB_SUBMITTED_STATUSES, ulbLabelOf(31)),
+        pfms: status('pfms', MOHUA_OVERVIEW_ULB_SUBMITTED_STATUSES, ulbLabelOf(33)),
         // No SLB record shows like status 1 does in the SLB list and detail: its configured label, if any.
         slb: status(
           'slb',
@@ -55,7 +69,7 @@ export class MohuaUlbFormsService {
           slbLabelOf,
           slbLabels[FORM_STATUS.NOT_STARTED] ?? NOT_STARTED_LABEL,
         ),
-        dur: status('dur', MOHUA_OVERVIEW_ULB_SUBMITTED_STATUSES),
+        dur: status('dur', MOHUA_OVERVIEW_ULB_SUBMITTED_STATUSES, ulbLabelOf(36)),
       },
     };
   }

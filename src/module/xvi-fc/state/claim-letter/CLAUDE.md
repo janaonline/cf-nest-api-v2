@@ -30,6 +30,8 @@ Each decision below is cited from several files; read the ADR, not just the loca
   `meta.lastLetterNeedsAllUlbs` (on unless `false`) switches the last-letter rule off; then the last draft submits
   with the State's confirmation (`confirmedUlbsLeftOut`, the count it was warned about; more left out is a 409
   `ULBS_LEFT_OUT_NOT_CONFIRMED`), and the history row keeps the ULBs left out (`ulbsLeftOut`).
+- [docs/adr/0011-waiting-statuses-from-config.md](docs/adr/0011-waiting-statuses-from-config.md) - the statuses a
+  ULB form waits at come from its gate (minus 5/7/12) plus the letter's frozen `statusAtEvaluation`, not a fixed 8.
 
 ## Layout
 
@@ -60,7 +62,7 @@ Each decision below is cited from several files; read the ADR, not just the loca
   caller's transaction it moves the letter's forms to 5. State forms (and the selected ULBs' Elected Body / FC Unspent rows, plus their Devolution
   rows: `rowStatus` is null until this move, then 5) come from the
   evidence frozen on the letter, from 15; each selected ULB's forms (Annual Accounts, Bank Account, SLB, DUR) are found
-  live from 8 through the enabled ULB-level form-json sources, so a letter built before a ULB form became a condition
+  live at their waiting statuses (ADR 0011: 15 once PMU review is on, 8 for SLB) through the enabled ULB-level form-json sources, so a letter built before a ULB form became a condition
   still moves it (a ULB the letter recorded as exempt for a form is skipped). One conditional `updateMany` per
   collection. The forms the evidence relied on are also the claim lock guard: if one changed after submit (e.g. a
   State undo of a ULB approval, or a deleted form or row) the whole approval is refused (409). Each form or row
@@ -75,7 +77,7 @@ Each decision below is cited from several files; read the ADR, not just the loca
   State-editable while its form is (the form's own `rejectionRemarks` is the State remark, or a pointer to the rows).
   An "Eligible via exemption" ULB is returned through its exemptions instead (`soDecision.rejectExemptionFormIds`,
   rejected by the MoHUA service in the same transaction; see ADR 0005), so it reaches this writer with nothing to
-  reopen. A RETURNED ULB's picked form goes 8 -> 16 with that ULB's `mohuaDecision` note; Annual Accounts also marks every State-approved document's `stateDecision` RETURNED
+  reopen. A RETURNED ULB's picked form goes from its waiting status (15, or the 8 the letter froze; ADR 0011) to 16 with that ULB's `mohuaDecision` note; Annual Accounts also marks every State-approved document's `stateDecision` RETURNED
   with the SO's note (an approved document can't be re-uploaded), so the ULB sees Re-upload and must re-upload each
   before resubmitting, exactly as after a State return. The fix goes back through PMU (13) / the State (3). Devolution's final submit clears its
   rows' 16 back to null (no PMU row review there). The returned letter itself is closed: status 16 plus

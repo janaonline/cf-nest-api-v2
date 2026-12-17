@@ -10,7 +10,7 @@ ULB form with no State review. Scope of this file: the status flow and audit tra
   views SLB (`state/ulb-submissions`, read-only `getForm`).
 - The Portal Admin can return a submitted SLB to the ULB (8 -> 4, shown "Returned") through
   `admin/form-actions` using `services/slb-admin-action.adapter.ts`, unless the ULB is in a claim letter (draft or
-  submitted). Its remark is `adminDecision.note`, returned to the ULB as `returnInfo` only while the status is 4.
+  submitted; looked up through `common/services/ulb-claim-lock.service.ts`). Its remark is `adminDecision.note`, returned to the ULB as `returnInfo` only while the status is 4.
   `adminDecision` itself (admin IP, user agent, requester) never leaves the server: `getForm` builds its response field
   by field, and `saveDraft` / `finalSubmit` strip it. See admin/form-actions ADR 0001.
 - `saveDraft` keeps 4 until the ULB resubmits (like DUR), and both `saveDraft` and `finalSubmit` write pinned on the

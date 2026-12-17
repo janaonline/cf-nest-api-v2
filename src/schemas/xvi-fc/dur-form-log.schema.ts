@@ -6,7 +6,7 @@ import { UserInfo, UserInfoSchema } from 'src/schemas/xvi-fc/annual-account.sche
 export type XviFcDurFormLogDocument = HydratedDocument<XviFcDurFormLog>;
 
 export type DurFormLogAction = 'SUBMITTED' | 'APPROVED' | 'RETURNED' | 'UNDO';
-export type DurFormLogActorStage = 'ULB' | 'STATE' | 'MOHUA';
+export type DurFormLogActorStage = 'ULB' | 'STATE' | 'PMU' | 'MOHUA';
 
 /**
  * Append-only audit trail for DUR form events — one row per event (ULB submit, or a state/MoHUA
@@ -45,6 +45,8 @@ export class XviFcDurFormLog {
       FORM_STATUS.SUBMISSION_ACKNOWLEDGED_BY_MOHUA,
       FORM_STATUS.APPROVED_BY_STATE,
       FORM_STATUS.UNDO,
+      FORM_STATUS.RETURNED_BY_PMU,
+      FORM_STATUS.UNDER_REVIEW_BY_SO,
       FORM_STATUS.RETURNED_BY_SO,
     ],
     required: true,
@@ -55,7 +57,7 @@ export class XviFcDurFormLog {
   @Prop({ type: String, required: true })
   toStatusLabel!: string;
 
-  @Prop({ type: String, enum: ['ULB', 'STATE', 'MOHUA'], required: true })
+  @Prop({ type: String, enum: ['ULB', 'STATE', 'PMU', 'MOHUA'], required: true })
   actorStage!: DurFormLogActorStage;
 
   @Prop({ type: UserInfoSchema, required: true })

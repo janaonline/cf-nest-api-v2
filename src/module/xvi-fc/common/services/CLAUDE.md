@@ -261,7 +261,8 @@ Unrelated to Dynamic Year Access above — see the "Scope" note at the top of th
 `pmu/<feature>/` review modules (`sfc-status`, `gtc`, `devolution-formula`,
 `elected-urban-local-bodies`, `fc-unspent-declaration`); each module's own nested
 `pmu/<feature>/CLAUDE.md` already names these by file and points here instead of duplicating the
-rationale.
+rationale. PMU review of ULB forms is separate: `pmu/ulb-forms` on `common/ulb-form-workflow`, with claim locks from
+`ulb-claim-lock.service.ts` (`UlbClaimLockService`, shared with SLB's admin return).
 
 - **`state-form-pmu-review.helper.ts` (`StateFormPmuReviewHelper`)** — the complete-form
   approve/reject mechanics all 5 modules call: `transitionForm` (`$set` + `findOneAndUpdate`,

@@ -1,3 +1,5 @@
+import { UlbFormWorkflowService } from '../../common/ulb-form-workflow/ulb-form-workflow.service';
+import { ANNUAL_ACCOUNT_WORKFLOW_ADAPTERS } from './annual-account-workflow.adapter';
 import { ConflictException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getModelToken } from '@nestjs/mongoose';
@@ -182,6 +184,15 @@ describe('AnnualAccountManualReviewService', () => {
         { provide: ExcelService, useValue: mockExcelService },
         { provide: ExemptionResolverService, useValue: mockExemptionResolverService },
         { provide: YearAccessService, useValue: mockYearAccessService },
+        {
+          provide: UlbFormWorkflowService,
+          useValue: {
+            run: jest.fn(),
+            load: jest.fn().mockResolvedValue(null),
+            refusal: jest.fn().mockResolvedValue(null),
+          },
+        },
+        { provide: ANNUAL_ACCOUNT_WORKFLOW_ADAPTERS, useValue: [{ formId: 30 }, { formId: 31 }] },
       ],
     }).compile();
 
