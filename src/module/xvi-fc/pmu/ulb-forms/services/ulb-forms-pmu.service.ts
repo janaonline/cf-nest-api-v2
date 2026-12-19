@@ -200,8 +200,23 @@ export class UlbFormsPmuService {
     if (!(await this.reviewOnFormIds(dto.yearId)).has(adapter.formId))
       throw new ConflictException(PMU_REVIEW_OFF_MESSAGE);
 
-    // Only forms the State approved before the list loaded: a later approval may carry files PMU never saw.
-    const listedBefore = { 'stateDecision.decidedAt': { $lte: new Date(dto.listedAt) } };
+    const yearOid = new Types.ObjectId(dto.yearId);
+    const offYears = await this.offRecordYears(adapter, yearOid);
+    // In `$and` so PFMS's own year `$or` survives the merge.
+    const extra = {
+      $and: [
+        // Only forms the State approved before the list loaded: a later approval may carry files PMU never saw. Every
+        // approval writes a date, so a form at 8 without one (moved there by a data fix) is older than the list.
+        {
+          $or: [
+            { 'stateDecision.decidedAt': { $lte: new Date(dto.listedAt) } },
+            { 'stateDecision.decidedAt': { $not: { $type: 'date' } } },
+          ],
+        },
+        // A single approve checks the record's own year, so bulk skips records whose year has review off.
+        ...(offYears.length ? [{ [adapter.yearField]: { $nin: offYears } }] : []),
+      ],
+    };
     let ids: Types.ObjectId[];
     let remaining = 0;
     if (dto.ids) {
@@ -213,7 +228,7 @@ export class UlbFormsPmuService {
         dto.selectAllMatching ?? {},
         dto.excludeIds ?? [],
         PMU_SELECT_ALL_CAP,
-        listedBefore,
+        extra,
       );
       ids = found.ids;
       remaining = found.total - ids.length;
@@ -221,8 +236,8 @@ export class UlbFormsPmuService {
 
     const batchId = randomUUID();
     const result = await this.workflow.runBulkPmuApprove(adapter, ids, await this.actor(user, ip, ua), batchId, {
-      ...adapter.yearFilter(new Types.ObjectId(dto.yearId)),
-      ...listedBefore,
+      ...adapter.yearFilter(yearOid),
+      ...extra,
     });
     return xviFcSuccess(`${result.approved} form(s) approved.`, { ...result, remaining, batchId });
   }
@@ -259,6 +274,16 @@ export class UlbFormsPmuService {
       Object.values(PMU_ACTIONS).map((action) => this.workflow.refusal(adapter, record, action)),
     );
     return { approve, return: ret, undo };
+  }
+
+  /** Other years whose records this year's list shows (once-ever PFMS) and whose PMU review is off. */
+  private async offRecordYears(adapter: UlbFormWorkflowAdapter, yearOid: Types.ObjectId): Promise<Types.ObjectId[]> {
+    const years = (await adapter.model
+      .distinct(adapter.yearField, { ...adapter.baseFilter, ...adapter.yearFilter(yearOid) })
+      .exec()) as Types.ObjectId[];
+    const others = years.filter((y) => y && !y.equals(yearOid));
+    const on = await Promise.all(others.map(async (y) => (await this.reviewOnFormIds(String(y))).has(adapter.formId)));
+    return others.filter((_, i) => !on[i]);
   }
 
   private async reviewOnFormIds(yearId: string): Promise<Set<number>> {

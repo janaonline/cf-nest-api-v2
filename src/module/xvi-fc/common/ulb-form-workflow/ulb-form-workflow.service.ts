@@ -1,14 +1,16 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { InjectConnection } from '@nestjs/mongoose';
-import { ClientSession, Connection, Types } from 'mongoose';
+import { InjectConnection, InjectModel } from '@nestjs/mongoose';
+import { ClientSession, Connection, Model, Types } from 'mongoose';
 import { FORM_STATUS } from 'src/common/constants/form-status.constants';
 import { RedisService } from 'src/core/services/redis/redis.service';
+import { Year, type YearDocument } from 'src/schemas/year.schema';
 import {
   clearMohuaUlbEligibilityCache,
   mohuaUlbEligibilityCacheEnv,
 } from 'src/module/xvi-fc/mohua/claim-letters/mohua-ulb-eligibility.cache';
-import { PmuUndoEligibilityService } from '../services/pmu-undo-eligibility.service';
+import { isWithinXvifcCycle } from '../constants/xvifc-cycle.constants';
+import { ClaimGuardBusyException, PmuUndoEligibilityService } from '../services/pmu-undo-eligibility.service';
 import { UlbClaimLockService } from '../services/ulb-claim-lock.service';
 import { runInTransaction } from '../utils/run-in-transaction';
 import { isMongoWriteConflict } from '../utils/xvi-fc-concurrent-write.util';
@@ -56,6 +58,10 @@ const stateDecidedAt = (record: UlbFormRecord) =>
 /** Epoch ms, or null; compares a stored Date with the ISO string a page sent. */
 const timeOf = (value: Date | string | null | undefined): number | null => (value ? new Date(value).getTime() : null);
 
+/** Tries per action when another transaction holds the same form or State guard (4 at once all get through). */
+const RUN_ATTEMPTS = 5;
+const pause = (attempt: number) => new Promise((resolve) => setTimeout(resolve, (20 + Math.random() * 60) * attempt));
+
 @Injectable()
 export class UlbFormWorkflowService {
   private readonly logger = new Logger(UlbFormWorkflowService.name);
@@ -67,6 +73,7 @@ export class UlbFormWorkflowService {
     private readonly claimLocks: UlbClaimLockService,
     private readonly redis: RedisService,
     config: ConfigService,
+    @InjectModel(Year.name) private readonly yearModel: Model<YearDocument>,
   ) {
     this.env = mohuaUlbEligibilityCacheEnv(config);
   }
@@ -95,17 +102,23 @@ export class UlbFormWorkflowService {
     const note = input.note?.trim() || null;
     if (def.log === 'RETURNED' && !note) throw new BadRequestException('A remark is required to return a form.');
 
-    let result: UlbFormRunResult;
-    try {
-      result = await runInTransaction(this.connection, (session) =>
-        this.runInSession(adapter, id, action, def, input, note, actor, session),
-      );
-    } catch (err) {
-      if (isMongoWriteConflict(err)) throw new ConflictException(ULB_FORM_CHANGED_MESSAGE);
-      throw err;
+    // A clash on the form or the State guard re-runs the whole transaction; the status pins refuse a real change.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const result = await runInTransaction(this.connection, (session) =>
+          this.runInSession(adapter, id, action, def, input, note, actor, session),
+        );
+        this.clearCache([result.record], result.otherYears);
+        return result;
+      } catch (err) {
+        const busy = isMongoWriteConflict(err) || err instanceof ClaimGuardBusyException;
+        if (!busy) throw err;
+        if (attempt >= RUN_ATTEMPTS) {
+          throw err instanceof ConflictException ? err : new ConflictException(ULB_FORM_CHANGED_MESSAGE);
+        }
+        await pause(attempt);
+      }
     }
-    this.clearCache([result.record], result.otherYears);
-    return result;
   }
 
   /**
@@ -146,7 +159,8 @@ export class UlbFormWorkflowService {
         else failed += chunk.length;
       }
     } finally {
-      this.clearCache(moved);
+      const onceEver = moved.some((r) => adapter.lockYearOf(r) === null);
+      this.clearCache(moved, onceEver ? await this.cycleYearIds().catch(() => []) : []);
     }
     return { approved: moved.length, skipped: ids.length - moved.length - failed, failed };
   }
@@ -177,11 +191,8 @@ export class UlbFormWorkflowService {
     if (def.lock !== 'NONE') await this.undoGuard.touchClaimUndoGuard(record.state, record.yearId, session);
     const reason = await this.refusal(adapter, record, action, session);
     if (reason) throw new ConflictException(reason);
-    // A once-ever form counts in every year: also serialise with the other years' letters that hold this ULB.
-    const otherYears =
-      adapter.lockYearOf(record) === null
-        ? (await this.claimLocks.lockYears(record.state, record.ulb, session)).filter((y) => !y.equals(record.yearId))
-        : [];
+    // A once-ever form counts in every year, so it serialises with a letter build in any of them (ADR 0001).
+    const otherYears = adapter.lockYearOf(record) === null ? await this.onceEverYears(record, session) : [];
     if (def.lock !== 'NONE') {
       for (const year of otherYears) await this.undoGuard.touchClaimUndoGuard(record.state, year, session);
     }
@@ -440,6 +451,23 @@ export class UlbFormWorkflowService {
   }
 
   /** After commit, never awaited (see mohua-ulb-eligibility.cache.ts). */
+  /** Every active cycle year plus any year already holding a lock on the ULB, except the record's own, sorted. */
+  private async onceEverYears(record: UlbFormRecord, session: ClientSession): Promise<Types.ObjectId[]> {
+    const cycle = await this.cycleYearIds();
+    const locked = await this.claimLocks.lockYears(record.state, record.ulb, session);
+    const byId = new Map([...cycle, ...locked].map((y) => [String(y), y]));
+    byId.delete(String(record.yearId));
+    return [...byId.keys()].sort().map((key) => byId.get(key) as Types.ObjectId);
+  }
+
+  private async cycleYearIds(): Promise<Types.ObjectId[]> {
+    const years = await this.yearModel
+      .find({ isActive: true }, { _id: 1, year: 1 })
+      .lean<{ _id: Types.ObjectId; year: string }[]>()
+      .exec();
+    return years.filter((y) => isWithinXvifcCycle(y.year)).map((y) => y._id);
+  }
+
   private clearCache(records: UlbFormRecord[], otherYears: Types.ObjectId[] = []): void {
     const seen = new Set<string>();
     for (const r of records) {

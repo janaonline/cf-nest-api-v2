@@ -24,11 +24,16 @@ describe('UlbFormsPmuService', () => {
   const adapter = (formId: number, label: string) => ({
     formId,
     label,
+    yearField: 'design_year',
+    baseFilter: {},
+    model: { distinct: jest.fn(() => ({ exec: () => Promise.resolve(recordYears) })) },
     yearFilter: (y: Types.ObjectId) => ({ design_year: y }),
     pickableDocIds: jest.fn().mockResolvedValue(['balance-sheet']),
   });
 
   let sources: unknown[];
+  let sourcesByYear: Map<string, unknown[]>;
+  let recordYears: Types.ObjectId[];
   let adapters: ReturnType<typeof adapter>[];
   let workflow: Record<string, jest.Mock>;
   let worklist: Record<string, jest.Mock>;
@@ -38,6 +43,8 @@ describe('UlbFormsPmuService', () => {
 
   beforeEach(() => {
     sources = [gate(30, [15, 5, 7]), gate(33, [8, 5, 7])];
+    sourcesByYear = new Map();
+    recordYears = [yearId];
     record = { _id: oid(), ulb: oid(), yearId, status: FORM_STATUS.APPROVED_BY_STATE, raw: {}, pmuDecision: null };
     workflow = {
       load: jest.fn().mockResolvedValue(record),
@@ -52,7 +59,9 @@ describe('UlbFormsPmuService', () => {
       adapters as never,
       workflow as never,
       worklist as never,
-      { findEnabledClaimEligibilitySources: jest.fn(() => Promise.resolve(sources)) } as never,
+      {
+        findEnabledClaimEligibilitySources: jest.fn((y: string) => Promise.resolve(sourcesByYear.get(y) ?? sources)),
+      } as never,
       notifications as never,
       {
         findById: jest.fn(() => ({ select: () => chain({ name: 'P. Reviewer' }), ...chain({ name: 'P. Reviewer' }) })),
@@ -196,7 +205,14 @@ describe('UlbFormsPmuService', () => {
   });
 
   describe('bulkApprove', () => {
-    const listedBefore = { 'stateDecision.decidedAt': { $lte: new Date('2026-12-17T05:00:00.000Z') } };
+    const listedClause = {
+      $or: [
+        { 'stateDecision.decidedAt': { $lte: new Date('2026-12-17T05:00:00.000Z') } },
+        { 'stateDecision.decidedAt': { $not: { $type: 'date' } } },
+      ],
+    };
+    const listedBefore = { $and: [listedClause] };
+    const bulkScope = () => (workflow.runBulkPmuApprove.mock.calls[0] as unknown[])[4];
 
     it('needs exactly one of ids or selectAllMatching', async () => {
       await expect(service.bulkApprove({ formId: 30, yearId: String(yearId) } as never, pmu, '', '')).rejects.toThrow(
@@ -268,6 +284,41 @@ describe('UlbFormsPmuService', () => {
       );
       expect(workflow.runBulkPmuApprove.mock.calls[0][1]).toHaveLength(1);
       expect(workflow.runBulkPmuApprove.mock.calls[0][4]).toEqual({ design_year: yearId, ...listedBefore });
+    });
+
+    it("keeps PFMS's own year $or next to the listedAt rule", async () => {
+      sources = [gate(30, [15, 5, 7]), gate(33, [15, 5, 7])];
+      const yearOr = { $or: [{ designYear: yearId }, { submissionScope: 'ONCE_EVER' }] };
+      adapters[1].yearFilter = () => yearOr as never;
+      await service.bulkApprove(
+        { formId: 33, yearId: String(yearId), listedAt: '2026-12-17T05:00:00.000Z', ids: [String(oid())] } as never,
+        pmu,
+        '',
+        '',
+      );
+      expect(bulkScope()).toEqual({ ...yearOr, ...listedBefore });
+    });
+
+    it('skips once-ever records from a year whose review is off, as a single approve would', async () => {
+      const [offYear, onYear] = [oid(), oid()];
+      recordYears = [yearId, offYear, onYear];
+      sourcesByYear.set(String(offYear), [gate(30, [8, 5, 7])]);
+      sourcesByYear.set(String(onYear), [gate(30, [15, 5, 7])]);
+      await service.bulkApprove(
+        {
+          formId: 30,
+          yearId: String(yearId),
+          listedAt: '2026-12-17T05:00:00.000Z',
+          selectAllMatching: {},
+          excludeIds: [],
+        } as never,
+        pmu,
+        '',
+        '',
+      );
+      const extra = { $and: [listedClause, { design_year: { $nin: [offYear] } }] };
+      expect((worklist.pendingIds.mock.calls[0] as unknown[])[5]).toEqual(extra);
+      expect(bulkScope()).toEqual({ design_year: yearId, ...extra });
     });
   });
 

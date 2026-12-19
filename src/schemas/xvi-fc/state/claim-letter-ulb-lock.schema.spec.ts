@@ -61,6 +61,11 @@ describe('ClaimLetterUlbLockSchema indexes', () => {
     expect(indexes.some(([fields]) => Object.keys(fields).length === 1 && fields['claimLetter'] === 1)).toBe(true);
   });
 
+  it('defines a ulbId + year index for the list pages', () => {
+    const indexes = ClaimLetterUlbLockSchema.indexes() as IndexEntry[];
+    expect(indexes.some(([fields]) => JSON.stringify(fields) === JSON.stringify({ ulbId: 1, year: 1 }))).toBe(true);
+  });
+
   it('defines a buildRequestId index for stale-build recovery', () => {
     const indexes = ClaimLetterUlbLockSchema.indexes() as IndexEntry[];
     expect(indexes.some(([fields]) => Object.keys(fields).length === 1 && fields['buildRequestId'] === 1)).toBe(true);

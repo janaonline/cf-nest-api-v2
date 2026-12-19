@@ -4,6 +4,7 @@ import { Test, type TestingModule } from '@nestjs/testing';
 import { Types } from 'mongoose';
 import * as ExcelJS from 'exceljs';
 import { FORM_STATUS, getFormStatusLabel, type FormStatusType } from 'src/common/constants/form-status.constants';
+import { FormJsonService } from 'src/master/form-json/form-json.service';
 import { AdminWorkflowConfigService } from 'src/module/xvi-fc/common/admin-workflow/admin-workflow-config.service';
 import type { AuthUser } from 'src/module/auth/auth-user.interface';
 import { AccessLevel, Scope, UserRole } from 'src/module/auth/enum/roles-xvi-fc.enum';
@@ -132,6 +133,7 @@ describe('StateDashboardService', () => {
   const slbFormModel = { find: jest.fn() };
   const durModel = { find: jest.fn() };
   const ulbEligibilityService = { getIneligibleUlbTypeIds: jest.fn().mockResolvedValue([]) };
+  const formJson = { findEnabledClaimEligibilitySources: jest.fn().mockResolvedValue([]) };
 
   let service: StateDashboardService;
 
@@ -223,6 +225,7 @@ describe('StateDashboardService', () => {
     slbFormModel.find.mockReturnValue(queryResult([]));
     durModel.find.mockReturnValue(queryResult([]));
     ulbEligibilityService.getIneligibleUlbTypeIds.mockResolvedValue([]);
+    formJson.findEnabledClaimEligibilitySources.mockResolvedValue([]);
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -244,6 +247,7 @@ describe('StateDashboardService', () => {
           provide: AdminWorkflowConfigService,
           useValue: { getStatusLabelResolver: jest.fn().mockResolvedValue(getFormStatusLabel) },
         },
+        { provide: FormJsonService, useValue: formJson },
       ],
     }).compile();
 
@@ -1986,6 +1990,31 @@ describe('StateDashboardService', () => {
         'Not Started',
         'Returned by MoHUA',
       ]);
+    });
+
+    it('shows a Portal Admin "Pending PMU Review" only for forms whose gate needs PMU', async () => {
+      annualAccountModel.find.mockReturnValue(
+        queryResult([
+          { ulb: ulbA, sectionType: 'audited', form_status_id: FORM_STATUS.APPROVED_BY_STATE },
+          { ulb: ulbA, sectionType: 'unaudited', form_status_id: FORM_STATUS.APPROVED_BY_STATE },
+        ]),
+      );
+      bankAccountModel.find.mockReturnValue(queryResult([]));
+      slbFormModel.find.mockReturnValue(queryResult([]));
+      durModel.find.mockReturnValue(queryResult([]));
+      formJson.findEnabledClaimEligibilitySources.mockResolvedValue([
+        { formId: 30, claimEligibility: { acceptedFormStatuses: [15, 5, 7] } },
+        { formId: 31, claimEligibility: { acceptedFormStatuses: [8, 15, 5, 7] } },
+      ]);
+      const admin = makeUser({ role: UserRole.ADMIN, scope: Scope.ADMIN });
+
+      const { buffer } = await service.exportAllFormsCsv({ designYearId: yearId, stateId }, admin);
+
+      expect(formJson.findEnabledClaimEligibilitySources).toHaveBeenCalledWith(yearId);
+      const workbook = new ExcelJS.Workbook();
+      await workbook.xlsx.load(buffer as unknown as Buffer);
+      const row = (workbook.getWorksheet('ULB Submissions')!.getRow(7).values as unknown[]).slice(1);
+      expect(row.slice(2, 4)).toEqual(['Pending PMU Review', 'Approved by State']);
     });
 
     it("scopes the ULB list to the requesting STATE user's own state", async () => {

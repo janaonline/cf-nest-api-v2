@@ -59,6 +59,15 @@ describe('ULB form workflow masking (S7)', () => {
     expect(ulbFormStatusLabelFor({ scope: Scope.ULB }, FORM_STATUS.UNDER_REVIEW_BY_SO)).toBe('Under Review by MoHUA');
   });
 
+  it('reads 8 as "Pending PMU Review" only while the form is in PMU review', () => {
+    expect(ulbFormStatusLabelFor({ scope: Scope.ADMIN }, FORM_STATUS.APPROVED_BY_STATE)).toBe('Pending PMU Review');
+    expect(ulbFormStatusLabelFor({ scope: Scope.ADMIN }, FORM_STATUS.APPROVED_BY_STATE, false)).toBe(
+      'Approved by State',
+    );
+    expect(ulbFormStatusLabelFor({ scope: Scope.PMU }, FORM_STATUS.RETURNED_BY_PMU, false)).toBe('Returned by PMU');
+    expect(ulbFormStatusLabelFor({ scope: Scope.STATE }, FORM_STATUS.APPROVED_BY_STATE)).toBe('Approved by State');
+  });
+
   it('shows a PMU log stage as MoHUA to ULB and State users only', () => {
     expect(logStageFor({ scope: Scope.ULB }, 'PMU')).toBe('MOHUA');
     expect(logStageFor({ scope: Scope.STATE }, 'PMU')).toBe('MOHUA');

@@ -7,7 +7,9 @@ import { toObjectIdString } from 'src/common/utils/objectid.util';
 import type { AuthUser } from 'src/module/auth/auth-user.interface';
 import { Permission, Scope } from 'src/module/auth/enum/roles-xvi-fc.enum';
 import { getEffectivePermissions } from 'src/module/auth/permissions.map';
+import { FormJsonService } from 'src/master/form-json/form-json.service';
 import { ulbFormStatusLabelFor } from 'src/module/xvi-fc/common/ulb-form-workflow/ulb-form-workflow.constants';
+import { ulbFormInPmuReview } from 'src/module/xvi-fc/common/utils/claim-gate.util';
 import { resolveStateScopeFilter } from 'src/module/xvi-fc/common/utils/xvi-fc-scope-filter.util';
 import { UlbEligibilityService } from 'src/module/ulb-eligibility/ulb-eligibility.service';
 import { State, type StateDocument } from 'src/schemas/state.schema';
@@ -184,6 +186,7 @@ export class StateDashboardService {
     private readonly durModel: Model<XviFcDurDocument>,
     private readonly ulbEligibilityService: UlbEligibilityService,
     private readonly adminWorkflowConfig: AdminWorkflowConfigService,
+    private readonly formJson: FormJsonService,
   ) {}
 
   async getDashboard(params: GetStateDashboardParamsDto, user: AuthUser): Promise<StateDashboardApiResponse> {
@@ -310,29 +313,31 @@ export class StateDashboardService {
 
     const ulbIds = ulbs.map((ulb) => ulb._id);
 
-    const [annualAccountRecords, bankAccountRecords, slbRecords, durRecords, slbLabelOf] = await Promise.all([
-      this.annualAccountModel
-        .find({ ulb: { $in: ulbIds }, design_year: yearObjectId })
-        .select({ _id: 0, ulb: 1, sectionType: 1, form_status_id: 1 })
-        .lean<Array<{ ulb: Types.ObjectId; sectionType: 'audited' | 'unaudited'; form_status_id?: number | null }>>()
-        .exec(),
-      this.bankAccountModel
-        .find({ ulb: { $in: ulbIds }, designYear: yearObjectId })
-        .select({ _id: 0, ulb: 1, currentFormStatus: 1 })
-        .lean<Array<{ ulb: Types.ObjectId; currentFormStatus?: number | null }>>()
-        .exec(),
-      this.slbFormModel
-        .find({ ulb: { $in: ulbIds }, year: yearObjectId })
-        .select({ _id: 0, ulb: 1, currentFormStatus: 1 })
-        .lean<Array<{ ulb: Types.ObjectId; currentFormStatus?: number | null }>>()
-        .exec(),
-      this.durModel
-        .find({ ulb: { $in: ulbIds }, design_year: yearObjectId })
-        .select({ _id: 0, ulb: 1, currentFormStatus: 1 })
-        .lean<Array<{ ulb: Types.ObjectId; currentFormStatus?: number | null }>>()
-        .exec(),
-      this.adminWorkflowConfig.getStatusLabelResolver(SLB_FORM_ID, dto.designYearId),
-    ]);
+    const [annualAccountRecords, bankAccountRecords, slbRecords, durRecords, slbLabelOf, gateSources] =
+      await Promise.all([
+        this.annualAccountModel
+          .find({ ulb: { $in: ulbIds }, design_year: yearObjectId })
+          .select({ _id: 0, ulb: 1, sectionType: 1, form_status_id: 1 })
+          .lean<Array<{ ulb: Types.ObjectId; sectionType: 'audited' | 'unaudited'; form_status_id?: number | null }>>()
+          .exec(),
+        this.bankAccountModel
+          .find({ ulb: { $in: ulbIds }, designYear: yearObjectId })
+          .select({ _id: 0, ulb: 1, currentFormStatus: 1 })
+          .lean<Array<{ ulb: Types.ObjectId; currentFormStatus?: number | null }>>()
+          .exec(),
+        this.slbFormModel
+          .find({ ulb: { $in: ulbIds }, year: yearObjectId })
+          .select({ _id: 0, ulb: 1, currentFormStatus: 1 })
+          .lean<Array<{ ulb: Types.ObjectId; currentFormStatus?: number | null }>>()
+          .exec(),
+        this.durModel
+          .find({ ulb: { $in: ulbIds }, design_year: yearObjectId })
+          .select({ _id: 0, ulb: 1, currentFormStatus: 1 })
+          .lean<Array<{ ulb: Types.ObjectId; currentFormStatus?: number | null }>>()
+          .exec(),
+        this.adminWorkflowConfig.getStatusLabelResolver(SLB_FORM_ID, dto.designYearId),
+        this.formJson.findEnabledClaimEligibilitySources(dto.designYearId),
+      ]);
 
     const auditedByUlb = new Map<string, number>();
     const provisionalByUlb = new Map<string, number>();
@@ -361,18 +366,21 @@ export class StateDashboardService {
       'Detailed Utilisation Report',
     ];
     // State users never see PMU or the SO: 14/15 read as MoHUA, as on their screens.
-    const labelOf = (status: number) => ulbFormStatusLabelFor(user, status);
+    const inReview = new Set(
+      gateSources.filter((s) => ulbFormInPmuReview(s.claimEligibility?.acceptedFormStatuses)).map((s) => s.formId),
+    );
+    const labelOf = (formId: number) => (status: number) => ulbFormStatusLabelFor(user, status, inReview.has(formId));
     const rows = ulbs.map((ulb) => {
       const id = ulb._id.toString();
       return [
         ulb.name,
         ...(includeStateColumn ? [stateNameById.get(ulb.state?.toString() ?? '') ?? ''] : []),
         ulb.censusCode || ulb.sbCode || '',
-        labelOf(auditedByUlb.get(id) ?? FORM_STATUS.NOT_STARTED),
-        labelOf(provisionalByUlb.get(id) ?? FORM_STATUS.NOT_STARTED),
-        labelOf(bankAccountByUlb.get(id) ?? FORM_STATUS.NOT_STARTED),
+        labelOf(30)(auditedByUlb.get(id) ?? FORM_STATUS.NOT_STARTED),
+        labelOf(31)(provisionalByUlb.get(id) ?? FORM_STATUS.NOT_STARTED),
+        labelOf(33)(bankAccountByUlb.get(id) ?? FORM_STATUS.NOT_STARTED),
         slbLabelOf(slbByUlb.get(id) ?? FORM_STATUS.NOT_STARTED),
-        labelOf(durByUlb.get(id) ?? FORM_STATUS.NOT_STARTED),
+        labelOf(36)(durByUlb.get(id) ?? FORM_STATUS.NOT_STARTED),
       ];
     });
 

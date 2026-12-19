@@ -24,7 +24,9 @@ const NATIONAL_LABELS: Readonly<Partial<Record<number, string>>> = {
   [FORM_STATUS.RETURNED_BY_PMU]: 'Returned by PMU',
 };
 
-export function getNationalUlbStatusLabel(status: number): string {
+/** `inPmuReview`: the form's gate needs PMU; before that (or after a rollback) 8 is still "Approved by State". */
+export function getNationalUlbStatusLabel(status: number, inPmuReview = true): string {
+  if (status === FORM_STATUS.APPROVED_BY_STATE && !inPmuReview) return getFormStatusLabel(status);
   return NATIONAL_LABELS[status] ?? getFormStatusLabel(status);
 }
 
@@ -47,8 +49,8 @@ export function seesPmu(user: Pick<AuthUser, 'scope'>): boolean {
 }
 
 /** A ULB form status as `user` may read it: PMU's stages for national viewers, MoHUA wording for ULB and State users. */
-export function ulbFormStatusLabelFor(user: Pick<AuthUser, 'scope'>, status: number): string {
-  return seesPmu(user) ? getNationalUlbStatusLabel(status) : getUlbAudienceStatusLabel(status);
+export function ulbFormStatusLabelFor(user: Pick<AuthUser, 'scope'>, status: number, inPmuReview = true): string {
+  return seesPmu(user) ? getNationalUlbStatusLabel(status, inPmuReview) : getUlbAudienceStatusLabel(status);
 }
 
 /** One ULB-form log row's stage as `user` may see it: ULB and State users read PMU as MoHUA. */

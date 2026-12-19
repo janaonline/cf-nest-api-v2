@@ -33,15 +33,10 @@ export class MohuaUlbFormsService {
       this.formJson.findEnabledClaimEligibilitySources(yearId),
     ]);
     const slbLabelOf = (code: number) => slbLabels[code] ?? getFormStatusLabel(code);
-    // 8 reads "Pending PMU Review" only once the form's gate needs PMU (rollout 05); before that, or after a rollback,
-    // it is still "Approved by State".
     const inReview = new Set(
       sources.filter((s) => ulbFormInPmuReview(s.claimEligibility?.acceptedFormStatuses)).map((s) => s.formId),
     );
-    const ulbLabelOf = (formId: number) => (code: number) =>
-      code === FORM_STATUS.APPROVED_BY_STATE && !inReview.has(formId)
-        ? getFormStatusLabel(code)
-        : getNationalUlbStatusLabel(code);
+    const ulbLabelOf = (formId: number) => (code: number) => getNationalUlbStatusLabel(code, inReview.has(formId));
 
     const status = (
       key: keyof UlbFormStatusCodes,

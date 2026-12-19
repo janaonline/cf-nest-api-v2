@@ -211,6 +211,7 @@ describe('AnnualAccountsService', () => {
         ...auditedAnchor,
         form_status: 'RETURNED_BY_PMU',
         form_status_id: 14,
+        modifiedBy: 'pmu-1',
         stateDecision: {
           status: 'APPROVED',
           note: null,
@@ -240,6 +241,7 @@ describe('AnnualAccountsService', () => {
 
         const json = JSON.stringify(result);
         expect(result.data).not.toHaveProperty('pmuDecision');
+        expect(result.data).not.toHaveProperty('modifiedBy');
         expect(JSON.stringify(result)).not.toMatch(/ipAddress|userAgent/);
         expect(json).not.toMatch(/P\. Reviewer|10\.1\.1\.1|10\.2\.2\.2|ua-pmu|ua-state|pmu-1|s-1/);
         expect(result.data.returnInfo).toMatchObject({ by: 'MOHUA', note: 'Unsigned', docIds: ['auditors-report'] });
@@ -257,6 +259,7 @@ describe('AnnualAccountsService', () => {
         const result = await service.getDetails(ACCOUNT_ID, 'auditedData', user);
 
         expect(result.data.documents[0].stateDecision.decidedBy).toEqual({ name: 'P. Reviewer' });
+        expect(result.data.modifiedBy).toBe('pmu-1');
         expect(JSON.stringify(result)).not.toMatch(/10\.1\.1\.1|ua-pmu/);
       });
     });

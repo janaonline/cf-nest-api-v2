@@ -2,8 +2,9 @@ import { BadRequestException, ConflictException, Logger } from '@nestjs/common';
 import { Types } from 'mongoose';
 import { FORM_STATUS } from 'src/common/constants/form-status.constants';
 import type { AuthUser } from 'src/module/auth/auth-user.interface';
+import { ClaimGuardBusyException } from '../services/pmu-undo-eligibility.service';
 import type { UlbClaimLocks } from '../services/ulb-claim-lock.service';
-import { BULK_CHUNK_SIZE } from './ulb-form-workflow.constants';
+import { BULK_CHUNK_SIZE, ULB_FORM_CHANGED_MESSAGE } from './ulb-form-workflow.constants';
 import { UlbFormWorkflowService } from './ulb-form-workflow.service';
 import type { UlbFormLogEntry, UlbFormRecord, UlbFormWorkflowAdapter } from './ulb-form-workflow.types';
 
@@ -44,6 +45,7 @@ describe('UlbFormWorkflowService', () => {
   let claimLocks: { find: jest.Mock; lockYears: jest.Mock };
   let redis: Record<string, jest.Mock>;
   let session: Record<string, jest.Mock>;
+  let years: { _id: Types.ObjectId; year: string }[];
   let service: UlbFormWorkflowService;
 
   const logged = (): UlbFormLogEntry[] =>
@@ -109,12 +111,14 @@ describe('UlbFormWorkflowService', () => {
       endSession: jest.fn().mockResolvedValue(undefined),
       inTransaction: jest.fn().mockReturnValue(true),
     };
+    years = [];
     service = new UlbFormWorkflowService(
       { startSession: jest.fn().mockResolvedValue(session) } as never,
       undoGuard as never,
       claimLocks as never,
       redis as never,
       { get: () => 'test' } as never,
+      { find: jest.fn(() => chain(years)) } as never,
     );
   });
 
@@ -370,21 +374,92 @@ describe('UlbFormWorkflowService', () => {
   });
 
   describe('once-ever forms (PFMS submitted once for every year)', () => {
-    it('serialises with, and refreshes, every year whose letters hold the ULB', async () => {
-      const otherYear = oid();
+    const cleared = (year: unknown) =>
+      (redis.del.mock.calls as unknown[][]).filter(([key]) => String(key).includes(String(year)));
+
+    it('serialises with, and refreshes, every cycle year and every year whose letters hold the ULB', async () => {
+      const [nextYear, lockedYear] = [oid(), oid()];
+      years = [
+        { _id: raw['design_year'] as Types.ObjectId, year: '2026-27' },
+        { _id: nextYear, year: '2027-28' },
+        { _id: oid(), year: '2025-26' },
+      ];
       adapter.lockYearOf = () => null;
       claimLocks.find.mockResolvedValue(DRAFT_LOCK);
-      claimLocks.lockYears.mockResolvedValue([raw['design_year'], otherYear]);
+      claimLocks.lockYears.mockResolvedValue([raw['design_year'], lockedYear]);
 
       await service.run(adapter, id(), 'pmuReturn', { note: 'Wrong IFSC code', docIds: ['balance-sheet'] }, actor);
 
       expect(claimLocks.find.mock.calls[0][1]).toBeNull();
       const guardYears = undoGuard.touchClaimUndoGuard.mock.calls.map(([, year]) => String(year));
-      expect(guardYears).toEqual([String(raw['design_year']), String(otherYear)]);
-      const clearedYears = redis.del.mock.calls
-        .map(([key]) => String(key))
-        .filter((k) => k.includes(String(otherYear)));
-      expect(clearedYears).toHaveLength(1);
+      expect(guardYears[0]).toBe(String(raw['design_year']));
+      expect(guardYears.slice(1)).toEqual([String(nextYear), String(lockedYear)].sort());
+      expect(cleared(nextYear)).toHaveLength(1);
+      expect(cleared(lockedYear)).toHaveLength(1);
+    });
+
+    it('takes no guard on an approval but still refreshes every cycle year', async () => {
+      const nextYear = oid();
+      years = [{ _id: nextYear, year: '2027-28' }];
+      adapter.lockYearOf = () => null;
+
+      await service.run(adapter, id(), 'pmuApprove', {}, actor);
+
+      expect(undoGuard.touchClaimUndoGuard).not.toHaveBeenCalled();
+      expect(cleared(nextYear)).toHaveLength(1);
+    });
+
+    it('refreshes every cycle year after a bulk approval', async () => {
+      const nextYear = oid();
+      years = [{ _id: nextYear, year: '2027-28' }];
+      adapter.lockYearOf = () => null;
+
+      await service.runBulkPmuApprove(adapter, [id()], actor, 'batch-oe');
+
+      expect(cleared(nextYear)).toHaveLength(1);
+    });
+  });
+
+  describe('contention retry', () => {
+    const writeConflict = () => Object.assign(new Error('WriteConflict'), { code: 112 });
+    const pmuReturn = () =>
+      service.run(adapter, id(), 'pmuReturn', { note: 'Fix the sheet', docIds: ['balance-sheet'] }, actor);
+
+    it('re-runs the transaction when the State guard was busy', async () => {
+      undoGuard.touchClaimUndoGuard.mockRejectedValueOnce(new ClaimGuardBusyException());
+
+      await expect(pmuReturn()).resolves.toMatchObject({ toStatus: 14 });
+      expect(session.startTransaction).toHaveBeenCalledTimes(2);
+      expect(model.updateOne).toHaveBeenCalledTimes(1);
+    });
+
+    it('re-runs the transaction after a write conflict on the form', async () => {
+      model.updateOne.mockRejectedValueOnce(writeConflict());
+
+      await expect(pmuReturn()).resolves.toMatchObject({ toStatus: 14 });
+      expect(model.updateOne).toHaveBeenCalledTimes(2);
+    });
+
+    it('gives up after five tries with the same 409 as before', async () => {
+      undoGuard.touchClaimUndoGuard.mockRejectedValue(new ClaimGuardBusyException());
+      await expect(pmuReturn()).rejects.toThrow('This state is being updated by another action. Please try again.');
+      expect(undoGuard.touchClaimUndoGuard).toHaveBeenCalledTimes(5);
+
+      undoGuard.touchClaimUndoGuard.mockResolvedValue(undefined);
+      model.updateOne.mockRejectedValue(writeConflict());
+      await expect(pmuReturn()).rejects.toThrow(ULB_FORM_CHANGED_MESSAGE);
+    });
+
+    it('does not re-run a refusal or a status pin', async () => {
+      claimLocks.find.mockResolvedValue(SUBMITTED_LOCK);
+      await expect(pmuReturn()).rejects.toThrow(/submitted claim letter/);
+      expect(session.startTransaction).toHaveBeenCalledTimes(1);
+
+      claimLocks.find.mockResolvedValue(NO_LOCKS);
+      await expect(
+        service.run(adapter, id(), 'pmuApprove', { expectedStatus: FORM_STATUS.RETURNED_BY_PMU }, actor),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(session.startTransaction).toHaveBeenCalledTimes(2);
     });
   });
 

@@ -1092,12 +1092,14 @@ export class AnnualAccountsService implements OnModuleInit {
     };
   }
 
-  /** The raw section without S3 keys, IPs or user agents; PMU's decision only as `returnInfo` (S7). */
+  /** The raw section without S3 keys, IPs or user agents; PMU's decision only as `returnInfo`, and its actor id
+   *  (`modifiedBy` after a PMU action) only for readers who see PMU (S7). */
   private toDetailsView(sectionDoc: any, reader: AuthUser) {
-    const { pmuDecision, ...section } = this.stripS3Keys(sectionDoc);
+    const { pmuDecision, modifiedBy, ...section } = this.stripS3Keys(sectionDoc);
     const view = (d: DecisionInfo | null | undefined) => (d ? this.toDocDecisionView(d, reader) : null);
     return {
       ...section,
+      ...(seesPmu(reader) && { modifiedBy }),
       declaredBy: withoutClientInfo(section.declaredBy),
       stateDecision: view(section.stateDecision),
       mohuaDecision: view(section.mohuaDecision),

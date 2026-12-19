@@ -23,7 +23,8 @@ Portal Admin can view but not decide (the admin reviewer bypass of the State-for
   (10-500 characters after trimming) and, on AFS/PFS, `docIds`; if the form json can't be read the return is a 503.
 - `POST bulk-approve`: `ids` (at most 1,000) or `selectAllMatching` + `excludeIds`, never both; at most 5,000
   approved per request, plus `listedAt` (the worklist's `asOf` when the selection began): forms the State approved
-  after it are skipped. Throttled to 10 a minute.
+  after it are skipped (a form at 8 with no approval date counts as listed), and so are once-ever records from a year
+  whose PMU review is off. Throttled to 10 a minute.
 
 A form whose gate doesn't include 15 gets 409 `PMU_REVIEW_OFF_MESSAGE` on every POST.
 

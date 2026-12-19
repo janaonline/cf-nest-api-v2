@@ -19,5 +19,6 @@ One document per ULB, year and section (`sectionType` audited / unaudited), in `
 - At 14 (Returned by MoHUA) the ULB edits as after a State return. Only the documents PMU picked are RETURNED; the
   rest stay approved, so they can't be re-uploaded. `returnInfo` carries the remark, and submit clears `pmuDecision`.
 - ULB and State users see PMU as MoHUA, in status labels, document decisions (`by`, from the decision's `stage`) and
-  history. `GET :id` (details) sends decisions the same way: no IP, user agent or user id, and PMU only as `returnInfo`.
+  history. `GET :id` (details) sends decisions the same way: no IP, user agent or user id, and PMU only as `returnInfo`;
+  `modifiedBy` (PMU's user id after a PMU action) only goes to readers who see PMU.
 - The adapter refuses a PMU undo of a return while a discretionary exemption request is pending or approved.
