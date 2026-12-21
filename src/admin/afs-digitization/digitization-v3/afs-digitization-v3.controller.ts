@@ -18,6 +18,7 @@ import { Roles } from 'src/module/auth/decorators/roles.decorator';
 import { Role } from 'src/module/auth/enum/role.enum';
 import { RolesGuard } from 'src/module/auth/guards/roles.guard';
 import { AfsDigitizationV3QueryDto } from '../dto/afs-digitization-v3-query.dto';
+import { AfsStandardizationQueryDto } from '../dto/afs-standardization-query.dto';
 import { AfsXlFilesListDto } from '../dto/afs-xl-files-list.dto';
 import { AfsDigitizationV3QueueService } from './afs-digitization-v3-queue.service';
 import { AfsDigitizationV3Service } from './afs-digitization-v3.service';
@@ -41,6 +42,16 @@ export class AfsDigitizationV3Controller {
   @HttpCode(HttpStatus.OK)
   list(@Body() body: AfsDigitizationV3QueryDto) {
     return this.digitizationV3Service.list(body);
+  }
+
+  /**
+   * AFS Standardization list: one row per ULB for the year and audit type, with the status of its BS, BSS, IE and IES
+   * statements and whether all four are digitized (eligible). Paged by ULB, not by statement.
+   */
+  @Post('standardization/list')
+  @HttpCode(HttpStatus.OK)
+  listStandardization(@Body() body: AfsStandardizationQueryDto) {
+    return this.digitizationV3Service.listStandardization(body);
   }
 
   /** Plain paginated `afs_xl_files` list with multi-select year / doc type filters. */

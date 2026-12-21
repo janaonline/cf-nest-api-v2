@@ -19,6 +19,7 @@ import { YearIdToLabel } from 'src/core/constants/years';
 import { DOC_TYPES } from '../constants/docTypes';
 import { DUPLICATE_SLOT_ORDER, DuplicateCheckPdf, findDuplicateSlots } from '../helpers/afs-duplicate.helper';
 import { AfsDigitizationV3QueryDto } from '../dto/afs-digitization-v3-query.dto';
+import { AfsStandardizationQueryDto } from '../dto/afs-standardization-query.dto';
 import { AfsXlFilesListDto } from '../dto/afs-xl-files-list.dto';
 import { buildPopulationMatch } from 'src/core/helpers/populationCategory.helper';
 import { getUlbsLookupPipeline } from '../queries/afs-excel-files.query';
@@ -57,6 +58,31 @@ interface UlbRow {
   /** Same file as an earlier slot (set by the annual-account duplicates backfill): not queued, follows that slot */
   isDuplicate: boolean;
   duplicateOfDocType?: string;
+}
+
+/** The statements standardization needs, in display order */
+const STANDARDIZATION_DOC_TYPES = ['bal_sheet', 'bal_sheet_schedules', 'inc_exp', 'inc_exp_schedules'] as const;
+
+interface StandardizationDocument {
+  status: DigitizationV3Statuses;
+  hasPdf: boolean;
+  isDuplicate: boolean;
+  digitizedAt: Date | null;
+  error: string | null;
+}
+
+/** One ULB for the chosen year and audit type, with the state of each of its four statements */
+interface StandardizationRow {
+  ulb: Types.ObjectId;
+  ulbName: string;
+  ulbCode?: string;
+  stateId: Types.ObjectId;
+  stateName: string;
+  yearId: string;
+  auditType: string;
+  documents: Record<(typeof STANDARDIZATION_DOC_TYPES)[number], StandardizationDocument>;
+  /** All four statements are digitized */
+  eligible: boolean;
 }
 
 /** What the page needs to know about a ULB's v3 digitization, derived from ulbFile (never the heavy data). */
@@ -326,6 +352,84 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
     });
 
     return { success: true, data, totalCount: matching.length, metrics };
+  }
+
+  /**
+   * AFS Standardization list: one row per ULB for the chosen year and audit type, covering the four statements
+   * (BS, BSS, IE, IES). A row is eligible once all four are digitized. Grouping happens before paging, so every
+   * page holds complete rows and `totalCount` is the number of ULBs, not of statements.
+   */
+  async listStandardization(query: AfsStandardizationQueryDto) {
+    const auditType = query.auditType;
+    if (!auditType) throw new BadRequestException('auditType is required');
+    const page = query.page > 0 ? query.page : 1;
+    const limit = query.limit > 0 ? query.limit : 100;
+
+    const selections = await Promise.all(
+      STANDARDIZATION_DOC_TYPES.map((docType) =>
+        this.loadSelection({ ...query, docType } as AfsDigitizationV3QueryDto),
+      ),
+    );
+
+    const byUlb = new Map<string, StandardizationRow>();
+    selections.forEach(({ rows, records }, i) => {
+      const docType = STANDARDIZATION_DOC_TYPES[i];
+      for (const row of rows) {
+        const key = row.ulb.toString();
+        let entry = byUlb.get(key);
+        if (!entry) {
+          const created: StandardizationRow = {
+            ulb: row.ulb,
+            ulbName: row.ulbName,
+            ulbCode: row.ulbCode,
+            stateId: row.stateId,
+            stateName: row.stateName,
+            yearId: query.yearId,
+            auditType,
+            documents: {} as StandardizationRow['documents'],
+            eligible: false,
+          };
+          byUlb.set(key, created);
+          entry = created;
+        }
+        const record = records.get(key);
+        entry.documents[docType] = {
+          status: this.displayStatus(record),
+          hasPdf: !!row.pdfUrl,
+          isDuplicate: row.isDuplicate,
+          digitizedAt: record?.digitizedAt ?? null,
+          error: record?.error ?? null,
+        };
+      }
+    });
+
+    const all = [...byUlb.values()].sort((a, b) => a.ulbName.localeCompare(b.ulbName));
+    for (const entry of all) {
+      // A statement the ULB has no record for counts as missing, never as digitized
+      entry.eligible = STANDARDIZATION_DOC_TYPES.every(
+        (docType) => entry.documents[docType]?.status === DigitizationV3Statuses.DIGITIZED,
+      );
+      for (const docType of STANDARDIZATION_DOC_TYPES) {
+        entry.documents[docType] ??= {
+          status: DigitizationV3Statuses.NOT_DIGITIZED,
+          hasPdf: false,
+          isDuplicate: false,
+          digitizedAt: null,
+          error: null,
+        };
+      }
+    }
+
+    const eligibleCount = all.filter((r) => r.eligible).length;
+    const matching = query.eligibility ? all.filter((r) => r.eligible === (query.eligibility === 'eligible')) : all;
+
+    return {
+      success: true,
+      data: matching.slice((page - 1) * limit, page * limit),
+      totalCount: matching.length,
+      // Counts for the whole selection, ignoring the eligibility filter
+      metrics: { total: all.length, eligible: eligibleCount, notEligible: all.length - eligibleCount },
+    };
   }
 
   /**
