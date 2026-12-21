@@ -31,6 +31,10 @@ const hasStarted = (status: number | null): boolean => status !== null && !NOT_S
 
 /** Every return reads the same, whoever sent it back (State, Portal Admin, PMU, SO), so a column filters on one. */
 const RETURNED_LABEL = 'Returned';
+/** Shorter than the form label, to keep the table's cells narrow. */
+const LIVE_STATUS_LABELS: Readonly<Partial<Record<number, string>>> = {
+  [FORM_STATUS.APPROVED_BY_STATE]: 'Awaiting PMU Review',
+};
 
 /** One condition cell: the text, plus whole Rupees for an amount column (the page formats it in its own units). */
 export interface LiveConditionCell {
@@ -71,7 +75,7 @@ export function buildLiveConditionCell(
   let text: string;
   if (evidence?.bucket === 'INELIGIBLE') {
     const status = evidence.statusAtEvaluation ?? FORM_STATUS.NOT_STARTED;
-    text = isReturnedFormStatus(status) ? RETURNED_LABEL : getFormStatusLabel(status);
+    text = isReturnedFormStatus(status) ? RETURNED_LABEL : (LIVE_STATUS_LABELS[status] ?? getFormStatusLabel(status));
   } else {
     text = buildAnnexureCell(criterion, ulbId, unspentRupees);
   }

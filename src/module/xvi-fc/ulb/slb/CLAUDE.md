@@ -10,12 +10,12 @@ ULB form with no State review. Scope of this file: the status flow and audit tra
   views SLB (`state/ulb-submissions`, read-only `getForm`).
 - The Portal Admin can return a submitted SLB to the ULB (8 -> 4, shown "Returned") through
   `admin/form-actions` using `services/slb-admin-action.adapter.ts`, unless the ULB is in a claim letter (draft or
-  submitted). One ULB at a time, ticked ULBs, or every eligible ULB of a State (admin/form-actions ADR 0002). Its
-  remark is `adminDecision.note`, returned to the ULB as `returnInfo` only while the status is 4. `adminDecision`
-  itself (admin IP, user agent, requester) never leaves the server: `getForm` builds its response field by field, and
-  `saveDraft` / `finalSubmit` strip it. See admin/form-actions ADR 0001. A form with no `state` (saved before the
-  field, not yet backfilled) borrows its ULB's for the claim guard and the lock check; only a ULB with no State is
-  refused.
+  submitted; looked up through `common/services/ulb-claim-lock.service.ts`). One ULB at a time, ticked ULBs, or every
+  eligible ULB of a State (admin/form-actions ADR 0002). Its remark is `adminDecision.note`, returned to the ULB as
+  `returnInfo` only while the status is 4. `adminDecision` itself (admin IP, user agent, requester) never leaves the
+  server: `getForm` builds its response field by field, and `saveDraft` / `finalSubmit` strip it. See admin/form-actions
+  ADR 0001. A form with no `state` (saved before the field, not yet backfilled) borrows its ULB's for the claim guard
+  and the lock check; only a ULB with no State is refused.
 - `saveDraft` keeps 4 until the ULB resubmits (like DUR), and both `saveDraft` and `finalSubmit` write pinned on the
   status they read, so a save can't undo a submit or return that landed in between.
 - A resubmit goes back to 8. Claim letters then move it to 5 (SO approve) or 16 (SO return).

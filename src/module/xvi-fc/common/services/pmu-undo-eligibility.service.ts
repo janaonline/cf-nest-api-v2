@@ -47,6 +47,13 @@ export interface PmuUndoForm {
 /** Mongo's write conflict, and the duplicate key two transactions hit creating the same first guard. */
 const WRITE_CONFLICT_CODES = new Set([112, 11000]);
 
+/** The guard was taken by an overlapping transaction; the whole transaction may be retried. */
+export class ClaimGuardBusyException extends ConflictException {
+  constructor() {
+    super('This state is being updated by another action. Please try again.');
+  }
+}
+
 /**
  * When a PMU decision (approve → 15, return → 14) may still be undone, shared by all five PMU review
  * modules. Besides the form being in one of those two statuses and the caller being a PMU approver:
@@ -108,7 +115,7 @@ export class PmuUndoEligibilityService {
         .exec();
     } catch (err) {
       if (WRITE_CONFLICT_CODES.has((err as { code?: number }).code ?? -1)) {
-        throw new ConflictException('This state is being updated by another action. Please try again.');
+        throw new ClaimGuardBusyException();
       }
       throw err;
     }

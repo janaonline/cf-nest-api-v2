@@ -49,6 +49,15 @@ describe('ClaimLetterFormStatusService', () => {
   let inserted: { collection: string; rows: Record<string, unknown>[]; options: unknown }[];
   const historyIn = (collection: string) => inserted.filter((i) => i.collection === collection).flatMap((i) => i.rows);
 
+  /** The live lookup honours numeric status filters (a number or `$in` of numbers), as the database would. */
+  const matchesStatusFilter = (doc: Record<string, unknown>, filter: Record<string, unknown>) =>
+    Object.entries(filter).every(([field, value]) => {
+      if (typeof value === 'number') return doc[field] === value;
+      const list = (value as { $in?: unknown[] } | null)?.$in;
+      if (Array.isArray(list) && list.every((v) => typeof v === 'number')) return list.includes(doc[field]);
+      return true;
+    });
+
   const withChildren = (...sourceLists: unknown[][]) => {
     children = sourceLists.map((sources) => ({ ulbId: oid(), sources }));
   };
@@ -74,7 +83,7 @@ describe('ClaimLetterFormStatusService', () => {
                           ),
                       )
                       .map((id) => ({ _id: id, ...(storedDocs[String(id)] ?? {}) }))
-                  : (findDocs[name] ?? []),
+                  : (findDocs[name] ?? []).filter((doc) => matchesStatusFilter(doc, filter)),
               ),
           }),
           insertMany: (rows: Record<string, unknown>[], options: unknown) => {
@@ -331,6 +340,126 @@ describe('ClaimLetterFormStatusService', () => {
       /1 form\(s\) in this claim letter changed/,
     );
     expect(updateMany).not.toHaveBeenCalled();
+  });
+
+  describe('ULB waiting statuses from the gate (ADR 0011)', () => {
+    const bankGate = (acceptedFormStatuses: number[]) => ({
+      formId: 33,
+      claimEligibility: {
+        yearScope: 'SUBMISSION_PERIOD_SINGLETON',
+        acceptedFormStatuses,
+        source: {
+          collection: 'xvifc_bankaccounts',
+          fields: { ulb: 'ulb', currentFormStatus: 'currentFormStatus' },
+        },
+      },
+    });
+
+    it('moves a PMU-approved form from 15 once the gate is [15,5,7]', async () => {
+      const bank = oid();
+      withChildren([{ formId: 33, result: 'PASSED', formDocumentId: bank, statusAtEvaluation: 15 }]);
+      enabledSources = [bankGate([15, 5, 7])];
+
+      await service.moveFormsToMohuaReview(claimLetterId, approval, session);
+
+      const call = updateMany.mock.calls.find(([f]) => f._id.$in.some((id: Types.ObjectId) => id.equals(bank)));
+      expect(call?.[0].currentFormStatus).toBe(FORM_STATUS.UNDER_REVIEW_BY_SO);
+      expect(countDocuments).toHaveBeenCalledWith(
+        { _id: { $in: [bank] }, currentFormStatus: { $in: [15, 5, 7] } },
+        { session },
+      );
+    });
+
+    it('still moves a letter that froze 8 before the gate changed, and guards both statuses', async () => {
+      const bank = oid();
+      withChildren([{ formId: 33, result: 'PASSED', formDocumentId: bank, statusAtEvaluation: 8 }]);
+      enabledSources = [bankGate([15, 5, 7])];
+
+      await service.moveFormsToMohuaReview(claimLetterId, approval, session);
+
+      const call = updateMany.mock.calls.find(([f]) => f._id.$in.some((id: Types.ObjectId) => id.equals(bank)));
+      expect(call?.[0].currentFormStatus).toEqual({ $in: [15, 8] });
+    });
+
+    it('picks up live forms at 15 but not ones still waiting for PMU (8)', async () => {
+      const at15 = oid();
+      const at8 = oid();
+      withChildren([{ formId: 23, result: 'PASSED', formDocumentId: oid() }], []);
+      enabledSources = [bankGate([15, 5, 7])];
+      findDocs = {
+        xvifc_bankaccounts: [
+          { _id: at15, ulb: children[0].ulbId, currentFormStatus: 15 },
+          { _id: at8, ulb: children[1].ulbId, currentFormStatus: 8 },
+        ],
+      };
+
+      await service.moveFormsToMohuaReview(claimLetterId, approval, session);
+
+      const moved = updateMany.mock.calls.flatMap(([f]) => f._id.$in.map(String));
+      expect(moved).toContain(String(at15));
+      expect(moved).not.toContain(String(at8));
+    });
+
+    it('leaves a form the letter froze at 5 alone on approve: no write, no history row', async () => {
+      const bank = oid();
+      withChildren([{ formId: 33, result: 'PASSED', formDocumentId: bank, statusAtEvaluation: 5 }]);
+      enabledSources = [bankGate([15, 5, 7])];
+      storedDocs = { [String(bank)]: { currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_MOHUA } };
+      honourStatusFilter = true;
+
+      await service.moveFormsToMohuaReview(claimLetterId, approval, session);
+
+      const touched = updateMany.mock.calls.some(([f]) => f._id.$in.some((id: Types.ObjectId) => id.equals(bank)));
+      expect(touched).toBe(false);
+      expect(historyIn('xvifc_bankaccount_form_logs')).toEqual([]);
+    });
+
+    it('never reopens a returned ULB form that is already at 5', async () => {
+      const bank = oid();
+      withChildren([]);
+      enabledSources = [bankGate([15, 5, 7])];
+      findDocs = { xvifc_bankaccounts: [{ _id: bank, ulb: children[0].ulbId, currentFormStatus: 5 }] };
+
+      await service.returnFormsForCorrection(
+        claimLetterId,
+        {
+          stateFormIds: [],
+          stateRemark: null,
+          ulbReturns: [
+            { ulbId: children[0].ulbId, ulbFormIds: [33], rowFormIds: [], remark: 'Wrong IFSC', decision: approval },
+          ],
+        } as never,
+        approval,
+        session,
+      );
+
+      const call = updateMany.mock.calls.find(([f]) => f._id.$in.some((id: Types.ObjectId) => id.equals(bank)));
+      expect(call).toBeUndefined();
+    });
+
+    it('returns a PMU-approved ULB form from 15 to 16', async () => {
+      const bank = oid();
+      withChildren([]);
+      enabledSources = [bankGate([15, 5, 7])];
+      findDocs = { xvifc_bankaccounts: [{ _id: bank, ulb: children[0].ulbId, currentFormStatus: 15 }] };
+
+      await service.returnFormsForCorrection(
+        claimLetterId,
+        {
+          stateFormIds: [],
+          stateRemark: null,
+          ulbReturns: [
+            { ulbId: children[0].ulbId, ulbFormIds: [33], rowFormIds: [], remark: 'Wrong IFSC', decision: approval },
+          ],
+        } as never,
+        approval,
+        session,
+      );
+
+      const call = updateMany.mock.calls.find(([f]) => f._id.$in.some((id: Types.ObjectId) => id.equals(bank)));
+      expect(call?.[0].currentFormStatus).toBe(FORM_STATUS.UNDER_REVIEW_BY_SO);
+      expect(call?.[1].$set).toMatchObject({ currentFormStatus: FORM_STATUS.RETURNED_BY_SO });
+    });
   });
 
   describe('ULB forms found live, for a letter built before they were configured as conditions', () => {

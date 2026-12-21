@@ -17,7 +17,7 @@ import type {
   UlbEligibilityBucket,
   UlbEligibilityTally,
 } from 'src/module/xvi-fc/common/types/claim-eligibility.type';
-import { FORM_STATUS, type FormStatusType } from 'src/common/constants/form-status.constants';
+import { FORM_STATUS, getFormStatusLabel, type FormStatusType } from 'src/common/constants/form-status.constants';
 import { RedisService } from 'src/core/services/redis/redis.service';
 import { ClaimLetterBatch, ClaimLetterBatchDocument } from 'src/schemas/xvi-fc/state/claim-letter-batch.schema';
 import {
@@ -87,6 +87,8 @@ export interface ClaimLetterFailedCriterion {
   type: string;
   label: string;
   shortLabel: string;
+  /** The ULB form's status when it failed (ULB-owned forms only). */
+  status?: number | null;
 }
 
 /** A discretionary exemption worth flagging on a ULB's row: one under MoHUA review (it counts), or a
@@ -96,9 +98,12 @@ export interface ClaimLetterExemptionNote {
   status: 'UNDER_REVIEW' | 'REJECTED';
 }
 
-/** The batch a ULB is locked in; null only when that batch could not be read. */
+/** The letter a ULB is locked in; `batchNumber` and `statusLabel` are null only when that letter could not be read. */
 export interface ClaimLetterClaimedBatch {
   batchNumber: number | null;
+  resubmissionNumber: number;
+  /** The State list's label for that letter's status, e.g. "In Progress". */
+  statusLabel: string | null;
 }
 
 /** One ULB-bulk criterion with every ULB's bucket, for the claim letter's annexure tables. */
@@ -423,9 +428,11 @@ export class ClaimLetterEligibilityService {
       for (const [ulbId, bucket] of perUlb) {
         if (bucket !== 'INELIGIBLE') continue;
         perUlbEligible.set(ulbId, false);
+        const status = formEvidenceByUlbId?.get(ulbId)?.statusAtEvaluation;
+        const entry = status === undefined ? failedCriterion : { ...failedCriterion, status };
         const failed = perUlbFailedCriteria.get(ulbId);
-        if (failed) failed.push(failedCriterion);
-        else perUlbFailedCriteria.set(ulbId, [failedCriterion]);
+        if (failed) failed.push(entry);
+        else perUlbFailedCriteria.set(ulbId, [entry]);
       }
 
       for (const [ulbId, status] of discretionaryExemptionStatusByUlbId) {
@@ -550,13 +557,24 @@ export class ClaimLetterEligibilityService {
     const batchIds = [...new Set(locks.map((l) => String(l.claimLetter)))];
     const batches = await this.batchModel
       .find({ _id: { $in: batchIds.map((id) => new Types.ObjectId(id)) } })
-      .select('batchNumber')
-      .lean<{ _id: Types.ObjectId; batchNumber: number }[]>()
+      .select('batchNumber resubmissionNumber currentFormStatus')
+      .lean<{ _id: Types.ObjectId; batchNumber: number; resubmissionNumber?: number; currentFormStatus: number }[]>()
       .exec();
-    const batchNumberById = new Map(batches.map((b) => [String(b._id), b.batchNumber]));
+    // A letter holding locks is never discarded, so the plain status label is the State list's label.
+    const claimedById = new Map<string, ClaimLetterClaimedBatch>(
+      batches.map((b) => [
+        String(b._id),
+        {
+          batchNumber: b.batchNumber,
+          resubmissionNumber: b.resubmissionNumber ?? 0,
+          statusLabel: getFormStatusLabel(b.currentFormStatus),
+        },
+      ]),
+    );
+    const unreadable: ClaimLetterClaimedBatch = { batchNumber: null, resubmissionNumber: 0, statusLabel: null };
 
     for (const lock of locks) {
-      result.set(String(lock.ulbId), { batchNumber: batchNumberById.get(String(lock.claimLetter)) ?? null });
+      result.set(String(lock.ulbId), claimedById.get(String(lock.claimLetter)) ?? unreadable);
     }
     return result;
   }

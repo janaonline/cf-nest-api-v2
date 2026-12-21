@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (2026-11-12).
+Accepted (2026-11-12). The ULB form waiting status (8) is amended by ADR 0011.
 
 ## Context
 

@@ -17,6 +17,7 @@ import {
   canStateReviewForm,
   canStateUndoFormApproval,
   canUlbEditForm,
+  ULB_EDITABLE_STATUS_IDS,
 } from 'src/module/xvi-fc/common/utils/xvi-fc-form-status-access.util';
 import {
   resolveAdcScopeFilter,
@@ -32,6 +33,15 @@ import {
 } from 'src/module/xvi-fc/common/utils/xvi-fc-state-access.util';
 import { attachAdcOwnership } from 'src/module/xvi-fc/common/utils/xvi-fc-adc-rows.util';
 import { Adc, AdcDocument } from 'src/schemas/adc.schema';
+import {
+  getUlbAudienceStatusLabel,
+  logActorFor,
+  pmuReturnInfo,
+  statusLabelFor,
+  ULB_FORM_CHANGED_MESSAGE,
+} from 'src/module/xvi-fc/common/ulb-form-workflow/ulb-form-workflow.constants';
+import { UlbFormWorkflowService } from 'src/module/xvi-fc/common/ulb-form-workflow/ulb-form-workflow.service';
+import { DurWorkflowAdapter } from './dur-workflow.adapter';
 import { isNationalDashboardScope } from 'src/module/xvi-fc/common/utils/xvi-fc-scope.util';
 import { toObjectIdString } from 'src/common/utils/objectid.util';
 import { escapeRegex } from 'src/common/utils/regex.util';
@@ -63,6 +73,8 @@ import {
   buildDecisionRecord,
   resolveDeciderName,
   runBulkDecision,
+  decisionWithoutClientInfo,
+  withoutClientInfo,
   type BulkDecisionResult,
 } from 'src/module/xvi-fc/common/utils/xvi-fc-decision.util';
 import {
@@ -86,6 +98,7 @@ import { DUR_DOC_LABELS, DUR_FORM_ID, DUR_REPORTING_FINANCIAL_YEAR } from './con
 /** A DUR at one of these was sent back to the ULB; files it holds from before that are replaceable without limit. */
 const DUR_RETURNED_STATUSES: number[] = [
   FORM_STATUS.RETURNED_BY_STATE,
+  FORM_STATUS.RETURNED_BY_PMU,
   FORM_STATUS.RETURNED_BY_SO,
   FORM_STATUS.RETURNED_BY_MOHUA,
 ];
@@ -155,6 +168,9 @@ export class DurService {
 
     @InjectModel(Adc.name)
     private readonly adcModel: Model<AdcDocument>,
+    private readonly workflow: UlbFormWorkflowService,
+
+    private readonly workflowAdapter: DurWorkflowAdapter,
   ) {}
 
   /** Signs a document's stored S3 key into a short-lived, inline-viewable download URL — same
@@ -215,8 +231,8 @@ export class DurService {
 
   assertCanUlbUpload(dur: { currentFormStatus: number; documents: XviFcDur['documents'] }, docId: XviFcDurDocId) {
     if (!canUlbEditForm(dur.currentFormStatus)) {
-      throw new ForbiddenException(
-        `This form cannot be edited while its status is ${getFormStatusLabel(dur.currentFormStatus)}.`,
+      throw new ConflictException(
+        `This form cannot be edited while its status is ${getUlbAudienceStatusLabel(dur.currentFormStatus)}.`,
       );
     }
     const docSlot = dur.documents.find((d) => d.docId === docId);
@@ -242,13 +258,14 @@ export class DurService {
    * uploaded before that return is always replaceable and starts the count again.
    */
   passedReplacementsAfterUpload(
-    dur: Pick<XviFcDur, 'currentFormStatus' | 'documents' | 'stateDecision' | 'mohuaDecision'>,
+    dur: Pick<XviFcDur, 'currentFormStatus' | 'documents' | 'stateDecision' | 'mohuaDecision' | 'pmuDecision'>,
     docId: XviFcDurDocId,
   ): number | null {
     const docSlot = dur.documents.find((d) => d.docId === docId);
     const returnedAt = Math.max(
       dur.stateDecision?.decidedAt ? new Date(dur.stateDecision.decidedAt).getTime() : 0,
       dur.mohuaDecision?.decidedAt ? new Date(dur.mohuaDecision.decidedAt).getTime() : 0,
+      dur.pmuDecision?.decidedAt ? new Date(dur.pmuDecision.decidedAt).getTime() : 0,
     );
     const uploadedAt = docSlot?.currentUpload?.uploadedAt ? new Date(docSlot.currentUpload.uploadedAt).getTime() : 0;
     const isReturned = DUR_RETURNED_STATUSES.includes(dur.currentFormStatus) && uploadedAt <= returnedAt;
@@ -393,7 +410,11 @@ export class DurService {
     // that changed meanwhile (validation passed it, a concurrent upload replaced it) is never
     // overwritten. Before the history row and the job, so a 409 leaves neither behind.
     const written = await this.durModel.updateOne(
-      { _id: dur._id, documents: { $elemMatch: unchangedSlotMatch(dto.docId, docSlot) } },
+      {
+        _id: dur._id,
+        currentFormStatus: { $in: ULB_EDITABLE_STATUS_IDS },
+        documents: { $elemMatch: unchangedSlotMatch(dto.docId, docSlot) },
+      },
       {
         $set: {
           'documents.$.currentUpload': currentUpload,
@@ -533,14 +554,22 @@ export class DurService {
     const owner = await this.validateViewAccess(dur, user);
     const canDecide = owner ? canDecideUlb(user, owner) : await this.hasDecideAccessToUlb(user, dur.ulb);
 
+    const permissions: DurPermissions = this.buildDurPermissions(user, dur.currentFormStatus, canDecide);
+    if (permissions.canUndoApproval) {
+      const loaded = await this.workflow.load(this.workflowAdapter, { _id: dur._id });
+      const reason = loaded ? await this.workflow.refusal(this.workflowAdapter, loaded, 'stateUndo') : null;
+      if (reason) Object.assign(permissions, { canUndoApproval: false, undoBlockedReason: reason });
+    }
+
     return {
       id: dur._id.toString(),
       currentFormStatus: dur.currentFormStatus,
       currentFormStatusLabel: dur.currentFormStatusLabel,
       declaredAt: dur.declaredAt,
-      stateDecision: dur.stateDecision,
-      mohuaDecision: dur.mohuaDecision,
-      permissions: this.buildDurPermissions(user, dur.currentFormStatus, canDecide),
+      stateDecision: decisionWithoutClientInfo(dur.stateDecision),
+      mohuaDecision: decisionWithoutClientInfo(dur.mohuaDecision),
+      returnInfo: pmuReturnInfo(dur.currentFormStatus, dur.pmuDecision),
+      permissions,
       documents: dur.documents.map((d) => ({
         docId: d.docId,
         label: DUR_DOC_LABELS[d.docId as 'tiedGrant' | 'untiedGrant'],
@@ -549,10 +578,11 @@ export class DurService {
         currentUpload: d.currentUpload
           ? {
               ...d.currentUpload,
+              userInfo: withoutClientInfo(d.currentUpload.userInfo),
               file: { ...d.currentUpload.file, fileUrl: this.signDurFileUrl(d.currentUpload.file?.path) },
             }
           : null,
-        stateDecision: d.stateDecision,
+        stateDecision: decisionWithoutClientInfo(d.stateDecision),
         manualReviewDecision: d.manualReviewDecision,
         postRejectionAttemptsUsed: d.postRejectionAttemptsUsed,
         passedReplacementsUsed: d.passedReplacementsUsed ?? 0,
@@ -699,7 +729,9 @@ export class DurService {
     if (!dur) throw new NotFoundException('DUR form not found');
     if (dur.ulb.toString() !== user.ulb?.toString()) throw new ForbiddenException('Access denied');
     if (!canUlbEditForm(dur.currentFormStatus)) {
-      throw new ForbiddenException(`This form cannot be submitted while its status is ${dur.currentFormStatusLabel}.`);
+      throw new ConflictException(
+        `This form cannot be submitted while its status is ${getUlbAudienceStatusLabel(dur.currentFormStatus)}.`,
+      );
     }
 
     const notPassed = dur.documents.filter((d) => d.processingStatus !== 'PASSED');
@@ -710,18 +742,27 @@ export class DurService {
     }
 
     const now = new Date();
-    await this.durModel.updateOne(
-      { _id: dur._id },
+    // Also pinned on the files checked above, so a replaced or re-run upload can't slip in.
+    const submitted = await this.durModel.updateOne(
+      {
+        _id: dur._id,
+        currentFormStatus: dur.currentFormStatus,
+        ...(dur.documents.length && {
+          $and: dur.documents.map((d) => ({ documents: { $elemMatch: unchangedSlotMatch(d.docId, d) } })),
+        }),
+      },
       {
         $set: {
           declaredBy: { userId: new Types.ObjectId(user._id), role: user.role, ipAddress: null, userAgent: null },
           declaredAt: now,
           currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_STATE,
           currentFormStatusLabel: getFormStatusLabel(FORM_STATUS.UNDER_REVIEW_BY_STATE),
+          pmuDecision: null,
           modifiedBy: new Types.ObjectId(user._id),
         },
       },
     );
+    if (submitted.matchedCount === 0) throw new ConflictException(ULB_FORM_CHANGED_MESSAGE);
 
     await this.formLogModel.create({
       durId: dur._id,
@@ -759,8 +800,8 @@ export class DurService {
     const decision = buildDecisionRecord(dto.decision, dto.note, user, ipAddress, userAgent, deciderName);
 
     const updated = await this.durModel
-      .findByIdAndUpdate(
-        id,
+      .findOneAndUpdate(
+        { _id: record._id, currentFormStatus: record.currentFormStatus },
         {
           $set: {
             currentFormStatus: newStatus,
@@ -773,7 +814,7 @@ export class DurService {
       )
       .lean()
       .exec();
-    if (!updated) throw new NotFoundException('DUR form not found');
+    if (!updated) throw new ConflictException(ULB_FORM_CHANGED_MESSAGE);
 
     await this.formLogModel.create({
       durId: new Types.ObjectId(id),
@@ -822,54 +863,20 @@ export class DurService {
     if (!record) throw new NotFoundException('DUR form not found');
     await this.assertCanUndoDurApproval(user, record);
 
-    assertValidFormStatusTransition(record.currentFormStatus, FORM_STATUS.UNDER_REVIEW_BY_STATE);
-
-    const updated = await this.durModel
-      .findByIdAndUpdate(
-        id,
-        {
-          $set: {
-            currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_STATE,
-            currentFormStatusLabel: getFormStatusLabel(FORM_STATUS.UNDER_REVIEW_BY_STATE),
-            stateDecision: null,
-            // Restart the STATE review digest's dwell clock — an undone approval goes back on
-            // the pending-review pile today, not however many days ago it first entered review.
-            declaredAt: new Date(),
-            lastReminderSentAt: null,
-            modifiedBy: new Types.ObjectId(user._id),
-          },
-        },
-        { new: true },
-      )
-      .lean()
-      .exec();
-    if (!updated) throw new NotFoundException('DUR form not found');
-
-    const logBase = {
-      durId: new Types.ObjectId(id),
-      ulb: record.ulb,
-      designYear: record.design_year,
-      action: 'UNDO' as const,
-      actorStage: 'STATE' as const,
-      userInfo: { userId: new Types.ObjectId(user._id), role: user.role, ipAddress, userAgent },
-    };
-
-    await this.formLogModel.create({
-      ...logBase,
-      toStatus: FORM_STATUS.UNDO,
-      toStatusLabel: getFormStatusLabel(FORM_STATUS.UNDO),
-    });
-    await this.formLogModel.create({
-      ...logBase,
-      toStatus: FORM_STATUS.UNDER_REVIEW_BY_STATE,
-      toStatusLabel: getFormStatusLabel(FORM_STATUS.UNDER_REVIEW_BY_STATE),
-    });
+    // The engine refuses while the ULB is in a claim letter and logs 8 -> 10 -> 3.
+    const { toStatus } = await this.workflow.run(
+      this.workflowAdapter,
+      record._id,
+      'stateUndo',
+      { expectedStatus: FORM_STATUS.APPROVED_BY_STATE },
+      { user, name: await resolveDeciderName(this.userModel, user._id), ipAddress, userAgent },
+    );
 
     this.logger.log(`DUR approval undone by STATE — id=${id} by user=${user._id}`);
     return xviFcSuccess('DUR approval undone.', {
-      id: updated._id.toString(),
-      currentFormStatus: updated.currentFormStatus,
-      currentFormStatusLabel: updated.currentFormStatusLabel,
+      id: String(record._id),
+      currentFormStatus: toStatus as FormStatusType,
+      currentFormStatusLabel: getFormStatusLabel(toStatus),
     });
   }
 
@@ -887,9 +894,10 @@ export class DurService {
     if (!perms.includes(Permission.APPROVE_ULB_SUBMISSIONS)) {
       throw new ForbiddenException('You do not have permission to review ULB submissions');
     }
+    // 409, not 403: the page is just stale, and the UI logs out on 403.
     if (record.currentFormStatus !== FORM_STATUS.UNDER_REVIEW_BY_STATE) {
-      throw new ForbiddenException(
-        `This form cannot be decided while its status is ${getFormStatusLabel(record.currentFormStatus)}.`,
+      throw new ConflictException(
+        `This form cannot be decided while its status is ${getUlbAudienceStatusLabel(record.currentFormStatus)}.`,
       );
     }
   }
@@ -909,8 +917,8 @@ export class DurService {
       throw new ForbiddenException('You do not have permission to approve ULB submissions');
     }
     if (record.currentFormStatus !== FORM_STATUS.APPROVED_BY_STATE) {
-      throw new ForbiddenException(
-        `This form's approval cannot be undone while its status is ${getFormStatusLabel(record.currentFormStatus)}.`,
+      throw new ConflictException(
+        `This form's approval cannot be undone while its status is ${getUlbAudienceStatusLabel(record.currentFormStatus)}.`,
       );
     }
   }
@@ -1098,7 +1106,7 @@ export class DurService {
 
     const logs = await this.formLogModel
       .find({ durId: new Types.ObjectId(id) })
-      .sort({ createdAt: -1 })
+      .sort({ createdAt: -1, _id: -1 })
       .lean()
       .exec();
 
@@ -1107,9 +1115,8 @@ export class DurService {
       logs.map((log) => ({
         action: log.action,
         toStatus: log.toStatus,
-        toStatusLabel: log.toStatusLabel,
-        actorStage: log.actorStage,
-        actorRole: log.userInfo.role,
+        toStatusLabel: statusLabelFor(user, log.toStatus, log.toStatusLabel),
+        ...logActorFor(user, log.actorStage, log.userInfo.role),
         note: log.note ?? null,
         batchId: log.batchId ?? null,
         createdAt: (log as unknown as { createdAt: Date }).createdAt,
@@ -1139,6 +1146,9 @@ export class DurService {
       }
       return;
     }
+
+    // PMU (reviews these forms) and DoE (read-only) read the same history.
+    if (isNationalDashboardScope(user) && perms.includes(Permission.REVIEW_STATE_SUBMISSIONS_PMU)) return;
 
     throw new ForbiddenException('Access denied.');
   }

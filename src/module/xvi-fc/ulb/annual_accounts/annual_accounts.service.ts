@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
@@ -21,7 +22,9 @@ import { assertValidFormStatusTransition } from '../../../../common/utils/form-s
 import {
   AnnualAccountFormStatus,
   AnnualAccountSectionType,
+  DecisionInfo,
   FORM_STATUS_ID,
+  PmuDecisionInfo,
   XviFcAnnualAccount,
   XviFcAnnualAccountDocument,
 } from '../../../../schemas/xvi-fc/annual-account.schema';
@@ -77,7 +80,22 @@ import type { AuthUser } from '../../../auth/auth-user.interface';
 import { Scope, Permission } from '../../../auth/enum/roles-xvi-fc.enum';
 import { getEffectivePermissions } from '../../../auth/permissions.map';
 import { ANNUAL_ACCOUNT_PROCESSING_QUEUE } from '../../../../core/constants/queues';
-import { canUlbEditForm, canUlbSubmitForm } from '../../common/utils/xvi-fc-form-status-access.util';
+import {
+  canUlbEditForm,
+  canUlbSubmitForm,
+  ULB_EDITABLE_STATUS_IDS,
+} from '../../common/utils/xvi-fc-form-status-access.util';
+import {
+  decisionActor,
+  getNationalUlbStatusLabel,
+  getUlbAudienceStatusLabel,
+  seesPmu,
+  logActorFor,
+  pmuReturnInfo,
+  ULB_FORM_CHANGED_MESSAGE,
+} from '../../common/ulb-form-workflow/ulb-form-workflow.constants';
+import { UlbFormWorkflowService } from '../../common/ulb-form-workflow/ulb-form-workflow.service';
+import { ANNUAL_ACCOUNT_WORKFLOW_ADAPTERS, AnnualAccountWorkflowAdapter } from './annual-account-workflow.adapter';
 import { escapeRegex } from 'src/common/utils/regex.util';
 import {
   resolveAdcScopeFilter,
@@ -97,6 +115,7 @@ import {
   buildDecisionRecord,
   resolveDeciderName,
   runBulkDecision,
+  withoutClientInfo,
   type BulkDecisionResult,
 } from 'src/module/xvi-fc/common/utils/xvi-fc-decision.util';
 import {
@@ -132,6 +151,7 @@ const SECTION_KEY_TO_TYPE: Record<AnnualAccountSectionKey, AnnualAccountSectionT
 
 /** formId for each section, per the active upload-config formjson documents (30 = audited, 31 = provisional). */
 const SECTION_FORM_IDS: Record<AnnualAccountSectionKey, number> = { auditedData: 30, unauditedData: 31 };
+const UNDER_REVIEW_BY_STATE_ID = FORM_STATUS_ID[AnnualAccountFormStatus.UNDER_REVIEW_BY_STATE];
 
 /**
  * How long a document may sit at PROCESSING before it's treated as stuck (e.g. the worker
@@ -226,6 +246,8 @@ export class AnnualAccountsService implements OnModuleInit {
 
     private readonly exemptionResolverService: ExemptionResolverService,
     private readonly yearAccessService: YearAccessService,
+    private readonly workflow: UlbFormWorkflowService,
+    @Inject(ANNUAL_ACCOUNT_WORKFLOW_ADAPTERS) private readonly workflowAdapters: AnnualAccountWorkflowAdapter[],
   ) {}
 
   async onModuleInit() {
@@ -1098,7 +1120,33 @@ export class AnnualAccountsService implements OnModuleInit {
     await this.validateViewAccess(anchor, user);
     const exemption = await this.resolveExemptionStatusForResponse(anchor.ulb, anchor.design_year, section);
 
-    return { annualAccountId: anchor._id, data: sectionDoc ? this.stripS3Keys(sectionDoc) : null, ...exemption };
+    return {
+      annualAccountId: anchor._id,
+      data: sectionDoc ? this.toDetailsView(sectionDoc, user) : null,
+      ...exemption,
+    };
+  }
+
+  /** The raw section without S3 keys, IPs or user agents; PMU's decision only as `returnInfo`, and its actor id
+   *  (`modifiedBy` after a PMU action) only for readers who see PMU (S7). */
+  private toDetailsView(sectionDoc: any, reader: AuthUser) {
+    const { pmuDecision, modifiedBy, ...section } = this.stripS3Keys(sectionDoc);
+    const view = (d: DecisionInfo | null | undefined) => (d ? this.toDocDecisionView(d, reader) : null);
+    return {
+      ...section,
+      ...(seesPmu(reader) && { modifiedBy }),
+      declaredBy: withoutClientInfo(section.declaredBy),
+      stateDecision: view(section.stateDecision),
+      mohuaDecision: view(section.mohuaDecision),
+      returnInfo: pmuReturnInfo(section.form_status_id, pmuDecision),
+      documents: (section.documents ?? []).map((d: any) => ({
+        ...d,
+        stateDecision: view(d.stateDecision),
+        currentUpload: d.currentUpload
+          ? { ...d.currentUpload, userInfo: withoutClientInfo(d.currentUpload.userInfo) }
+          : null,
+      })),
+    };
   }
 
   /**
@@ -1197,6 +1245,7 @@ export class AnnualAccountsService implements OnModuleInit {
               decidedBy: { name: section.mohuaDecision.decidedBy?.name ?? null },
             }
           : null,
+        returnInfo: pmuReturnInfo(FORM_STATUS_ID[fs], section.pmuDecision as PmuDecisionInfo | null),
         documents: (section.documents ?? []).map((d: any) => ({
           docId: d.docId,
           uploadStatus: d.uploadStatus,
@@ -1223,14 +1272,7 @@ export class AnnualAccountsService implements OnModuleInit {
                 retryValidationAt: d.currentUpload.retryValidationAt ?? null,
               }
             : null,
-          stateDecision: d.stateDecision
-            ? {
-                status: d.stateDecision.status,
-                note: d.stateDecision.note,
-                decidedAt: d.stateDecision.decidedAt,
-                decidedBy: { name: d.stateDecision.decidedBy?.name ?? null },
-              }
-            : null,
+          stateDecision: d.stateDecision ? this.toDocDecisionView(d.stateDecision, user) : null,
           manualReviewDecision: d.manualReviewDecision
             ? {
                 status: d.manualReviewDecision.status,
@@ -1263,6 +1305,12 @@ export class AnnualAccountsService implements OnModuleInit {
     if (exemption.exemptionStatus === 'PENDING' || exemption.exemptionStatus === 'APPROVED') {
       data.permissions = { ...data.permissions, canUpload: false };
     }
+    if (data.permissions.canUndoApproval && sectionDoc) {
+      const adapter = this.workflowAdapterFor(section);
+      const record = await this.workflow.load(adapter, { _id: sectionDoc._id });
+      const reason = record ? await this.workflow.refusal(adapter, record, 'stateUndo') : null;
+      if (reason) data.permissions = { ...data.permissions, canUndoApproval: false, undoBlockedReason: reason };
+    }
 
     return {
       annualAccountId: anchor._id,
@@ -1285,14 +1333,13 @@ export class AnnualAccountsService implements OnModuleInit {
     const filter: Record<string, unknown> = { annualAccountId: new Types.ObjectId(id) };
     if (section) filter.section = section;
 
-    const logs = await this.formLogModel.find(filter).sort({ createdAt: -1 }).lean().exec();
+    const logs = await this.formLogModel.find(filter).sort({ createdAt: -1, _id: -1 }).lean().exec();
 
     return logs.map((log) => ({
       section: log.section,
       action: log.action,
       toStatus: log.toStatus,
-      actorStage: log.actorStage,
-      actorRole: log.userInfo.role,
+      ...logActorFor(user, log.actorStage, log.userInfo.role),
       note: log.note ?? null,
       batchId: log.batchId ?? null,
       documents: log.documents ?? [],
@@ -1312,7 +1359,7 @@ export class AnnualAccountsService implements OnModuleInit {
     if (!docSlot) throw new NotFoundException('Document not found in this section');
 
     if (!canUlbReuploadDocument(sectionDoc.form_status_id, docSlot.stateDecision)) {
-      throw new ForbiddenException('This document has already been approved and cannot be removed.');
+      throw new ConflictException('This document has already been approved and cannot be removed.');
     }
 
     if (
@@ -1334,7 +1381,11 @@ export class AnnualAccountsService implements OnModuleInit {
 
     // Compare-and-set (see upsertDocumentSlot): never removes an upload that changed since the checks.
     const removed = await this.annualAccountModel.updateOne(
-      { _id: sectionDoc._id, documents: { $elemMatch: unchangedSlotMatch(docId, docSlot) } },
+      {
+        _id: sectionDoc._id,
+        form_status_id: { $in: ULB_EDITABLE_STATUS_IDS },
+        documents: { $elemMatch: unchangedSlotMatch(docId, docSlot) },
+      },
       {
         $set: {
           'documents.$.currentUpload': null,
@@ -1361,7 +1412,7 @@ export class AnnualAccountsService implements OnModuleInit {
     userAgent: string | null = null,
   ) {
     const { anchor, sectionDoc } = await this.resolveSectionDocument(id, section);
-    // this.validateSubmitAccess(doc, user);
+    this.validateSubmitAccess(anchor, user);
     await this.assertNotBlockedByPendingExemption(anchor.ulb, anchor.design_year, section);
     await this.ulbEligibilityService.assertUlbEligibleForGrantCycle(
       anchor.ulb,
@@ -1374,7 +1425,9 @@ export class AnnualAccountsService implements OnModuleInit {
     }
 
     if (!canUlbSubmitForm(sectionDoc.form_status_id)) {
-      throw new ForbiddenException(`This section cannot be submitted while its status is ${sectionDoc.form_status}.`);
+      throw new ConflictException(
+        `This section cannot be submitted while its status is ${getUlbAudienceStatusLabel(sectionDoc.form_status_id)}.`,
+      );
     }
 
     // Resolve which docIds are currently required by the active upload config.
@@ -1402,12 +1455,17 @@ export class AnnualAccountsService implements OnModuleInit {
       .map((d: any) => d.docId as string);
     if (stillReturned.length > 0) {
       throw new BadRequestException(
-        `Cannot submit — these documents were returned by the state and must be re-uploaded first: ${stillReturned.join(', ')}`,
+        `Cannot submit - these documents were returned and must be re-uploaded first: ${stillReturned.join(', ')}`,
       );
     }
 
-    await this.annualAccountModel.updateOne(
-      { _id: sectionDoc._id },
+    // Also pinned on the files checked above, so a replaced or re-run upload can't slip in.
+    const submitted = await this.annualAccountModel.updateOne(
+      {
+        _id: sectionDoc._id,
+        form_status_id: sectionDoc.form_status_id,
+        $and: docsToCheck.map((d: any) => ({ documents: { $elemMatch: unchangedSlotMatch(d.docId, d) } })),
+      },
       {
         $set: {
           form_status: AnnualAccountFormStatus.UNDER_REVIEW_BY_STATE,
@@ -1416,10 +1474,12 @@ export class AnnualAccountsService implements OnModuleInit {
           declaredBy: { userId: new Types.ObjectId(user._id), role: user.role, ipAddress, userAgent },
           declaredAt: new Date(),
           lastReminderSentAt: null,
+          pmuDecision: null,
           modifiedBy: new Types.ObjectId(user._id),
         },
       },
     );
+    if (submitted.matchedCount === 0) throw new ConflictException(ULB_FORM_CHANGED_MESSAGE);
 
     await this.formLogModel.create({
       annualAccountId: new Types.ObjectId(id),
@@ -1478,10 +1538,12 @@ export class AnnualAccountsService implements OnModuleInit {
     // form-log audit trail only change on the explicit final "Approve Section"/"Return Section"
     // action (decideSection), not the moment any one document is approved or returned.
     // Provisional until then — STATE can undo it (see undoDocumentDecision) any time before.
-    await this.annualAccountModel.updateOne(
-      { _id: sectionDoc._id, 'documents.docId': docId },
+    // Pinned on the section still being under State review, so it can't land after Approve/Return Section.
+    const decided = await this.annualAccountModel.updateOne(
+      { _id: sectionDoc._id, form_status_id: UNDER_REVIEW_BY_STATE_ID, 'documents.docId': docId },
       { $set: { 'documents.$.stateDecision': decision, updatedAt: new Date() } },
     );
+    if (decided.matchedCount === 0) throw new ConflictException(ULB_FORM_CHANGED_MESSAGE);
 
     this.logger.log(
       `Document ${dto.decision.toLowerCase()} — annualAccountId=${id} section=${dto.section} docId=${docId} by user=${user._id}`,
@@ -1510,10 +1572,11 @@ export class AnnualAccountsService implements OnModuleInit {
       throw new ConflictException(EXEMPT_DOC_CONFLICT_MESSAGE);
     }
 
-    await this.annualAccountModel.updateOne(
-      { _id: sectionDoc._id, 'documents.docId': docId },
+    const undone = await this.annualAccountModel.updateOne(
+      { _id: sectionDoc._id, form_status_id: UNDER_REVIEW_BY_STATE_ID, 'documents.docId': docId },
       { $set: { 'documents.$.stateDecision': null, updatedAt: new Date() } },
     );
+    if (undone.matchedCount === 0) throw new ConflictException(ULB_FORM_CHANGED_MESSAGE);
 
     this.logger.log(
       `Document decision undone — annualAccountId=${id} section=${section} docId=${docId} by user=${user._id}`,
@@ -1585,8 +1648,8 @@ export class AnnualAccountsService implements OnModuleInit {
     // swept into this bulk action — already-decided documents are left exactly as they are.
     const toBulkDecide = effectiveByDoc.filter((d) => d.effective === null).map((d) => d.docId);
 
-    await this.annualAccountModel.updateOne(
-      { _id: sectionDoc._id },
+    const decided = await this.annualAccountModel.updateOne(
+      { _id: sectionDoc._id, form_status_id: sectionDoc.form_status_id },
       {
         $set: {
           form_status: newStatus,
@@ -1605,6 +1668,7 @@ export class AnnualAccountsService implements OnModuleInit {
       },
       toBulkDecide.length > 0 ? { arrayFilters: [{ 'elem.docId': { $in: toBulkDecide } }] } : undefined,
     );
+    if (decided.matchedCount === 0) throw new ConflictException(ULB_FORM_CHANGED_MESSAGE);
 
     // Only a RETURNED event can end up with genuinely mixed per-document outcomes (some still
     // individually APPROVED, others RETURNED) — an APPROVED event always has every document
@@ -1674,49 +1738,39 @@ export class AnnualAccountsService implements OnModuleInit {
     if (!sectionDoc) throw new NotFoundException('Section not found');
     await this.assertCanUndoSectionApproval(anchor, user, sectionDoc.form_status);
 
-    assertValidFormStatusTransition(
-      sectionDoc.form_status_id,
-      FORM_STATUS_ID[AnnualAccountFormStatus.UNDER_REVIEW_BY_STATE],
+    // The engine refuses while the ULB is in a claim letter and logs 8 -> 10 -> 3.
+    await this.workflow.run(
+      this.workflowAdapterFor(section),
+      sectionDoc._id,
+      'stateUndo',
+      { expectedStatus: FORM_STATUS_ID[AnnualAccountFormStatus.APPROVED_BY_STATE] },
+      { user, name: await resolveDeciderName(this.userModel, user._id), ipAddress, userAgent },
     );
-
-    await this.annualAccountModel.updateOne(
-      { _id: sectionDoc._id },
-      {
-        $set: {
-          form_status: AnnualAccountFormStatus.UNDER_REVIEW_BY_STATE,
-          form_status_id: FORM_STATUS_ID[AnnualAccountFormStatus.UNDER_REVIEW_BY_STATE],
-          stateDecision: null,
-          // Restart the STATE review digest's dwell clock — an undone approval goes back on the
-          // pending-review pile today, not however many days ago it first entered review.
-          declaredAt: new Date(),
-          lastReminderSentAt: null,
-          // Undoing the section-level approval also undoes every document's individual
-          // decision — otherwise they'd all still show APPROVED and re-approving the section
-          // immediately after would trivially succeed with no real re-review (see decideSection).
-          'documents.$[].stateDecision': null,
-          modifiedBy: new Types.ObjectId(user._id),
-        },
-      },
-    );
-
-    const userInfo = { userId: new Types.ObjectId(user._id), role: user.role, ipAddress, userAgent };
-    const logBase = {
-      annualAccountId: new Types.ObjectId(id),
-      ulb: anchor.ulb,
-      designYear: anchor.design_year,
-      section,
-      formId: SECTION_FORM_IDS[section],
-      action: 'UNDO' as const,
-      actorStage: 'STATE' as const,
-      userInfo,
-    };
-
-    await this.formLogModel.create({ ...logBase, toStatus: AnnualAccountFormStatus.UNDO });
-    await this.formLogModel.create({ ...logBase, toStatus: AnnualAccountFormStatus.UNDER_REVIEW_BY_STATE });
 
     this.logger.log(`Section approval undone — annualAccountId=${id} section=${section} by user=${user._id}`);
 
     return this.getProcessingStatus(id, section, user);
+  }
+
+  /** A State, PMU or SO decision as `reader` may see it: never the decider's id, IP or user agent, and no PMU or SO
+   *  name for ULB/State readers. */
+  private toDocDecisionView(decision: DecisionInfo, reader: AuthUser) {
+    const by = decisionActor(decision);
+    const name = decision.decidedBy?.name ?? null;
+    return {
+      status: decision.status,
+      note: decision.note,
+      decidedAt: decision.decidedAt,
+      by,
+      decidedBy: { name: by === 'STATE' || seesPmu(reader) ? name : null },
+    };
+  }
+
+  private workflowAdapterFor(section: AnnualAccountSectionKey): AnnualAccountWorkflowAdapter {
+    const formId = SECTION_FORM_IDS[section];
+    const adapter = this.workflowAdapters.find((a) => a.formId === formId);
+    if (!adapter) throw new Error(`No workflow adapter for formId ${formId}`);
+    return adapter;
   }
 
   private async assertCanUndoSectionApproval(
@@ -1733,7 +1787,10 @@ export class AnnualAccountsService implements OnModuleInit {
       throw new ForbiddenException('You do not have permission to approve ULB submissions');
     }
     if (sectionStatus !== AnnualAccountFormStatus.APPROVED_BY_STATE) {
-      throw new ForbiddenException(`This section's approval cannot be undone while its status is ${sectionStatus}.`);
+      // 409: a stale page (e.g. PMU acted meanwhile); a 403 would log the user out.
+      throw new ConflictException(
+        `This section's approval cannot be undone while its status is ${getUlbAudienceStatusLabel(FORM_STATUS_ID[sectionStatus])}.`,
+      );
     }
   }
 
@@ -1864,8 +1921,11 @@ export class AnnualAccountsService implements OnModuleInit {
     if (!perms.includes(Permission.APPROVE_ULB_SUBMISSIONS)) {
       throw new ForbiddenException('You do not have permission to approve ULB submissions');
     }
+    // 409, not 403: the page is just stale, and the UI logs out on 403.
     if (!canStateDecideAnnualAccount(sectionStatus)) {
-      throw new ForbiddenException(`This section cannot be decided while its status is ${sectionStatus}.`);
+      throw new ConflictException(
+        `This section cannot be decided while its status is ${getUlbAudienceStatusLabel(FORM_STATUS_ID[sectionStatus])}.`,
+      );
     }
   }
 
@@ -1977,7 +2037,9 @@ export class AnnualAccountsService implements OnModuleInit {
       throw new ForbiddenException('You do not have permission to review state submissions');
     }
     if (!canMohuaDecideAnnualAccount(sectionStatus)) {
-      throw new ForbiddenException(`This section cannot be decided while its status is ${sectionStatus}.`);
+      throw new ConflictException(
+        `This section cannot be decided while its status is ${getNationalUlbStatusLabel(FORM_STATUS_ID[sectionStatus])}.`,
+      );
     }
   }
 
@@ -2124,8 +2186,9 @@ export class AnnualAccountsService implements OnModuleInit {
 
     const targetObjId = target._id;
 
+    // Status flips are limited to editable statuses: a PMU undo landing after the checks must not be overwritten.
     await this.annualAccountModel.updateOne(
-      { _id: targetObjId, yearId: null },
+      { _id: targetObjId, yearId: null, form_status_id: { $in: ULB_EDITABLE_STATUS_IDS } },
       {
         $set: {
           yearId: new Types.ObjectId(yearId),
@@ -2141,7 +2204,11 @@ export class AnnualAccountsService implements OnModuleInit {
     // a section the state returned, and which is now being re-touched, restarts its reminder clock
     // instead of keeping the stale one from whenever it first ever went IN_PROGRESS.
     await this.annualAccountModel.updateOne(
-      { _id: targetObjId, form_status: { $ne: AnnualAccountFormStatus.IN_PROGRESS } },
+      {
+        _id: targetObjId,
+        form_status: { $ne: AnnualAccountFormStatus.IN_PROGRESS },
+        form_status_id: { $in: ULB_EDITABLE_STATUS_IDS },
+      },
       {
         $set: {
           form_status: AnnualAccountFormStatus.IN_PROGRESS,
@@ -2167,7 +2234,11 @@ export class AnnualAccountsService implements OnModuleInit {
     const passedReplacementsUsed = slotGuard?.passedReplacementsUsed ?? null;
     if (slotGuard?.slot) {
       const updated = await this.annualAccountModel.updateOne(
-        { _id: targetObjId, documents: { $elemMatch: unchangedSlotMatch(docId, slotGuard.slot) } },
+        {
+          _id: targetObjId,
+          form_status_id: { $in: ULB_EDITABLE_STATUS_IDS },
+          documents: { $elemMatch: unchangedSlotMatch(docId, slotGuard.slot) },
+        },
         {
           $set: {
             'documents.$.currentUpload': currentUpload,
@@ -2183,7 +2254,7 @@ export class AnnualAccountsService implements OnModuleInit {
       if (updated.modifiedCount === 0) throw new ConflictException(DOCUMENT_CHANGED_MESSAGE);
     } else {
       const pushed = await this.annualAccountModel.updateOne(
-        { _id: targetObjId, 'documents.docId': { $ne: docId } },
+        { _id: targetObjId, form_status_id: { $in: ULB_EDITABLE_STATUS_IDS }, 'documents.docId': { $ne: docId } },
         {
           $push: {
             documents: {
@@ -2256,12 +2327,14 @@ export class AnnualAccountsService implements OnModuleInit {
     if (!sectionDoc) return null;
 
     if (!canUlbEditForm(sectionDoc.form_status_id)) {
-      throw new ForbiddenException(`This section cannot be edited while its status is ${sectionDoc.form_status}.`);
+      throw new ConflictException(
+        `This section cannot be edited while its status is ${getUlbAudienceStatusLabel(sectionDoc.form_status_id)}.`,
+      );
     }
 
     const docSlot = sectionDoc.documents.find((d) => d.docId === docId);
     if (!canUlbReuploadDocument(sectionDoc.form_status_id, docSlot?.stateDecision)) {
-      throw new ForbiddenException('This document has already been approved and cannot be re-uploaded.');
+      throw new ConflictException('This document has already been approved and cannot be re-uploaded.');
     }
 
     if (
@@ -2352,16 +2425,13 @@ export class AnnualAccountsService implements OnModuleInit {
     };
   }
 
+  // No FINAL_SUBMIT_TO_STATE_DMA check: no role is granted it (permissions.map.ts), which is why ba8b0038 disabled the call.
   private validateSubmitAccess(doc: any, user: AuthUser) {
     if (user.scope !== Scope.ULB) {
       throw new ForbiddenException('Only ULB users can submit annual accounts');
     }
     if (doc.ulb?.toString() !== user.ulb?.toString()) {
       throw new ForbiddenException('Access denied');
-    }
-    const perms = getEffectivePermissions(user);
-    if (!perms.includes(Permission.FINAL_SUBMIT_TO_STATE_DMA)) {
-      throw new ForbiddenException('You do not have permission to submit annual accounts');
     }
   }
 

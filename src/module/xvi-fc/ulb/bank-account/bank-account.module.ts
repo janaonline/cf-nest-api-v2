@@ -18,8 +18,10 @@ import { UlbEligibilityModule } from 'src/module/ulb-eligibility/ulb-eligibility
 import { FormJsonModule } from 'src/master/form-json/form-json.module';
 import { FormJsonConfigModule } from 'src/master/form-json-config/form-json-config.module';
 import { RemindersModule } from '../../common/reminders/reminders.module';
+import { XviFcCommonModule } from '../../common/xvi-fc-common.module';
 import { BankAccountController } from './bank-account.controller';
 import { BankAccountService } from './bank-account.service';
+import { BankAccountWorkflowAdapter } from './bank-account-workflow.adapter';
 
 @Module({
   imports: [
@@ -42,9 +44,10 @@ import { BankAccountService } from './bank-account.service';
     FormJsonModule,
     FormJsonConfigModule,
     RemindersModule,
+    XviFcCommonModule,
   ],
   controllers: [BankAccountController],
-  providers: [BankAccountService, S3Service],
-  exports: [BankAccountService],
+  providers: [BankAccountService, S3Service, BankAccountWorkflowAdapter],
+  exports: [BankAccountService, BankAccountWorkflowAdapter],
 })
 export class BankAccountModule {}

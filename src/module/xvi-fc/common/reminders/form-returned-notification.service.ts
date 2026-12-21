@@ -19,6 +19,8 @@ const CLAIM_LETTER_STATE_TEMPLATE_SLUG = 'claim-letter-returned-state';
 const CLAIM_LETTER_ULB_TEMPLATE_SLUG = 'claim-letter-returned-ulb';
 // Neutral wording (no "by the State"): used when the Portal Admin returns a form on the ULB's request.
 const RETURNED_FOR_CORRECTION_TEMPLATE_SLUG = 'form-returned-for-correction';
+// PMU's return of a ULB form. Says MoHUA, never PMU.
+const RETURNED_BY_MOHUA_TEMPLATE_SLUG = 'ulb-form-returned-by-mohua';
 
 /** "A", "A and B", "A, B and C". */
 const joinWithAnd = (items: readonly string[]): string =>
@@ -387,6 +389,51 @@ const RETURNED_FOR_CORRECTION_BODY = `
 </html>
 `.trim();
 
+const RETURNED_BY_MOHUA_SUBJECT = 'Action Required: Your XVI-FC {{formName}} Was Returned by MoHUA';
+
+const RETURNED_BY_MOHUA_BODY = `
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Your XVI-FC Submission Was Returned by MoHUA</title>
+  <style>${RETURN_EMAIL_STYLE}</style>
+</head>
+<body>
+  <div class="wrapper">
+    <div class="header">
+      <div class="header-title">XVI Finance Commission - CityFinance Portal</div>
+    </div>
+    <div class="body">
+      <h2>Your Submission Was Returned by MoHUA</h2>
+      <p>Dear Sir / Madam,</p>
+      <p>
+        Your XVI-FC <strong>{{formName}}</strong> submission for <strong>{{ulbName}}</strong> was reviewed by MoHUA
+        and <strong>returned for correction</strong>.
+      </p>
+      <div class="info-box">
+        <p><strong>ULB:</strong> {{ulbName}}</p>
+        <p><strong>Form:</strong> {{formName}}</p>
+        <p><strong>Status:</strong> Returned by MoHUA</p>
+      </div>
+      {{returnReasonBlock}}
+      <p>Please log in to City Finance, make the required changes and submit the form again for State review.</p>
+      <div class="cta">
+        <a href="{{loginLink}}" target="_blank">Login &amp; Resubmit</a>
+      </div>
+      <div class="note">
+        <strong>Note:</strong> If you have already corrected and resubmitted this form, please disregard this email.
+      </div>
+    </div>
+    <div class="footer">
+      &copy; CityFinance - Ministry of Housing and Urban Affairs, Government of India
+    </div>
+  </div>
+</body>
+</html>
+`.trim();
+
 /**
  * One-off notification (not a dwell-time cron) fired synchronously the moment STATE returns a
  * ULB's Annual Account section or Bank Account form — "your form was returned, please log in and
@@ -439,6 +486,12 @@ export class FormReturnedNotificationService {
         'Form Returned for Correction (ULB)',
         RETURNED_FOR_CORRECTION_SUBJECT,
         RETURNED_FOR_CORRECTION_BODY,
+      ),
+      this.seedOne(
+        RETURNED_BY_MOHUA_TEMPLATE_SLUG,
+        'Form Returned by MoHUA (ULB)',
+        RETURNED_BY_MOHUA_SUBJECT,
+        RETURNED_BY_MOHUA_BODY,
       ),
     ]);
     const created = createdEach.some(Boolean);
@@ -528,6 +581,11 @@ export class FormReturnedNotificationService {
     note: string | null;
   }): Promise<void> {
     await this.sendUlbReturnEmail(RETURNED_FOR_CORRECTION_TEMPLATE_SLUG, 'Remarks', params);
+  }
+
+  /** PMU returned a ULB form. The ULB sees MoHUA, never PMU. */
+  async notifyReturnedByMohua(params: { ulbId: Types.ObjectId; formName: string; note: string | null }): Promise<void> {
+    await this.sendUlbReturnEmail(RETURNED_BY_MOHUA_TEMPLATE_SLUG, "MoHUA's remarks", params);
   }
 
   /**

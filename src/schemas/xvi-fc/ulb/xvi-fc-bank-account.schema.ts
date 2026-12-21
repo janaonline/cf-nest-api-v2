@@ -1,7 +1,12 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { HydratedDocument, Schema as MongooseSchema, Types } from 'mongoose';
 import { FORM_STATUS, getFormStatusLabel, type FormStatusType } from 'src/common/constants/form-status.constants';
-import { DecisionInfo, DecisionInfoSchema } from 'src/schemas/xvi-fc/annual-account.schema';
+import {
+  DecisionInfo,
+  DecisionInfoSchema,
+  PmuDecisionInfo,
+  PmuDecisionInfoSchema,
+} from 'src/schemas/xvi-fc/annual-account.schema';
 import type { SubmissionScope } from 'src/schemas/form-json-config.schema';
 
 export type XviFcBankAccountDocument = HydratedDocument<XviFcBankAccount>;
@@ -102,6 +107,8 @@ export class XviFcBankAccount {
       FORM_STATUS.SUBMISSION_ACKNOWLEDGED_BY_MOHUA,
       FORM_STATUS.APPROVED_BY_STATE,
       FORM_STATUS.AWAITING_CLAIM_LETTER,
+      FORM_STATUS.RETURNED_BY_PMU,
+      FORM_STATUS.UNDER_REVIEW_BY_SO,
       FORM_STATUS.RETURNED_BY_SO,
     ],
     default: FORM_STATUS.NOT_STARTED,
@@ -119,6 +126,9 @@ export class XviFcBankAccount {
   /** Current/latest MoHUA decision — null until MoHUA acts on what state handed off. */
   @Prop({ type: DecisionInfoSchema, default: null })
   mohuaDecision!: DecisionInfo | null;
+
+  @Prop({ type: PmuDecisionInfoSchema, default: null })
+  pmuDecision?: PmuDecisionInfo | null;
 
   @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'User' })
   submittedBy?: Types.ObjectId;
@@ -141,6 +151,8 @@ export class XviFcBankAccount {
 export const XviFcBankAccountSchema = SchemaFactory.createForClass(XviFcBankAccount);
 
 XviFcBankAccountSchema.index({ ulb: 1, designYear: 1 }, { unique: true });
+// PMU worklist and summary.
+XviFcBankAccountSchema.index({ currentFormStatus: 1, state: 1 });
 
 /**
  * Enforces at most one ONCE_EVER doc per ulb atomically at the DB level. The {ulb, designYear}

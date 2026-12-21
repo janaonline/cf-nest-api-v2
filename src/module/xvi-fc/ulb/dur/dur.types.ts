@@ -4,8 +4,9 @@ export interface DurFormLogEntry {
   action: 'SUBMITTED' | 'APPROVED' | 'RETURNED' | 'UNDO';
   toStatus: FormStatusType;
   toStatusLabel: string;
-  actorStage: 'ULB' | 'STATE' | 'MOHUA';
-  actorRole: string;
+  actorStage: 'ULB' | 'STATE' | 'PMU' | 'MOHUA';
+  /** Null on a PMU row read by a ULB or State user. */
+  actorRole: string | null;
   note: string | null;
   batchId: string | null;
   createdAt: Date;
@@ -16,4 +17,6 @@ export interface DurPermissions {
   canReview: boolean;
   canApprove: boolean;
   canUndoApproval: boolean;
+  /** Why undo is off at 8, e.g. the ULB is in a claim letter. */
+  undoBlockedReason?: string;
 }

@@ -1,6 +1,7 @@
 import type { Types } from 'mongoose';
 import type { FormStatusType } from 'src/common/constants/form-status.constants';
 import type { DecisionInfo } from 'src/schemas/xvi-fc/annual-account.schema';
+import type { UlbFormReturnInfo } from 'src/module/xvi-fc/common/ulb-form-workflow/ulb-form-workflow.constants';
 import type {
   BankAccountFormLogAction,
   BankAccountFormLogActorStage,
@@ -82,6 +83,7 @@ export interface XviFcBankAccountResponse {
   currentFormStatusLabel: string;
   stateDecision: DecisionInfo | null;
   mohuaDecision: DecisionInfo | null;
+  returnInfo: UlbFormReturnInfo | null;
   submittedBy?: string;
   submittedAt?: string;
   createdAt?: string;
@@ -93,7 +95,8 @@ export interface BankAccountFormLogEntry {
   toStatus: FormStatusType;
   toStatusLabel: string;
   actorStage: BankAccountFormLogActorStage;
-  actorRole: string;
+  /** Null on a PMU row read by a ULB or State user. */
+  actorRole: string | null;
   note: string | null;
   filePath: string | null;
   batchId: string | null;

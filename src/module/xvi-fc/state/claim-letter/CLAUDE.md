@@ -30,6 +30,8 @@ Each decision below is cited from several files; read the ADR, not just the loca
   `meta.lastLetterNeedsAllUlbs` (on unless `false`) switches the last-letter rule off; then the last draft submits
   with the State's confirmation (`confirmedUlbsLeftOut`, the count it was warned about; more left out is a 409
   `ULBS_LEFT_OUT_NOT_CONFIRMED`), and the history row keeps the ULBs left out (`ulbsLeftOut`).
+- [docs/adr/0011-waiting-statuses-from-config.md](docs/adr/0011-waiting-statuses-from-config.md) - the statuses a
+  ULB form waits at come from its gate (minus 5/7/12) plus the letter's frozen `statusAtEvaluation`, not a fixed 8.
 
 ## Layout
 
@@ -49,20 +51,22 @@ Each decision below is cited from several files; read the ADR, not just the loca
   (the batches the State has used, over its whole history) feeds the Batch filter, so it never shows the cap. The cap
   messages (`helpers/claim-letter-cap.helpers.ts`) don't name the number either (TS-1540).
 - `services/ulb-options/` - the ULB picker: every expected ULB with its ineligibility reason. A ULB
-  locked in another batch carries that batch's number (`claimedInBatch`), whatever its eligibility;
-  order is eligible, ineligible, then in another batch. `limit` goes up to `CLAIM_LETTER_MAX_ULBS`
+  locked in another letter carries that letter's number, `-R<n>` and status label (`claimedInBatch`), whatever its
+  eligibility; order is eligible, ineligible, then in another letter. The reason text (`ineligibleReasonDetail`)
+  comes from `helpers/claim-letter-ineligible-reason.helpers.ts`, shared with the selected-ULB table and a refused
+  save, so the State reads one reason everywhere. `limit` goes up to `CLAIM_LETTER_MAX_ULBS`
   (1000), so the page loads every ULB in one call and searches, pages and selects locally.
 - `services/ulb-rows/` - the batch's selected-ULB table, with a display-only eligibility re-check.
   `limit` goes up to `CLAIM_LETTER_MAX_ULBS`, so the page loads a whole batch in one call. Each row
   carries `stateGatePassed`, so the page can tell a State-level failure (no ULB can be claimed) from
-  ULBs it could remove.
+  ULBs it could remove, and `ineligibleReason` (null when the State gate fails: the page's banner covers that).
 - `services/submit/` - submit (`IN_PROGRESS -> UNDER_REVIEW_BY_SO`, 15: the MoHUA Section Officer reviews it
   first) and its checks (ADR 0003).
 - `services/form-status/` - `ClaimLetterFormStatusService`, called by the SO's approve (mohua/claim-letters): in the
   caller's transaction it moves the letter's forms to 5. State forms (and the selected ULBs' Elected Body / FC Unspent rows, plus their Devolution
   rows: `rowStatus` is null until this move, then 5) come from the
   evidence frozen on the letter, from 15; each selected ULB's forms (Annual Accounts, Bank Account, SLB, DUR) are found
-  live from 8 through the enabled ULB-level form-json sources, so a letter built before a ULB form became a condition
+  live at their waiting statuses (ADR 0011: 15 once PMU review is on, 8 for SLB) through the enabled ULB-level form-json sources, so a letter built before a ULB form became a condition
   still moves it (a ULB the letter recorded as exempt for a form is skipped). One conditional `updateMany` per
   collection. The forms the evidence relied on are also the claim lock guard: if one changed after submit (e.g. a
   State undo of a ULB approval, or a deleted form or row) the whole approval is refused (409). Each form or row
@@ -77,7 +81,7 @@ Each decision below is cited from several files; read the ADR, not just the loca
   State-editable while its form is (the form's own `rejectionRemarks` is the State remark, or a pointer to the rows).
   An "Eligible via exemption" ULB is returned through its exemptions instead (`soDecision.rejectExemptionFormIds`,
   rejected by the MoHUA service in the same transaction; see ADR 0005), so it reaches this writer with nothing to
-  reopen. A RETURNED ULB's picked form goes 8 -> 16 with that ULB's `mohuaDecision` note; Annual Accounts also marks every State-approved document's `stateDecision` RETURNED
+  reopen. A RETURNED ULB's picked form goes from its waiting status (15, or the 8 the letter froze; ADR 0011) to 16 with that ULB's `mohuaDecision` note; Annual Accounts also marks every State-approved document's `stateDecision` RETURNED
   with the SO's note (an approved document can't be re-uploaded), so the ULB sees Re-upload and must re-upload each
   before resubmitting, exactly as after a State return. The fix goes back through PMU (13) / the State (3). Devolution's final submit clears its
   rows' 16 back to null (no PMU row review there). The returned letter itself is closed: status 16 plus
@@ -241,10 +245,12 @@ Unspent Declaration, ATR), merged with `pdf-lib`.
 - A create or edit that refuses selected ULBs (400 ineligible or bad amount, 409 locked by another
   claim) sends `code: CLAIM_LETTER_ULBS_REJECTED` and `errors` keyed `ulbSelections.<index>.<field>`,
   so the page marks those rows and offers to drop them. Both validate before taking any lock; the
-  400 also names rows another claim locks, so one "Remove" clears both kinds. The message counts the
-  rows and names at most five codes (`ineligibleUlbsMessage`). Lock owners are read only on these
-  failure paths (`lockedRows`), so a save that succeeds runs no extra query, and a failed lookup
-  keeps the original error.
+  400 also names rows another claim locks, so one "Remove" clears both kinds. Each row's `message` is its
+  real reason (the failing forms, no allocation, inactive, or "Already in Claim Letter 2-R1 (Under Review by SO).");
+  a row both ineligible and locked gets only the letter. The banner counts the refused ULBs once and names at most
+  five codes ("2 selected ULBs can't be claimed in the current batch: ...", `refusedUlbsMessage`). Lock owners and
+  the 409's codes are read only on these failure paths (`lockedRows`), so a save that succeeds runs no extra query,
+  and a failed lookup keeps the original error.
 - A create retried with the same `idempotencyKey` returns the batch it built, or 409 while that
   build is still running (ADR 0001); the page reuses the key when it re-sends the same selection.
 
