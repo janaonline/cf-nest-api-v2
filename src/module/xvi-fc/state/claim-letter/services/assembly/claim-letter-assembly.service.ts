@@ -61,9 +61,9 @@ import { RETURNED_CLAIM_LETTER_STATUSES } from '../../helpers/claim-letter-retur
 import {
   buildRejectedUlbsBody,
   type ClaimLetterRejectedUlb,
-  ineligibleUlbsMessage,
-  lockedUlbsMessage,
+  refusedUlbsMessage,
 } from '../../helpers/claim-letter-rejected-ulbs.helpers';
+import { inAnotherLetterReason, ulbIneligibleReason } from '../../helpers/claim-letter-ineligible-reason.helpers';
 import type { ClaimLetterBatchSummary } from '../../types/claim-letter.types';
 import { abortIfActive } from '../../helpers/claim-letter-concurrency.helpers';
 
@@ -310,7 +310,24 @@ export class ClaimLetterAssemblyService {
     if (!(err instanceof UlbLockConflictException)) return err;
     const rejected = await this.lockedRows(ulbIds, stateOid, yearOid, installment, excludeClaimLetterId);
     if (!rejected.length) return err;
-    return new ConflictException(buildRejectedUlbsBody(lockedUlbsMessage(rejected.length), rejected));
+    const lockedIds = rejected.map((r) => ulbIds[r.index]);
+    const codeById = await this.ulbCodesForMessage(lockedIds, stateOid);
+    return new ConflictException(
+      buildRejectedUlbsBody(refusedUlbsMessage(lockedIds.map((id) => codeById.get(id) ?? id)), rejected),
+    );
+  }
+
+  /** Census / SB code by ULB id, for a refusal message. A failed lookup gives none, so the original error stands. */
+  private async ulbCodesForMessage(ulbIds: string[], stateOid: Types.ObjectId): Promise<Map<string, string>> {
+    try {
+      const snapshots = await this.resolveUlbSnapshots(ulbIds, stateOid);
+      const codes = new Map<string, string>();
+      for (const [id, ulb] of snapshots) codes.set(id, ulb.censusCode ?? ulb.sbCode ?? id);
+      return codes;
+    } catch (lookupErr) {
+      this.logger.warn(`Could not read the locked ULBs' codes: ${String(lookupErr)}`);
+      return new Map();
+    }
   }
 
   /** Request rows another claim holds a lock on. Only ever called on a failure path, so a failed
@@ -342,9 +359,7 @@ export class ClaimLetterAssemblyService {
         index,
         field: 'ulbId',
         code: 'IN_ANOTHER_CLAIM',
-        message: batch.batchNumber
-          ? `Already in Claim Batch #${batch.batchNumber}.`
-          : 'Already in another claim batch.',
+        message: inAnotherLetterReason(batch),
       });
     });
     return rejected;
@@ -642,18 +657,19 @@ export class ClaimLetterAssemblyService {
 
     const ulbFormCriteria = ulbLevelEligibility.perCriterion.filter((c) => c.ownerLevel === 'ULB');
     const evaluatedAt = new Date().toISOString();
-    const invalid: string[] = [];
     const rejected: ClaimLetterRejectedUlb[] = [];
     const children: BuiltChild[] = [];
 
     for (const [index, selection] of selections.entries()) {
       const ulb = ulbSnapshotById.get(selection.ulbId);
       const allocation = allocationByUlbId.get(selection.ulbId);
-      // Census / SB code in the error where known; the raw id only for an unknown or inactive ULB.
-      const identifier = ulb?.censusCode ?? ulb?.sbCode ?? selection.ulbId;
       if (!ulb || !allocation || !(ulbLevelEligibility.perUlbEligible.get(selection.ulbId) ?? true)) {
-        invalid.push(identifier);
-        rejected.push({ index, field: 'ulbId', code: 'INELIGIBLE', message: 'This ULB is no longer eligible.' });
+        const message = ulbIneligibleReason({
+          active: !!ulb,
+          hasAllocation: !!allocation,
+          failedCriteria: ulbLevelEligibility.perUlbFailedCriteria.get(selection.ulbId) ?? [],
+        });
+        rejected.push({ index, field: 'ulbId', code: 'INELIGIBLE', message });
         continue;
       }
       const claimedAmount = resolveClaimedAmount(
@@ -662,7 +678,6 @@ export class ClaimLetterAssemblyService {
         claimAmountConfig,
       );
       if (claimedAmount === null) {
-        invalid.push(identifier);
         rejected.push({
           index,
           field: 'claimedAmount',
@@ -696,7 +711,7 @@ export class ClaimLetterAssemblyService {
       });
     }
 
-    if (invalid.length > 0) {
+    if (rejected.length > 0) {
       // Failure path only: one refusal names the locked rows too, so one "Remove" clears both kinds.
       const locked = lockScope
         ? await this.lockedRows(
@@ -707,13 +722,16 @@ export class ClaimLetterAssemblyService {
             lockScope.excludeClaimLetterId,
           )
         : [];
-      const message = ineligibleUlbsMessage(invalid);
-      throw new BadRequestException(
-        buildRejectedUlbsBody(locked.length ? `${message} ${lockedUlbsMessage(locked.length)}` : message, [
-          ...rejected,
-          ...locked,
-        ]),
-      );
+      // In another letter wins over a row's other reasons, as in the picker.
+      const lockedIndexes = new Set(locked.map((r) => r.index));
+      const refused = [...rejected.filter((r) => !lockedIndexes.has(r.index)), ...locked];
+      const refusedIndexes = [...new Set(refused.map((r) => r.index))].sort((a, b) => a - b);
+      // Census / SB code where known; the raw id only for an unknown or inactive ULB.
+      const identifiers = refusedIndexes.map((i) => {
+        const ulb = ulbSnapshotById.get(selections[i].ulbId);
+        return ulb?.censusCode ?? ulb?.sbCode ?? selections[i].ulbId;
+      });
+      throw new BadRequestException(buildRejectedUlbsBody(refusedUlbsMessage(identifiers), refused));
     }
 
     return {
