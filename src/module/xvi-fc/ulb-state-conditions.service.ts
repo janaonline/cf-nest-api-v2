@@ -78,7 +78,10 @@ export interface UlbStateConditions {
   electedBody: UlbStateCondition;
   devolution: UlbStateCondition;
   fcUnspent: UlbStateCondition;
-  /** State forms PMU returned with "Mark ineligible" ticked (TS-1490), still at 14. Not gated by `visible`. */
+  /**
+   * State forms PMU returned with "Mark ineligible" ticked (TS-1490), until the State resubmits (still at 14, or a
+   * draft at 2). An exempt SFC Status is left out. Not gated by `visible`.
+   */
   ineligibleForms: UlbIneligibleStateForm[];
 }
 
@@ -175,7 +178,8 @@ export class UlbStateConditionsService {
         ['Grant Transfer Certificate', gtcForm],
       ] as const
     )
-      .filter(([, form]) => isMarkedIneligible(form))
+      // An approved or pending SFC exemption replaces the SFC answer, so its old return is no longer a warning.
+      .filter(([formName, form]) => isMarkedIneligible(form) && !(formName === 'SFC Status' && sfcExempt))
       .map(([formName, form]) => ({ formName, remarks: form?.rejectionRemarks?.trim() || null }));
 
     return { sfcStatus, electedBody, devolution, fcUnspent, ineligibleForms };
@@ -284,9 +288,15 @@ function inStatuses(statuses: readonly number[], form: IneligibleFields | null):
   return form?.currentFormStatus !== undefined && statuses.includes(form.currentFormStatus);
 }
 
-/** PMU returned the form with "Mark ineligible" ticked and the State hasn't resubmitted yet (a resubmit moves it off 14). */
+/**
+ * PMU returned the form with "Mark ineligible" ticked and the State hasn't resubmitted yet: still at 14, or saved as a
+ * draft (2). The flag is reset by PMU's next decision, so a draft with it set is always that return being revised.
+ */
 function isMarkedIneligible(form: IneligibleFields | null): boolean {
-  return form?.markedIneligible === true && form.currentFormStatus === FORM_STATUS.RETURNED_BY_PMU;
+  return (
+    form?.markedIneligible === true &&
+    (form.currentFormStatus === FORM_STATUS.RETURNED_BY_PMU || form.currentFormStatus === FORM_STATUS.IN_PROGRESS)
+  );
 }
 
 /** True when the State filed an SFC answer that PMU approved, so it can be shown rather than "Exempted". */

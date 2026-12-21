@@ -121,6 +121,7 @@ describe('FormReturnedNotificationService.seedTemplate', () => {
       'form-returned-for-correction',
       'form-returned-notification',
       'state-form-returned-notification',
+      'ulb-form-returned-by-mohua',
     ]);
   });
 
@@ -129,7 +130,12 @@ describe('FormReturnedNotificationService.seedTemplate', () => {
 
     await expect(service.seedTemplate()).resolves.toMatchObject({ created: true });
     const slugs = (templateModel.create.mock.calls as [{ slug: string }][]).map(([doc]) => doc.slug).sort();
-    expect(slugs).toEqual(['claim-letter-returned-state', 'claim-letter-returned-ulb', 'form-returned-for-correction']);
+    expect(slugs).toEqual([
+      'claim-letter-returned-state',
+      'claim-letter-returned-ulb',
+      'form-returned-for-correction',
+      'ulb-form-returned-by-mohua',
+    ]);
   });
 
   it('is a no-op when all already exist', async () => {
@@ -139,6 +145,7 @@ describe('FormReturnedNotificationService.seedTemplate', () => {
       'form-returned-for-correction',
       'form-returned-notification',
       'state-form-returned-notification',
+      'ulb-form-returned-by-mohua',
     ]);
 
     await expect(service.seedTemplate()).resolves.toMatchObject({ created: false });

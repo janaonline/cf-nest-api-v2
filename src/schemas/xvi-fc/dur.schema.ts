@@ -8,6 +8,8 @@ import {
   DecisionInfoSchema,
   DocumentItem,
   DocumentItemSchema,
+  PmuDecisionInfo,
+  PmuDecisionInfoSchema,
   UserInfo,
   UserInfoSchema,
 } from './annual-account.schema';
@@ -70,6 +72,8 @@ export class XviFcDur {
       FORM_STATUS.SUBMISSION_ACKNOWLEDGED_BY_MOHUA,
       FORM_STATUS.APPROVED_BY_STATE,
       FORM_STATUS.EXEMPTED_ACKNOWLEDGED,
+      FORM_STATUS.RETURNED_BY_PMU,
+      FORM_STATUS.UNDER_REVIEW_BY_SO,
       FORM_STATUS.RETURNED_BY_SO,
     ],
     default: FORM_STATUS.NOT_STARTED,
@@ -105,6 +109,9 @@ export class XviFcDur {
   @Prop({ type: DecisionInfoSchema, default: null })
   mohuaDecision!: DecisionInfo | null;
 
+  @Prop({ type: PmuDecisionInfoSchema, default: null })
+  pmuDecision?: PmuDecisionInfo | null;
+
   @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'User', required: true })
   createdBy!: Types.ObjectId;
 
@@ -123,3 +130,5 @@ export const XviFcDurSchema = SchemaFactory.createForClass(XviFcDur);
 
 XviFcDurSchema.index({ ulb: 1, design_year: 1 }, { unique: true });
 XviFcDurSchema.index({ state: 1, design_year: 1 });
+// PMU worklist and summary.
+XviFcDurSchema.index({ design_year: 1, currentFormStatus: 1, state: 1 });

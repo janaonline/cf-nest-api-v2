@@ -30,6 +30,10 @@ export enum AnnualAccountFormStatus {
   /** The MoHUA Section Officer returned the claim letter this section was in — mirrors the shared
    *  FORM_STATUS.RETURNED_BY_SO (16). The ULB corrects and resubmits to the State. */
   RETURNED_BY_SO = 'RETURNED_BY_SO',
+  /** PMU returned it to the ULB (14). Shown to ULB/State users as "Returned by MoHUA". */
+  RETURNED_BY_PMU = 'RETURNED_BY_PMU',
+  /** PMU approved it; waits for a claim letter (15). Shown to ULB/State users as "Under Review by MoHUA". */
+  UNDER_REVIEW_BY_SO = 'UNDER_REVIEW_BY_SO',
 }
 
 export const FORM_STATUS_ID: Record<AnnualAccountFormStatus, number> = {
@@ -45,6 +49,8 @@ export const FORM_STATUS_ID: Record<AnnualAccountFormStatus, number> = {
   [AnnualAccountFormStatus.UNDO]: 10,
   [AnnualAccountFormStatus.ACTION_REQUIRED]: 11,
   [AnnualAccountFormStatus.EXEMPTED_ACKNOWLEDGED]: 12,
+  [AnnualAccountFormStatus.RETURNED_BY_PMU]: 14,
+  [AnnualAccountFormStatus.UNDER_REVIEW_BY_SO]: 15,
   [AnnualAccountFormStatus.RETURNED_BY_SO]: 16,
 };
 
@@ -131,9 +137,68 @@ export class DecisionInfo {
 
   @Prop({ default: () => new Date() })
   decidedAt!: Date;
+
+  /** Where the decision was made; set by the ULB form workflow engine. Readers fall back to the role when absent. */
+  @Prop({ type: String, enum: ['STATE', 'PMU', 'MOHUA'], default: undefined })
+  stage?: 'STATE' | 'PMU' | 'MOHUA';
 }
 
 export const DecisionInfoSchema = SchemaFactory.createForClass(DecisionInfo);
+
+@Schema({ _id: false, versionKey: false })
+export class DocDecisionSnapshot {
+  @Prop({ required: true })
+  docId!: string;
+
+  @Prop({ type: DecisionInfoSchema, default: null })
+  decision!: DecisionInfo | null;
+}
+
+export const DocDecisionSnapshotSchema = SchemaFactory.createForClass(DocDecisionSnapshot);
+
+@Schema({ _id: false, versionKey: false })
+export class UploadSnapshot {
+  @Prop({ required: true })
+  docId!: string;
+
+  @Prop({ required: true })
+  uploadId!: string;
+}
+
+export const UploadSnapshotSchema = SchemaFactory.createForClass(UploadSnapshot);
+
+/** PMU's latest decision on a ULB form. Shared by Annual Accounts, Bank Account and DUR. */
+@Schema({ _id: false, versionKey: false })
+export class PmuDecisionInfo {
+  @Prop({ type: String, enum: ['APPROVED', 'RETURNED'], required: true })
+  status!: 'APPROVED' | 'RETURNED';
+
+  @Prop({ type: String, default: null })
+  note!: string | null;
+
+  @Prop({ type: UserInfoSchema, required: true })
+  decidedBy!: UserInfo;
+
+  @Prop({ default: () => new Date() })
+  decidedAt!: Date;
+
+  @Prop({ type: String, enum: ['STATE', 'PMU', 'MOHUA'], default: undefined })
+  stage?: 'STATE' | 'PMU' | 'MOHUA';
+
+  /** Documents a return re-opened for upload. */
+  @Prop({ type: [String], default: [] })
+  docIds!: string[];
+
+  /** Their decisions before the return, so an undo can put them back. */
+  @Prop({ type: [DocDecisionSnapshotSchema], default: [] })
+  previousDocDecisions!: DocDecisionSnapshot[];
+
+  /** Every file on the form at the return: undo is refused once any is removed, replaced or added. */
+  @Prop({ type: [UploadSnapshotSchema], default: undefined })
+  uploadsAtReturn?: UploadSnapshot[];
+}
+
+export const PmuDecisionInfoSchema = SchemaFactory.createForClass(PmuDecisionInfo);
 
 // ─── CurrentUpload ────────────────────────────────────────────────────────────
 
@@ -369,6 +434,9 @@ export class XviFcAnnualAccount {
   @Prop({ type: DecisionInfoSchema, default: null })
   mohuaDecision: DecisionInfo | null;
 
+  @Prop({ type: PmuDecisionInfoSchema, default: null })
+  pmuDecision?: PmuDecisionInfo | null;
+
   /** Placeholder for a future claim-letter-generation feature — not set by any code path yet. */
   @Prop({ type: Boolean, default: false })
   claimLetterGenerated!: boolean;
@@ -391,3 +459,5 @@ export const XviFcAnnualAccountSchema = SchemaFactory.createForClass(XviFcAnnual
 
 XviFcAnnualAccountSchema.index({ ulb: 1, design_year: 1, sectionType: 1 }, { unique: true });
 XviFcAnnualAccountSchema.index({ state: 1, design_year: 1 });
+// PMU worklist and summary.
+XviFcAnnualAccountSchema.index({ design_year: 1, sectionType: 1, form_status_id: 1, state: 1 });

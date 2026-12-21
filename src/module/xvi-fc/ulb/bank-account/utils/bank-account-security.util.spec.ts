@@ -105,4 +105,21 @@ describe('bank-account-security.util', () => {
     expect(response).not.toHaveProperty('accountNumberHash');
     expect(response).not.toHaveProperty('proof');
   });
+
+  it("drops the reviewers' IP address and browser from the decisions", () => {
+    const decidedBy = { userId: 'u', role: 'STATE', name: 'S', ipAddress: '10.0.0.1', userAgent: 'Firefox' };
+    const decision = { status: 'APPROVED', note: null, decidedAt: new Date('2026-01-02T00:00:00.000Z'), decidedBy };
+    const response = buildSafeBankAccountResponse(
+      {
+        _id: 'record-id',
+        currentFormStatus: FORM_STATUS.APPROVED_BY_STATE,
+        stateDecision: decision,
+        mohuaDecision: decision,
+      },
+      (s3Key) => s3Key,
+    );
+
+    expect(JSON.stringify(response)).not.toMatch(/ipAddress|userAgent/);
+    expect(response.stateDecision?.decidedBy).toMatchObject({ name: 'S', role: 'STATE' });
+  });
 });

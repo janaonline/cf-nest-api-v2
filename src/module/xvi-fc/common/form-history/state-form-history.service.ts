@@ -1,7 +1,7 @@
 import { ForbiddenException, Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { FilterQuery, Model, Types } from 'mongoose';
-import { getFormStatusLabel } from 'src/common/constants/form-status.constants';
+import { FORM_STATUS, getFormStatusLabel } from 'src/common/constants/form-status.constants';
 import type { AuthUser } from 'src/module/auth/auth-user.interface';
 import { Scope } from 'src/module/auth/enum/roles-xvi-fc.enum';
 import { XviFcSfcStatusHistory } from 'src/schemas/xvi-fc/state/sfc-status-history.schema';
@@ -14,25 +14,30 @@ import { throwXviFcValidationError, xviFcSuccess } from '../response/xvi-fc-resp
 import type { XviFcApiResponse } from '../response/xvi-fc-api-response';
 import { hasReviewerAccess } from '../utils/xvi-fc-reviewer-access.util';
 import { isMohuaViewScope } from '../utils/xvi-fc-scope.util';
+import { StateFormHistoryActorRole, StateFormHistoryForm } from './state-form-history.constants';
 import {
-  STATE_FORM_HISTORY_DEFAULT_PAGE_SIZE,
-  STATE_FORM_HISTORY_MAX_PAGE_SIZE,
-  StateFormHistoryActorRole,
-  StateFormHistoryForm,
-} from './state-form-history.constants';
-import { decodeHistoryCursor, deriveActorRole, encodeHistoryCursor, isReturnedStatus } from './state-form-history.util';
+  deriveActorRole,
+  historyPageSize,
+  historyStepLabel,
+  isReturnedStatus,
+  olderThanCursor,
+  toHistoryPage,
+} from './state-form-history.util';
 
 export interface StateFormHistoryEntry {
   id: string;
   fromStatusLabel: string | null;
   /** Raw status code — lets any client colour/group entries with its own status mapping. */
   toStatus: number;
+  /** The step taken (`historyStepLabel`); on an undo, the status the form went back to. */
   toStatusLabel: string;
   actorRole: StateFormHistoryActorRole;
   /** ISO-8601 UTC. Formatting for the viewer's timezone is the client's job. */
   changedAt: string;
   /** Only present on "returned" entries. */
   remarks?: string;
+  /** An undo of the previous decision; its marker row (status 10) is never listed. */
+  undo?: true;
 }
 
 export interface StateFormHistoryData {
@@ -146,28 +151,12 @@ export class StateFormHistoryService {
     );
     if (!filter) return xviFcSuccess('Form history fetched.', { entries: [], hasMore: false, nextCursor: null });
 
-    // The DTO already caps `limit`; clamp again so no other caller can exceed the ceiling either.
-    const pageSize = Math.min(
-      Math.max(Math.trunc(paging.limit ?? STATE_FORM_HISTORY_DEFAULT_PAGE_SIZE), 1),
-      STATE_FORM_HISTORY_MAX_PAGE_SIZE,
-    );
+    const pageSize = historyPageSize(paging.limit);
+    const listed = { ...filter, toStatus: { $ne: FORM_STATUS.UNDO } };
+    const query: FilterQuery<unknown> = paging.cursor
+      ? { $and: [listed, olderThanCursor(paging.cursor, 'changedAt')] }
+      : listed;
 
-    let query: FilterQuery<unknown> = filter;
-    if (paging.cursor) {
-      const cursor = decodeHistoryCursor(paging.cursor);
-      if (!cursor) {
-        throwXviFcValidationError({ cursor: [{ field: 'cursor', code: 'invalid', message: 'cursor is invalid.' }] });
-      }
-      // Strictly older than the last row the client has: earlier time, or same time with a smaller id.
-      query = {
-        $and: [
-          filter,
-          { $or: [{ changedAt: { $lt: cursor.changedAt } }, { changedAt: cursor.changedAt, _id: { $lt: cursor.id } }] },
-        ],
-      };
-    }
-
-    // One extra row tells us whether another page exists without a separate count query.
     const fetched = (await config.historyModel
       .find(query)
       .select('fromStatus toStatus changedAt createdAt remarks')
@@ -175,20 +164,23 @@ export class StateFormHistoryService {
       .limit(pageSize + 1)
       .lean()) as unknown as HistoryRow[];
 
-    const hasMore = fetched.length > pageSize;
-    const rows = hasMore ? fetched.slice(0, pageSize) : fetched;
-    const last = rows[rows.length - 1];
-    const nextCursor =
-      hasMore && last ? encodeHistoryCursor(last.changedAt ?? last.createdAt ?? new Date(0), last._id) : null;
+    const { rows, hasMore, nextCursor } = toHistoryPage(
+      fetched,
+      pageSize,
+      (row) => row.changedAt ?? row.createdAt ?? new Date(0),
+    );
 
     const entries = rows.map<StateFormHistoryEntry>((row) => {
+      const undo = row.fromStatus === FORM_STATUS.UNDO;
       const entry: StateFormHistoryEntry = {
         id: row._id.toString(),
         fromStatusLabel: row.fromStatus === undefined ? null : getFormStatusLabel(row.fromStatus),
         toStatus: row.toStatus,
-        toStatusLabel: getFormStatusLabel(row.toStatus),
+        // Only national viewers and admins read this route, and both see PMU.
+        toStatusLabel: undo ? getFormStatusLabel(row.toStatus) : historyStepLabel(row.toStatus, true),
         actorRole: deriveActorRole(row.fromStatus, row.toStatus),
         changedAt: (row.changedAt ?? row.createdAt ?? new Date(0)).toISOString(),
+        ...(undo && { undo: true as const }),
       };
       const remarks = row.remarks?.trim();
       if (remarks && isReturnedStatus(row.toStatus)) entry.remarks = remarks;

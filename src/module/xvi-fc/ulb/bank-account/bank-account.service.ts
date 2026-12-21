@@ -48,7 +48,17 @@ import { isNationalDashboardScope } from 'src/module/xvi-fc/common/utils/xvi-fc-
 import {
   canStateReviewForm,
   canStateUndoFormApproval,
+  canUlbSubmitForm,
 } from 'src/module/xvi-fc/common/utils/xvi-fc-form-status-access.util';
+import {
+  getNationalUlbStatusLabel,
+  getUlbAudienceStatusLabel,
+  logActorFor,
+  statusLabelFor,
+  ULB_FORM_CHANGED_MESSAGE,
+} from 'src/module/xvi-fc/common/ulb-form-workflow/ulb-form-workflow.constants';
+import { UlbFormWorkflowService } from 'src/module/xvi-fc/common/ulb-form-workflow/ulb-form-workflow.service';
+import { BankAccountWorkflowAdapter } from './bank-account-workflow.adapter';
 import {
   buildDecisionRecord,
   resolveDeciderName,
@@ -86,6 +96,8 @@ export interface BankAccountPermissions {
   canApprove: boolean;
   /** True only while the form is Approved by State — the door STATE can still undo through. */
   canUndoApproval: boolean;
+  /** Why undo is off at 8, e.g. the ULB is in a claim letter. */
+  undoBlockedReason?: string;
 }
 
 interface BankAccountSubmissionRow {
@@ -141,6 +153,8 @@ export class BankAccountService {
     private readonly formReturnedNotification: FormReturnedNotificationService,
     @InjectModel(Adc.name)
     private readonly adcModel: Model<AdcDocument>,
+    private readonly workflow: UlbFormWorkflowService,
+    private readonly workflowAdapter: BankAccountWorkflowAdapter,
   ) {}
 
   /** Signs a proof-file S3 key into a short-lived, inline-viewable download URL. */
@@ -188,6 +202,11 @@ export class BankAccountService {
     const status = record?.currentFormStatus ?? FORM_STATUS.NOT_STARTED;
     const canDecide = owner ? canDecideUlb(user, owner) : await this.hasDecideAccessToUlb(user, ulbId);
     const permissions = this.buildBankAccountPermissions(user, status, canDecide);
+    if (permissions.canUndoApproval && record) {
+      const loaded = await this.workflow.load(this.workflowAdapter, { _id: record._id });
+      const reason = loaded ? await this.workflow.refusal(this.workflowAdapter, loaded, 'stateUndo') : null;
+      if (reason) Object.assign(permissions, { canUndoApproval: false, undoBlockedReason: reason });
+    }
 
     const belongsToDifferentYear =
       !!record && submissionScope === 'ONCE_EVER' && String(record.designYear) !== query.yearId;
@@ -277,6 +296,17 @@ export class BankAccountService {
     const submissionScope: SubmissionScope = formConfig?.submissionScope ?? 'PER_YEAR';
     await this.assertNoCrossYearBankAccountRecord(ulbObjectId, dto.designYearId, submissionScope);
 
+    // A resubmit is allowed only while the ULB may edit; never over a State, PMU or SO decision.
+    const existing = await this.bankAccountModel
+      .findOne({ ulb: ulbObjectId, designYear: new Types.ObjectId(dto.designYearId) }, { currentFormStatus: 1 })
+      .lean()
+      .exec();
+    if (existing && !canUlbSubmitForm(existing.currentFormStatus)) {
+      throw new ConflictException(
+        `This form cannot be submitted while its status is ${getUlbAudienceStatusLabel(existing.currentFormStatus)}.`,
+      );
+    }
+
     const verifiedIfscDetails = await this.verifyIfscCode(dto.ifscCode);
     this.assertBankDetailsMatchVerifiedIfsc(dto.bankDetails, verifiedIfscDetails);
 
@@ -329,15 +359,19 @@ export class BankAccountService {
       submittedBy,
       submittedAt: now,
       lastReminderSentAt: null,
+      pmuDecision: null,
     };
 
-    let record: XviFcBankAccount & { _id: Types.ObjectId };
+    let record: (XviFcBankAccount & { _id: Types.ObjectId }) | null;
     try {
+      // Pinned on the status read above; only a first submit upserts.
       record = await this.bankAccountModel
         .findOneAndUpdate(
-          { ulb: ulbObjectId, designYear: designYearObjectId },
+          existing
+            ? { _id: existing._id, currentFormStatus: existing.currentFormStatus }
+            : { ulb: ulbObjectId, designYear: designYearObjectId },
           { $set: payload },
-          { upsert: true, new: true, runValidators: true },
+          { upsert: !existing, new: true, runValidators: true },
         )
         .lean()
         .exec();
@@ -348,15 +382,16 @@ export class BankAccountService {
       // is what actually enforces this atomically; translate its violation into the same
       // ConflictException shape the preflight check throws in the non-racing case.
       if (this.isDuplicateKeyError(error)) {
-        const existing = await this.bankAccountModel.findOne({ ulb: ulbObjectId }, { designYear: 1 }).lean().exec();
+        const other = await this.bankAccountModel.findOne({ ulb: ulbObjectId }, { designYear: 1 }).lean().exec();
         throw new ConflictException({
           message:
             'Bank account details have already been submitted for a different design year. Edit them from that year instead.',
-          existingDesignYearId: existing ? String(existing.designYear) : null,
+          existingDesignYearId: other ? String(other.designYear) : null,
         });
       }
       throw error;
     }
+    if (!record) throw new ConflictException(ULB_FORM_CHANGED_MESSAGE);
 
     await this.formLogModel.create({
       bankAccountId: record._id,
@@ -402,8 +437,8 @@ export class BankAccountService {
     const decision = buildDecisionRecord(dto.decision, dto.note, user, ipAddress, userAgent, deciderName);
 
     const updated = await this.bankAccountModel
-      .findByIdAndUpdate(
-        id,
+      .findOneAndUpdate(
+        { _id: record._id, currentFormStatus: record.currentFormStatus },
         {
           $set: {
             currentFormStatus: newStatus,
@@ -415,6 +450,7 @@ export class BankAccountService {
       )
       .lean()
       .exec();
+    if (!updated) throw new ConflictException(ULB_FORM_CHANGED_MESSAGE);
 
     await this.formLogModel.create({
       bankAccountId: new Types.ObjectId(id),
@@ -444,7 +480,7 @@ export class BankAccountService {
 
     return xviFcSuccess(
       'Bank account decision recorded.',
-      buildSafeBankAccountResponse(updated!, this.signProofFileUrl.bind(this)),
+      buildSafeBankAccountResponse(updated, this.signProofFileUrl.bind(this)),
     );
   }
 
@@ -464,49 +500,15 @@ export class BankAccountService {
     if (!record) throw new NotFoundException('Bank account form not found');
     await this.assertCanUndoBankAccountApproval(user, record);
 
-    assertValidFormStatusTransition(record.currentFormStatus, FORM_STATUS.UNDER_REVIEW_BY_STATE);
-
-    const updated = await this.bankAccountModel
-      .findByIdAndUpdate(
-        id,
-        {
-          $set: {
-            currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_STATE,
-            currentFormStatusLabel: getFormStatusLabel(FORM_STATUS.UNDER_REVIEW_BY_STATE),
-            stateDecision: null,
-            // Restart the STATE review digest's dwell clock — an undone approval goes back on
-            // the pending-review pile today, not however many days ago it first entered review.
-            submittedAt: new Date(),
-            lastReminderSentAt: null,
-          },
-        },
-        { new: true },
-      )
-      .lean()
-      .exec();
-
-    const logBase = {
-      bankAccountId: new Types.ObjectId(id),
-      ulb: record.ulb,
-      designYear: record.designYear,
-      action: 'UNDO' as const,
-      actorStage: 'STATE' as const,
-      userInfo: { userId: new Types.ObjectId(user._id), role: user.role, ipAddress, userAgent },
-      ...(record.proofFile?.s3Key != null && { filePath: record.proofFile.s3Key }),
-      ifscCode: record.ifscCode,
-      accountNumberMasked: record.accountNumberMasked,
-    };
-
-    await this.formLogModel.create({
-      ...logBase,
-      toStatus: FORM_STATUS.UNDO,
-      toStatusLabel: getFormStatusLabel(FORM_STATUS.UNDO),
-    });
-    await this.formLogModel.create({
-      ...logBase,
-      toStatus: FORM_STATUS.UNDER_REVIEW_BY_STATE,
-      toStatusLabel: getFormStatusLabel(FORM_STATUS.UNDER_REVIEW_BY_STATE),
-    });
+    // The engine refuses while the ULB is in a claim letter and logs 8 -> 10 -> 3.
+    await this.workflow.run(
+      this.workflowAdapter,
+      record._id,
+      'stateUndo',
+      { expectedStatus: FORM_STATUS.APPROVED_BY_STATE },
+      { user, name: await resolveDeciderName(this.userModel, user._id), ipAddress, userAgent },
+    );
+    const updated = await this.bankAccountModel.findById(record._id).lean().exec();
 
     this.logger.log(`Bank account approval undone by STATE — id=${id} by user=${user._id}`);
     return xviFcSuccess(
@@ -530,8 +532,8 @@ export class BankAccountService {
       throw new ForbiddenException('You do not have permission to approve ULB submissions');
     }
     if (record.currentFormStatus !== FORM_STATUS.APPROVED_BY_STATE) {
-      throw new ForbiddenException(
-        `This form's approval cannot be undone while its status is ${getFormStatusLabel(record.currentFormStatus)}.`,
+      throw new ConflictException(
+        `This form's approval cannot be undone while its status is ${getUlbAudienceStatusLabel(record.currentFormStatus)}.`,
       );
     }
   }
@@ -605,7 +607,7 @@ export class BankAccountService {
 
     const logs = await this.formLogModel
       .find({ bankAccountId: new Types.ObjectId(id) })
-      .sort({ createdAt: -1 })
+      .sort({ createdAt: -1, _id: -1 })
       .lean()
       .exec();
 
@@ -614,9 +616,8 @@ export class BankAccountService {
       logs.map((log) => ({
         action: log.action,
         toStatus: log.toStatus,
-        toStatusLabel: log.toStatusLabel,
-        actorStage: log.actorStage,
-        actorRole: log.userInfo.role,
+        toStatusLabel: statusLabelFor(user, log.toStatus, log.toStatusLabel),
+        ...logActorFor(user, log.actorStage, log.userInfo.role),
         note: log.note ?? null,
         filePath: log.filePath ?? null,
         batchId: log.batchId ?? null,
@@ -649,6 +650,9 @@ export class BankAccountService {
       }
       return;
     }
+
+    // PMU (reviews these forms) and DoE (read-only) read the same history.
+    if (isNationalDashboardScope(user) && perms.includes(Permission.REVIEW_STATE_SUBMISSIONS_PMU)) return;
 
     throw new ForbiddenException('Access denied.');
   }
@@ -823,9 +827,10 @@ export class BankAccountService {
     if (!perms.includes(Permission.APPROVE_ULB_SUBMISSIONS)) {
       throw new ForbiddenException('You do not have permission to review ULB submissions');
     }
+    // 409, not 403: the page is just stale, and the UI logs out on 403.
     if (record.currentFormStatus !== FORM_STATUS.UNDER_REVIEW_BY_STATE) {
-      throw new ForbiddenException(
-        `This form cannot be decided while its status is ${getFormStatusLabel(record.currentFormStatus)}.`,
+      throw new ConflictException(
+        `This form cannot be decided while its status is ${getUlbAudienceStatusLabel(record.currentFormStatus)}.`,
       );
     }
   }
@@ -839,8 +844,8 @@ export class BankAccountService {
       throw new ForbiddenException('You do not have permission to review state submissions');
     }
     if (record.currentFormStatus !== FORM_STATUS.UNDER_REVIEW_BY_MOHUA) {
-      throw new ForbiddenException(
-        `This form cannot be decided while its status is ${getFormStatusLabel(record.currentFormStatus)}.`,
+      throw new ConflictException(
+        `This form cannot be decided while its status is ${getNationalUlbStatusLabel(record.currentFormStatus)}.`,
       );
     }
   }

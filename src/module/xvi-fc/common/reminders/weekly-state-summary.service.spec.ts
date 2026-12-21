@@ -19,6 +19,7 @@ describe('WeeklyStateSummaryService', () => {
   let ulbModel: { aggregate: jest.Mock; distinct: jest.Mock };
   let annualAccountModel: { countDocuments: jest.Mock };
   let ulbEligibilityService: { getIneligibleUlbTypeIds: jest.Mock; getEligibleUlbFilter: jest.Mock };
+  let formJsonService: { findEnabledClaimEligibilitySources: jest.Mock };
 
   beforeEach(() => {
     ulbModel = {
@@ -33,6 +34,8 @@ describe('WeeklyStateSummaryService', () => {
         .mockImplementation((stateId: Types.ObjectId) => Promise.resolve({ state: stateId, isActive: true })),
     };
 
+    formJsonService = { findEnabledClaimEligibilitySources: jest.fn().mockResolvedValue([]) };
+
     service = new WeeklyStateSummaryService(
       annualAccountModel as never,
       {} as never,
@@ -43,6 +46,7 @@ describe('WeeklyStateSummaryService', () => {
       {} as never,
       {} as never,
       ulbEligibilityService as never,
+      formJsonService as never,
     );
   });
 
@@ -76,14 +80,15 @@ describe('WeeklyStateSummaryService', () => {
 
     it('excludes ADC-owned ULBs from "Under state review" only', async () => {
       const S = FORM_STATUS_ID;
+      const year = new Types.ObjectId();
       ulbModel.aggregate.mockReturnValue(
         aggregateResult([
-          { _id: { status: S[AnnualAccountFormStatus.UNDER_REVIEW_BY_STATE], isAdc: false }, count: 2 },
-          { _id: { status: S[AnnualAccountFormStatus.UNDER_REVIEW_BY_STATE], isAdc: true }, count: 3 },
-          { _id: { status: S[AnnualAccountFormStatus.APPROVED_BY_STATE], isAdc: true }, count: 1 },
-          { _id: { status: S[AnnualAccountFormStatus.APPROVED_BY_STATE], isAdc: false }, count: 1 },
-          { _id: { status: S[AnnualAccountFormStatus.NOT_STARTED], isAdc: true }, count: 4 },
-          { _id: { status: S[AnnualAccountFormStatus.UNDER_REVIEW_BY_MOHUA], isAdc: false }, count: 5 },
+          { _id: { status: S[AnnualAccountFormStatus.UNDER_REVIEW_BY_STATE], isAdc: false, year }, count: 2 },
+          { _id: { status: S[AnnualAccountFormStatus.UNDER_REVIEW_BY_STATE], isAdc: true, year }, count: 3 },
+          { _id: { status: S[AnnualAccountFormStatus.APPROVED_BY_STATE], isAdc: true, year }, count: 1 },
+          { _id: { status: S[AnnualAccountFormStatus.APPROVED_BY_STATE], isAdc: false, year }, count: 1 },
+          { _id: { status: S[AnnualAccountFormStatus.NOT_STARTED], isAdc: true, year }, count: 4 },
+          { _id: { status: S[AnnualAccountFormStatus.UNDER_REVIEW_BY_MOHUA], isAdc: false, year }, count: 5 },
         ]),
       );
 
@@ -96,6 +101,44 @@ describe('WeeklyStateSummaryService', () => {
         readyForClaim: 2,
         forwardedToMohua: 5,
       });
+    });
+  });
+
+  describe("readyForClaim follows each year's AFS gate", () => {
+    const stateId = new Types.ObjectId();
+    const year = new Types.ObjectId();
+    const count = () =>
+      (service as unknown as { countByStatus(id: Types.ObjectId): Promise<{ readyForClaim: number }> }).countByStatus(
+        stateId,
+      );
+    const gate = (accepted: number[]) =>
+      formJsonService.findEnabledClaimEligibilitySources.mockResolvedValue([
+        { formId: 30, claimEligibility: { acceptedFormStatuses: accepted } },
+      ]);
+
+    beforeEach(() => {
+      ulbModel.aggregate.mockReturnValue(
+        aggregateResult([
+          { _id: { status: 8, year }, count: 5 },
+          { _id: { status: 15, year }, count: 3 },
+          { _id: { status: 1, year: null }, count: 2 },
+        ]),
+      );
+    });
+
+    it('counts 8 before the PMU switch', async () => {
+      gate([5, 7, 8]);
+      expect((await count()).readyForClaim).toBe(5);
+    });
+
+    it('counts 15 once PMU review is on', async () => {
+      gate([15, 5, 7]);
+      expect((await count()).readyForClaim).toBe(3);
+    });
+
+    it('counts both after a rollback to [8,15,5,7]', async () => {
+      gate([8, 15, 5, 7]);
+      expect((await count()).readyForClaim).toBe(8);
     });
   });
 
