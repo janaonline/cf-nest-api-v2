@@ -11,7 +11,7 @@ export type XviFcAnnualAccountFormLogDocument = HydratedDocument<XviFcAnnualAcco
  *  that flow's own doc-comments) and so never writes a row here - only into
  *  xvifc_eligibility_exemption_form_logs. */
 export type FormLogAction = 'SUBMITTED' | 'APPROVED' | 'RETURNED' | 'UNDO' | 'EXEMPTED';
-export type FormLogActorStage = 'ULB' | 'STATE' | 'MOHUA' | 'ADMIN';
+export type FormLogActorStage = 'ULB' | 'STATE' | 'PMU' | 'MOHUA' | 'ADMIN';
 
 /**
  * One document's outcome within a single log event — mirrors DocumentItem, not a full copy of it.
@@ -86,7 +86,7 @@ export class XviFcAnnualAccountFormLog {
   @Prop({ type: String, enum: Object.values(AnnualAccountFormStatus), required: true })
   toStatus!: AnnualAccountFormStatus;
 
-  @Prop({ type: String, enum: ['ULB', 'STATE', 'MOHUA', 'ADMIN'], required: true })
+  @Prop({ type: String, enum: ['ULB', 'STATE', 'PMU', 'MOHUA', 'ADMIN'], required: true })
   actorStage!: FormLogActorStage;
 
   @Prop({ type: UserInfoSchema, required: true })
@@ -101,12 +101,8 @@ export class XviFcAnnualAccountFormLog {
   batchId?: string;
 
   /**
-   * Per-document breakdown — only meaningful for a STATE RETURNED event, where documents can
-   * genuinely end up with different outcomes (some still individually approved, others returned).
-   * Every other event type (SUBMITTED, STATE APPROVED, either MOHUA outcome) omits this entirely:
-   * SUBMITTED has no decisions yet; STATE APPROVED always ends with every document APPROVED
-   * (enforced by decideSection's stillReturned guard) so the breakdown adds nothing beyond
-   * `action`; MOHUA has no per-document decision layer at all.
+   * Per-document breakdown: only on a STATE or PMU RETURNED event, where documents can end up with
+   * different outcomes (some still approved, others returned). Omitted on every other event.
    */
   @Prop({ type: [FormLogDocumentEntrySchema] })
   documents?: FormLogDocumentEntry[];

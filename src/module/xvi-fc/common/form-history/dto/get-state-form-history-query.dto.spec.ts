@@ -25,4 +25,9 @@ describe('GetStateFormHistoryQueryDto', () => {
   it('accepts a well-formed cursor', async () => {
     expect(await errorsFor({ cursor: '2026-09-16T05:35:00.000Z_507f1f77bcf86cd799439011' })).toEqual([]);
   });
+
+  it('still checks the installment it adds to the shared paging params', async () => {
+    expect(await errorsFor({ installment: '2', limit: '10' })).toEqual([]);
+    expect(await errorsFor({ installment: '3' })).toEqual(['installment']);
+  });
 });

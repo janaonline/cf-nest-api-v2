@@ -21,6 +21,7 @@ import {
 import { XviFcBankAccount, XviFcBankAccountSchema } from '../../../../schemas/xvi-fc/ulb/xvi-fc-bank-account.schema';
 import { SlbForm, SlbFormSchema } from '../../../../schemas/xvi-fc/ulb/slb-form.schema';
 import { XviFcDur, XviFcDurSchema } from '../../../../schemas/xvi-fc/dur.schema';
+import { FormJsonModule } from '../../../../master/form-json/form-json.module';
 import { UlbEligibilityModule } from '../../../ulb-eligibility/ulb-eligibility.module';
 import { StateDashboardController } from './state-dashboard.controller';
 import { AdminWorkflowModule } from '../../common/admin-workflow/admin-workflow.module';
@@ -44,6 +45,7 @@ import { StateDashboardService } from './state-dashboard.service';
     ]),
     UlbEligibilityModule,
     AdminWorkflowModule,
+    FormJsonModule,
   ],
   controllers: [StateDashboardController],
   providers: [StateDashboardService],

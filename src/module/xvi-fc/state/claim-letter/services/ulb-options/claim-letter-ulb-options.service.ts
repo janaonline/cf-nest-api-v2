@@ -11,6 +11,7 @@ import {
 } from '../../constants/claim-letter.constants';
 import { assertInstallmentSupported } from '../../helpers/claim-letter-installment.helpers';
 import { ClaimLetterEligibilityService } from '../eligibility/claim-letter-eligibility.service';
+import { ulbIneligibleReason } from '../../helpers/claim-letter-ineligible-reason.helpers';
 import type { GetClaimLetterUlbOptionsQueryDto } from '../../dto/get-claim-letter-ulb-options-query.dto';
 import type { ClaimLetterUlbOption } from '../../types/claim-letter.types';
 
@@ -65,12 +66,14 @@ export class ClaimLetterUlbOptionsService {
       let ineligibleReasonDetail: string | null = null;
       if (claimedInBatch) ineligibleReasonCode = 'ALREADY_LOCKED_IN_ANOTHER_CLAIM';
       else if (!gate.passed) ineligibleReasonCode = stateGateFailureReason;
-      else if (!allocation) ineligibleReasonCode = 'NO_DEVOLUTION_ALLOCATION';
-      else if (!passesUlbLevelCriteria) {
-        ineligibleReasonCode = 'ULB_LEVEL_ELIGIBILITY_CRITERIA_NOT_MET';
-        const failedCriteria = ulbLevelEligibility.perUlbFailedCriteria.get(ulb.ulbId) ?? [];
-        if (failedCriteria.length)
-          ineligibleReasonDetail = `${failedCriteria.map((f) => f.label).join(', ')} eligibility criteria not met`;
+      else if (!allocation || !passesUlbLevelCriteria) {
+        ineligibleReasonCode = !allocation ? 'NO_DEVOLUTION_ALLOCATION' : 'ULB_LEVEL_ELIGIBILITY_CRITERIA_NOT_MET';
+        // Same words as the table and a refused save.
+        ineligibleReasonDetail = ulbIneligibleReason({
+          active: true,
+          hasAllocation: !!allocation,
+          failedCriteria: ulbLevelEligibility.perUlbFailedCriteria.get(ulb.ulbId) ?? [],
+        });
       }
 
       return {

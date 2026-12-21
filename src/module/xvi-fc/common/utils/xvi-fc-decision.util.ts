@@ -14,6 +14,7 @@ export interface DecisionRecord {
     userAgent: string | null;
   };
   decidedAt: Date;
+  stage?: 'STATE' | 'PMU' | 'MOHUA';
 }
 
 /**
@@ -36,6 +37,20 @@ export function buildDecisionRecord(
     decidedBy: { userId: new Types.ObjectId(user._id), role: user.role, name: deciderName, ipAddress, userAgent },
     decidedAt: new Date(),
   };
+}
+
+/** A `userInfo`/`decidedBy` without the IP address and browser, which never leave the API. */
+export function withoutClientInfo<T extends object>(
+  info: T | null | undefined,
+): Omit<T, 'ipAddress' | 'userAgent'> | null {
+  if (!info) return null;
+  const { ipAddress: _ip, userAgent: _ua, ...rest } = info as T & { ipAddress?: unknown; userAgent?: unknown };
+  return rest;
+}
+
+/** A decision with `decidedBy` passed through `withoutClientInfo`. */
+export function decisionWithoutClientInfo<T extends { decidedBy?: object | null }>(decision: T | null | undefined) {
+  return decision ? { ...decision, decidedBy: withoutClientInfo(decision.decidedBy) } : null;
 }
 
 /**

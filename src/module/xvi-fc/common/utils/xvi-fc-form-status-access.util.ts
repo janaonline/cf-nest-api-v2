@@ -10,6 +10,8 @@ const ULB_EDITABLE_STATUSES: Set<number> = new Set([
   FORM_STATUS.IN_PROGRESS,
   FORM_STATUS.RETURNED_BY_STATE,
   FORM_STATUS.RETURNED_BY_MOHUA,
+  // A ULB form PMU returned (shown "Returned by MoHUA"); SLB never reaches it.
+  FORM_STATUS.RETURNED_BY_PMU,
   FORM_STATUS.RETURNED_BY_SO,
 ]);
 

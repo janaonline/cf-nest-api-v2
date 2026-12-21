@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { ClientSession, Model, Types } from 'mongoose';
-import { FORM_STATUS, getFormStatusLabel } from 'src/common/constants/form-status.constants';
+import { FORM_STATUS } from 'src/common/constants/form-status.constants';
 import type { AuthUser } from 'src/module/auth/auth-user.interface';
 import { FormReturnedNotificationService } from 'src/module/xvi-fc/common/reminders/form-returned-notification.service';
 import { buildDecisionRecord } from 'src/module/xvi-fc/common/utils/xvi-fc-decision.util';
@@ -19,11 +19,7 @@ import {
   type AdminFormUlbList,
   type AdminFormUlbListQuery,
 } from 'src/module/xvi-fc/common/admin-workflow/admin-workflow.types';
-import { ClaimLetterBatch, type ClaimLetterBatchDocument } from 'src/schemas/xvi-fc/state/claim-letter-batch.schema';
-import {
-  ClaimLetterUlbLock,
-  type ClaimLetterUlbLockDocument,
-} from 'src/schemas/xvi-fc/state/claim-letter-ulb-lock.schema';
+import { type ClaimLockWording, UlbClaimLockService } from 'src/module/xvi-fc/common/services/ulb-claim-lock.service';
 import {
   SLB_FORM_ID,
   SLB_FORM_TYPE,
@@ -38,13 +34,6 @@ import { SlbSubmissionsListService } from './slb-submissions-list.service';
 
 export const SLB_FORM_NAME = 'Service Level Benchmarks';
 
-/** Only picks the message: any lock blocks, see `getBlockReason`. */
-const SUBMITTED_LETTER_STATUSES: ReadonlySet<number> = new Set([
-  FORM_STATUS.UNDER_REVIEW_BY_SO,
-  FORM_STATUS.UNDER_REVIEW_BY_MOHUA,
-  FORM_STATUS.SUBMISSION_ACKNOWLEDGED_BY_MOHUA,
-]);
-
 const LOG_ACTION: Record<AdminFormActionType, SlbFormLogAction> = { RETURN_TO_ULB: 'RETURNED' };
 const HISTORY_LIMIT = 200;
 
@@ -56,12 +45,7 @@ type SlbRecordDoc = {
   currentFormStatus?: number;
 };
 type SlbLogDoc = SlbFormLog & { _id: Types.ObjectId };
-type LetterDoc = { _id: Types.ObjectId; installment: number; batchNumber: number; currentFormStatus: number };
-type LockDoc = { state: Types.ObjectId; year: Types.ObjectId; ulbId: Types.ObjectId; claimLetter: Types.ObjectId };
-
-const uniqueIds = (ids: Types.ObjectId[]): Types.ObjectId[] => [...new Map(ids.map((id) => [String(id), id])).values()];
-const lockKey = (state: Types.ObjectId, year: Types.ObjectId, ulb: Types.ObjectId): string =>
-  `${String(state)}|${String(year)}|${String(ulb)}`;
+const CLAIM_LOCK_WORDING: ClaimLockWording = { cannot: "its SLB can't be returned", before: 'returning its SLB' };
 
 /**
  * SLB's piece behind the config-driven admin actions. Only an SLB at APPROVED_BY_STATE (deemed approved) can be
@@ -82,8 +66,7 @@ export class SlbAdminActionAdapter implements AdminFormActionAdapter {
   constructor(
     @InjectModel(SlbForm.name) private readonly model: Model<SlbFormDocument>,
     @InjectModel(SlbFormLog.name) private readonly logModel: Model<SlbFormLogDocument>,
-    @InjectModel(ClaimLetterUlbLock.name) private readonly lockModel: Model<ClaimLetterUlbLockDocument>,
-    @InjectModel(ClaimLetterBatch.name) private readonly batchModel: Model<ClaimLetterBatchDocument>,
+    private readonly claimLocks: UlbClaimLockService,
     private readonly slbService: SlbService,
     private readonly notifications: FormReturnedNotificationService,
     private readonly submissionsList: SlbSubmissionsListService,
@@ -213,19 +196,8 @@ export class SlbAdminActionAdapter implements AdminFormActionAdapter {
     record: AdminFormRecord,
     session?: ClientSession,
   ): Promise<string | null> {
-    const locks = await this.lockModel
-      .find({ state: record.stateId, year: record.yearId, ulbId: record.ulbId }, { claimLetter: 1 })
-      .session(session ?? null)
-      .lean()
-      .exec();
-    if (!locks.length) return null;
-
-    const letters = await this.batchModel
-      .find({ _id: { $in: locks.map((l) => l.claimLetter) } }, { installment: 1, batchNumber: 1, currentFormStatus: 1 })
-      .session(session ?? null)
-      .lean<LetterDoc[]>()
-      .exec();
-    return this.blockMessage(letters);
+    const locks = await this.claimLocks.find(record.stateId ?? null, record.yearId, record.ulbId, session);
+    return UlbClaimLockService.blockReason(locks, CLAIM_LOCK_WORDING);
   }
 
   /** `getBlockReason` for many records, in two queries. A lock counts only for the record's own State and year. */
@@ -235,62 +207,15 @@ export class SlbAdminActionAdapter implements AdminFormActionAdapter {
     session?: ClientSession,
   ): Promise<Map<string, string>> {
     const reasons = new Map<string, string>();
-    const withState = records.filter((r): r is AdminFormRecord & { stateId: Types.ObjectId } => !!r.stateId);
-    if (!withState.length) return reasons;
-
-    const locks = await this.lockModel
-      .find(
-        {
-          state: { $in: uniqueIds(withState.map((r) => r.stateId)) },
-          year: { $in: uniqueIds(withState.map((r) => r.yearId)) },
-          ulbId: { $in: withState.map((r) => r.ulbId) },
-        },
-        { state: 1, year: 1, ulbId: 1, claimLetter: 1 },
-      )
-      .session(session ?? null)
-      .lean<LockDoc[]>()
-      .exec();
-    if (!locks.length) return reasons;
-
-    const letters = await this.batchModel
-      .find(
-        { _id: { $in: uniqueIds(locks.map((l) => l.claimLetter)) } },
-        { installment: 1, batchNumber: 1, currentFormStatus: 1 },
-      )
-      .session(session ?? null)
-      .lean<LetterDoc[]>()
-      .exec();
-    const letterById = new Map(letters.map((l) => [String(l._id), l]));
-    const ownKeys = new Set(withState.map((r) => lockKey(r.stateId, r.yearId, r.ulbId)));
-
-    const lettersByUlb = new Map<string, LetterDoc[]>();
-    for (const lock of locks) {
-      if (!ownKeys.has(lockKey(lock.state, lock.year, lock.ulbId))) continue;
-      const ulbLetters = lettersByUlb.get(String(lock.ulbId)) ?? [];
-      const letter = letterById.get(String(lock.claimLetter));
-      if (letter) ulbLetters.push(letter);
-      lettersByUlb.set(String(lock.ulbId), ulbLetters);
+    const scopes = records
+      .filter((r): r is AdminFormRecord & { stateId: Types.ObjectId } => !!r.stateId)
+      .map((r) => ({ stateId: r.stateId, yearId: r.yearId, ulbId: r.ulbId }));
+    const locksByUlb = await this.claimLocks.findMany(scopes, session);
+    for (const [ulbId, locks] of locksByUlb) {
+      const reason = UlbClaimLockService.blockReason(locks, CLAIM_LOCK_WORDING);
+      if (reason) reasons.set(ulbId, reason);
     }
-    for (const [ulbId, ulbLetters] of lettersByUlb) reasons.set(ulbId, this.blockMessage(ulbLetters));
     return reasons;
-  }
-
-  /** The wording for a ULB that holds locks: a submitted letter wins over a draft. */
-  private blockMessage(letters: LetterDoc[]): string {
-    const submitted = letters.find((l) => SUBMITTED_LETTER_STATUSES.has(l.currentFormStatus));
-    if (submitted) {
-      return (
-        `This ULB is in a submitted claim letter (Installment ${submitted.installment}, Batch ${submitted.batchNumber}, ` +
-        `${getFormStatusLabel(submitted.currentFormStatus)}), so its SLB can't be returned while it is in that letter.`
-      );
-    }
-    const draft = letters[0];
-    if (!draft) return "This ULB is in a claim letter, so its SLB can't be returned now.";
-    return (
-      `This ULB is in a claim letter the State hasn't submitted yet (Installment ${draft.installment}, ` +
-      `Batch ${draft.batchNumber}). Ask the State to remove it from the letter, or discard the letter, ` +
-      'before returning its SLB.'
-    );
   }
 
   async applyAction(

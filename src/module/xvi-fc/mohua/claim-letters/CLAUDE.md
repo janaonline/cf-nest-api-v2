@@ -35,6 +35,7 @@ can read it (`assertViewScope`), the same as the other claim letter reads.
   clicks don't re-run the State. `asOn` is stamped when the build starts, so a copy is never newer than its data. Builds
   made together in one process share one run. Redis is only a cache: a failed read or write is logged and the page is
   built without it.
+- **Also cleared by PMU** approve, return and undo of a ULB form, and by the State's undo (`UlbFormWorkflowService`).
 - **Cleared on MoHUA's own decisions:** the batch cell is live but the cells are cached, so right after a decision one
   row could show a new letter status beside old exemption text. The SO's approve and return (`clearCache`, after their
   transaction commits) and a MoHUA exemption decision made on its own (`clearMohuaUlbEligibilityCache`, called by

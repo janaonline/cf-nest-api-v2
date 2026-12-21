@@ -855,7 +855,7 @@ describe('ClaimLetterEligibilityService', () => {
   });
 
   describe('resolveClaimedUlbBatches', () => {
-    it('maps each locked ULB to its batch number in two queries', async () => {
+    it("maps each locked ULB to its letter's number, resubmission and State status label in two queries", async () => {
       const ulbA = new Types.ObjectId();
       const ulbB = new Types.ObjectId();
       const ulbC = new Types.ObjectId();
@@ -870,18 +870,21 @@ describe('ClaimLetterEligibilityService', () => {
       );
       batchModel.find.mockReturnValue(
         q([
-          { _id: batch1, batchNumber: 1 },
-          { _id: batch2, batchNumber: 2 },
+          { _id: batch1, batchNumber: 1, resubmissionNumber: 1, currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_SO },
+          // Saved before resubmissionNumber existed.
+          { _id: batch2, batchNumber: 2, currentFormStatus: FORM_STATUS.IN_PROGRESS },
         ]),
       );
 
       const result = await service.resolveClaimedUlbBatches(stateId, designYearId, 1);
 
+      const letter1 = { batchNumber: 1, resubmissionNumber: 1, statusLabel: 'Under Review by SO' };
+      const letter2 = { batchNumber: 2, resubmissionNumber: 0, statusLabel: 'In Progress' };
       expect(result).toEqual(
         new Map([
-          [String(ulbA), { batchNumber: 1 }],
-          [String(ulbB), { batchNumber: 1 }],
-          [String(ulbC), { batchNumber: 2 }],
+          [String(ulbA), letter1],
+          [String(ulbB), letter1],
+          [String(ulbC), letter2],
         ]),
       );
       expect(ulbLockModel.find).toHaveBeenCalledTimes(1);
@@ -913,7 +916,7 @@ describe('ClaimLetterEligibilityService', () => {
 
       const result = await service.resolveClaimedUlbBatches(stateId, designYearId, 1);
 
-      expect(result.get(String(ulbA))).toEqual({ batchNumber: null });
+      expect(result.get(String(ulbA))).toEqual({ batchNumber: null, resubmissionNumber: 0, statusLabel: null });
     });
   });
 

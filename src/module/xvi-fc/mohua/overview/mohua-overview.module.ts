@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
+import { FormJsonModule } from 'src/master/form-json/form-json.module';
 import { State, StateSchema } from 'src/schemas/state.schema';
 import { Year, YearSchema } from 'src/schemas/year.schema';
 import { GrantAllocation, GrantAllocationSchema } from 'src/schemas/xvi-fc/grant-allocation.schema';
@@ -48,6 +49,7 @@ import { AdminWorkflowModule } from '../../common/admin-workflow/admin-workflow.
 /** MoHUA-side cross-state overview — read-only, decoupled from the State-side form modules. */
 @Module({
   imports: [
+    FormJsonModule,
     MongooseModule.forFeature([
       { name: State.name, schema: StateSchema },
       { name: Year.name, schema: YearSchema },

@@ -84,17 +84,52 @@ describe('StateFormHistoryService', () => {
       state: expect.any(Types.ObjectId),
       year: expect.any(Types.ObjectId),
       installment: 2,
+      toStatus: { $ne: FORM_STATUS.UNDO },
     });
     expect(gtc.chain.sort).toHaveBeenCalledWith({ changedAt: -1, _id: -1 });
     const [first, second] = res.data!.entries;
     expect(first).toMatchObject({
-      toStatusLabel: 'Returned by PMU',
+      toStatusLabel: 'Returned for Correction',
       actorRole: 'PMU',
       changedAt: '2026-09-16T05:35:00.000Z',
       remarks: 'Fix row 3',
     });
     expect(second.remarks).toBeUndefined();
+    expect(first.undo).toBeUndefined();
     expect(JSON.stringify(res.data)).not.toMatch(/1\.2\.3\.4|changedBy/);
+  });
+
+  it("lists a PMU undo as one entry naming the status the form went back to, and the SO's steps as SO", async () => {
+    const rows = [
+      {
+        _id: new Types.ObjectId(),
+        fromStatus: FORM_STATUS.UNDER_REVIEW_BY_SO,
+        toStatus: FORM_STATUS.RETURNED_BY_SO,
+        changedAt: new Date('2026-09-20T00:00:00Z'),
+        remarks: 'Fix the letter',
+      },
+      {
+        _id: new Types.ObjectId(),
+        fromStatus: FORM_STATUS.UNDO,
+        toStatus: FORM_STATUS.UNDER_REVIEW_BY_PMU,
+        changedAt: new Date('2026-09-18T00:00:00Z'),
+      },
+      {
+        _id: new Types.ObjectId(),
+        fromStatus: FORM_STATUS.UNDER_REVIEW_BY_PMU,
+        toStatus: FORM_STATUS.UNDER_REVIEW_BY_SO,
+        changedAt: new Date('2026-09-17T00:00:00Z'),
+      },
+    ];
+    const { service } = build(rows);
+
+    const res = await service.getHistory(StateFormHistoryForm.GTC, stateId, yearId, 1, user(Scope.PMU));
+
+    const [returned, undone, approved] = res.data!.entries;
+    expect(returned).toMatchObject({ toStatusLabel: 'Returned for Correction', actorRole: 'SO' });
+    expect(undone).toMatchObject({ toStatusLabel: 'Under Review by PMU', actorRole: 'PMU', undo: true });
+    expect(approved).toMatchObject({ toStatusLabel: 'Approved by PMU', actorRole: 'PMU' });
+    expect(approved.undo).toBeUndefined();
   });
 
   describe('paging', () => {
@@ -160,7 +195,7 @@ describe('StateFormHistoryService', () => {
       const at = new Date('2026-09-02T00:00:00.000Z');
       expect(other.find).toHaveBeenCalledWith({
         $and: [
-          { state: expect.any(Types.ObjectId), year: expect.any(Types.ObjectId) },
+          { state: expect.any(Types.ObjectId), year: expect.any(Types.ObjectId), toStatus: { $ne: FORM_STATUS.UNDO } },
           { $or: [{ changedAt: { $lt: at } }, { changedAt: at, _id: { $lt: id } }] },
         ],
       });
@@ -180,7 +215,10 @@ describe('StateFormHistoryService', () => {
     const formId = new Types.ObjectId();
     const withForm = build([], formId);
     await withForm.service.getHistory(StateFormHistoryForm.DEVOLUTION_FORMULA, stateId, yearId, 1, user(Scope.PMU));
-    expect(withForm.devolutionHistory.find).toHaveBeenCalledWith({ devolutionFormulaForm: formId });
+    expect(withForm.devolutionHistory.find).toHaveBeenCalledWith({
+      devolutionFormulaForm: formId,
+      toStatus: { $ne: FORM_STATUS.UNDO },
+    });
 
     const withoutForm = build([], null);
     const res = await withoutForm.service.getHistory(

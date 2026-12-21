@@ -1,3 +1,5 @@
+import { UlbFormWorkflowService } from '../../common/ulb-form-workflow/ulb-form-workflow.service';
+import { ANNUAL_ACCOUNT_WORKFLOW_ADAPTERS } from './annual-account-workflow.adapter';
 import { Test, TestingModule } from '@nestjs/testing';
 import { ConflictException, ForbiddenException } from '@nestjs/common';
 import { getModelToken } from '@nestjs/mongoose';
@@ -15,6 +17,7 @@ import { User } from '../../../../schemas/user/user.schema';
 import { ExemptionResolverService } from '../../common/services/exemption-resolver.service';
 import { YearAccessService } from '../../common/services/year-access.service';
 import { FORM_STATUS } from '../../../../common/constants/form-status.constants';
+import { ULB_EDITABLE_STATUS_IDS } from '../../common/utils/xvi-fc-form-status-access.util';
 import { S3Service } from '../../../../core/s3/s3.service';
 import { S3UploadService } from '../../../file/s3-upload.service';
 import { FormJsonService } from '../../../../master/form-json/form-json.service';
@@ -156,6 +159,15 @@ describe('AnnualAccountsService', () => {
         { provide: FormReturnedNotificationService, useValue: mockFormReturnedNotification },
         { provide: ExemptionResolverService, useValue: mockExemptionResolverService },
         { provide: YearAccessService, useValue: mockYearAccessService },
+        {
+          provide: UlbFormWorkflowService,
+          useValue: {
+            run: jest.fn(),
+            load: jest.fn().mockResolvedValue(null),
+            refusal: jest.fn().mockResolvedValue(null),
+          },
+        },
+        { provide: ANNUAL_ACCOUNT_WORKFLOW_ADAPTERS, useValue: [{ formId: 30 }, { formId: 31 }] },
       ],
     }).compile();
 
@@ -181,6 +193,78 @@ describe('AnnualAccountsService', () => {
       form_status_id: 3,
       documents: [{ docId: 'auditors-report', processingStatus: 'PASSED', stateDecision: null }],
     };
+
+    describe('getDetails after a PMU return', () => {
+      const pmuBy = {
+        userId: 'pmu-1',
+        role: 'MOHUA_PMU',
+        name: 'P. Reviewer',
+        ipAddress: '10.1.1.1',
+        userAgent: 'ua-pmu',
+      };
+      const returned = {
+        status: 'RETURNED',
+        note: 'Unsigned',
+        decidedAt: new Date('2026-12-02T00:00:00Z'),
+        decidedBy: pmuBy,
+        stage: 'PMU',
+      };
+      const section = {
+        ...auditedAnchor,
+        form_status: 'RETURNED_BY_PMU',
+        form_status_id: 14,
+        modifiedBy: 'pmu-1',
+        stateDecision: {
+          status: 'APPROVED',
+          note: null,
+          decidedAt: new Date('2026-12-01'),
+          decidedBy: { userId: 's-1', role: 'STATE', name: 'S. Officer', ipAddress: '10.2.2.2', userAgent: 'ua-state' },
+        },
+        pmuDecision: { ...returned, docIds: ['auditors-report'], previousDocDecisions: [] },
+        declaredBy: { userId: 'u-1', role: 'ULB', ipAddress: '10.3.3.3', userAgent: 'ua-ulb' },
+        documents: [
+          {
+            docId: 'auditors-report',
+            processingStatus: 'PASSED',
+            stateDecision: returned,
+            currentUpload: {
+              uploadId: 'up-1',
+              userInfo: { userId: 'u-1', role: 'ULB', ipAddress: '10.3.3.3', userAgent: 'ua-ulb' },
+            },
+          },
+        ],
+      };
+
+      it('shows a ULB user the return as MoHUA, with no PMU decision, name, id, IP or user agent', async () => {
+        mockAnnualAccountModel.findById.mockReturnValue(mockQuery(section));
+        const ulbUser = { _id: 'u-1', role: 'ULB', scope: 'ULB', ulb: ULB_ID } as unknown as AuthUser;
+
+        const result = await service.getDetails(ACCOUNT_ID, 'auditedData', ulbUser);
+
+        const json = JSON.stringify(result);
+        expect(result.data).not.toHaveProperty('pmuDecision');
+        expect(result.data).not.toHaveProperty('modifiedBy');
+        expect(JSON.stringify(result)).not.toMatch(/ipAddress|userAgent/);
+        expect(json).not.toMatch(/P\. Reviewer|10\.1\.1\.1|10\.2\.2\.2|ua-pmu|ua-state|pmu-1|s-1/);
+        expect(result.data.returnInfo).toMatchObject({ by: 'MOHUA', note: 'Unsigned', docIds: ['auditors-report'] });
+        expect(result.data.documents[0].stateDecision).toMatchObject({
+          status: 'RETURNED',
+          by: 'MOHUA',
+          decidedBy: { name: null },
+        });
+        expect(result.data.stateDecision.decidedBy).toEqual({ name: 'S. Officer' });
+      });
+
+      it('keeps the decider names for PMU, MoHUA and admin readers', async () => {
+        mockAnnualAccountModel.findById.mockReturnValue(mockQuery(section));
+
+        const result = await service.getDetails(ACCOUNT_ID, 'auditedData', user);
+
+        expect(result.data.documents[0].stateDecision.decidedBy).toEqual({ name: 'P. Reviewer' });
+        expect(result.data.modifiedBy).toBe('pmu-1');
+        expect(JSON.stringify(result)).not.toMatch(/10\.1\.1\.1|ua-pmu/);
+      });
+    });
 
     it('getProcessingStatus resolves the requested section and returns it under `data`, no sibling fetch for auditedData', async () => {
       mockAnnualAccountModel.findById.mockReturnValue(mockQuery(auditedAnchor));
@@ -715,7 +799,14 @@ describe('AnnualAccountsService', () => {
       await service.confirmUpload(noOcrDto as any, baseUser);
 
       expect(slotWrites()).toEqual([
-        [{ _id: ACCOUNT_ID, 'documents.docId': { $ne: 'notes-to-accounts' } }, expect.anything()],
+        [
+          {
+            _id: ACCOUNT_ID,
+            form_status_id: { $in: ULB_EDITABLE_STATUS_IDS },
+            'documents.docId': { $ne: 'notes-to-accounts' },
+          },
+          expect.anything(),
+        ],
       ]);
     });
 
@@ -754,6 +845,7 @@ describe('AnnualAccountsService', () => {
         [
           {
             _id: ACCOUNT_ID,
+            form_status_id: { $in: ULB_EDITABLE_STATUS_IDS },
             documents: {
               $elemMatch: {
                 docId: 'balance-sheet',
@@ -888,7 +980,12 @@ describe('AnnualAccountsService', () => {
   });
 
   describe('submitSection — optional documents never block submission', () => {
-    const baseUser: AuthUser = { _id: '507f1f77bcf86cd799439099', role: 'ULB-EDITOR', scope: 'ULB' } as AuthUser;
+    const baseUser: AuthUser = {
+      _id: '507f1f77bcf86cd799439099',
+      role: 'ULB-EDITOR',
+      scope: 'ULB',
+      ulb: '507f1f77bcf86cd799439011',
+    } as AuthUser;
     const ACCOUNT_ID = '507f1f77bcf86cd799439014';
     const YEAR_ID = '507f1f77bcf86cd799439013';
 
@@ -986,6 +1083,49 @@ describe('AnnualAccountsService', () => {
       await expect(result).rejects.toThrow(/pending MoHUA review/);
       expect(mockUlbEligibilityService.assertUlbEligibleForGrantCycle).not.toHaveBeenCalled();
     });
+
+    const submittable = {
+      _id: ACCOUNT_ID,
+      ulb: '507f1f77bcf86cd799439011',
+      design_year: YEAR_ID,
+      sectionType: 'audited',
+      form_status_id: FORM_STATUS.RETURNED_BY_PMU,
+      documents: [{ docId: 'auditors-report', processingStatus: 'PASSED', stateDecision: null }],
+    };
+
+    it.each([
+      ['a State user', { ...baseUser, scope: 'STATE', ulb: undefined }],
+      ["another ULB's user", { ...baseUser, ulb: '507f1f77bcf86cd799439012' }],
+    ])('refuses %s', async (_label, user) => {
+      mockAnnualAccountModel.findById.mockReturnValue(mockQuery(submittable));
+
+      await expect(service.submitSection(ACCOUNT_ID, 'auditedData', user as AuthUser)).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+      expect(mockAnnualAccountModel.updateOne).not.toHaveBeenCalled();
+    });
+
+    it('resubmits from 14 pinned on that status and the checked files, and 409s when either moved', async () => {
+      mockAnnualAccountModel.findById.mockReturnValue(mockQuery(submittable));
+      mockAnnualAccountModel.updateOne.mockResolvedValue({ matchedCount: 0, modifiedCount: 0 });
+
+      await expect(service.submitSection(ACCOUNT_ID, 'auditedData', baseUser)).rejects.toBeInstanceOf(
+        ConflictException,
+      );
+      expect(mockAnnualAccountModel.updateOne.mock.calls[0][0]).toEqual({
+        _id: ACCOUNT_ID,
+        form_status_id: FORM_STATUS.RETURNED_BY_PMU,
+        $and: [
+          {
+            documents: {
+              $elemMatch: { docId: 'auditors-report', 'currentUpload.uploadId': null, processingStatus: 'PASSED' },
+            },
+          },
+        ],
+      });
+      expect(mockAnnualAccountModel.updateOne.mock.calls[0][1].$set).toMatchObject({ pmuDecision: null });
+      expect(mockFormLogModel.create).not.toHaveBeenCalled();
+    });
   });
 
   describe('removeDocument', () => {
@@ -1018,6 +1158,27 @@ describe('AnnualAccountsService', () => {
 
       expect(result.docId).toBe('auditors-report');
       expect(mockAnnualAccountModel.updateOne).toHaveBeenCalled();
+    });
+
+    it('answers 409 for an approved document (e.g. PMU undid its return after the page loaded), never 403', async () => {
+      const approved = {
+        status: 'APPROVED',
+        note: null,
+        decidedAt: new Date('2026-12-01T00:00:00Z'),
+        decidedBy: { userId: 'u1', role: 'STATE' },
+      };
+      mockAnnualAccountModel.findById.mockReturnValue(
+        mockQuery({
+          ...sectionDoc,
+          form_status_id: FORM_STATUS.RETURNED_BY_PMU,
+          documents: [{ ...sectionDoc.documents[0], stateDecision: approved }],
+        }),
+      );
+
+      await expect(
+        service.removeDocument(ACCOUNT_ID, 'auditedData', 'auditors-report', baseUser),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(mockAnnualAccountModel.updateOne).not.toHaveBeenCalled();
     });
 
     it('blocks removal while a discretionary exemption request is pending MoHUA review', async () => {
@@ -1103,6 +1264,7 @@ describe('AnnualAccountsService', () => {
       );
       expect(mockAnnualAccountModel.updateOne.mock.calls[0][0]).toEqual({
         _id: ACCOUNT_ID,
+        form_status_id: { $in: ULB_EDITABLE_STATUS_IDS },
         documents: {
           $elemMatch: { docId: 'auditors-report', 'currentUpload.uploadId': null, processingStatus: 'FAILED' },
         },
@@ -1192,9 +1354,34 @@ describe('AnnualAccountsService', () => {
         Record<string, unknown>,
         MongoUpdateCall,
       ];
-      expect(filter).toMatchObject({ 'documents.docId': 'auditors-report' });
+      expect(filter).toMatchObject({
+        'documents.docId': 'auditors-report',
+        form_status_id: FORM_STATUS.UNDER_REVIEW_BY_STATE,
+      });
       expect(update.$push).toBeUndefined();
       expect(update.$set?.['documents.$.stateDecision']).toMatchObject({ status: 'APPROVED' });
+    });
+
+    it('409s when the section left State review before the write landed', async () => {
+      mockAnnualAccountModel.findById.mockReturnValue(
+        mockQuery({
+          _id: ACCOUNT_ID,
+          ulb: '507f1f77bcf86cd799439011',
+          sectionType: 'audited',
+          form_status: 'UNDER_REVIEW_BY_STATE',
+          documents: [{ docId: 'auditors-report', processingStatus: 'PASSED', stateDecision: null }],
+        }),
+      );
+      mockAnnualAccountModel.updateOne.mockResolvedValue({ matchedCount: 0, modifiedCount: 0 });
+
+      await expect(
+        service.decideDocument(
+          ACCOUNT_ID,
+          'auditors-report',
+          { section: 'auditedData', decision: 'APPROVED' },
+          adminUser,
+        ),
+      ).rejects.toBeInstanceOf(ConflictException);
     });
 
     it("resolves the 'unauditedData' sibling by {ulb, design_year, sectionType} when the anchor is 'audited'", async () => {
@@ -1273,9 +1460,10 @@ describe('AnnualAccountsService', () => {
     it('is blocked once the section has been finalized past state review', async () => {
       mockAnnualAccountModel.findById.mockReturnValue(docWithStatus('UNDER_REVIEW_BY_MOHUA'));
 
-      await expect(
-        service.undoDocumentDecision(ACCOUNT_ID, 'auditedData', 'auditors-report', adminUser),
-      ).rejects.toThrow(/cannot be decided/i);
+      const attempt = service.undoDocumentDecision(ACCOUNT_ID, 'auditedData', 'auditors-report', adminUser);
+      // 409, not 403 (a stale page must not log the user out), in the reader's wording.
+      await expect(attempt).rejects.toBeInstanceOf(ConflictException);
+      await expect(attempt).rejects.toThrow('cannot be decided while its status is Under Review by MoHUA');
     });
 
     it('refuses (409) to undo a decision on a document the State is exempt from', async () => {
