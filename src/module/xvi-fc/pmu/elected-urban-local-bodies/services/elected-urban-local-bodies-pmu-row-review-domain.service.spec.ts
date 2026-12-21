@@ -46,6 +46,7 @@ function getInsertManyDocs(mockFn: jest.Mock): TestRowHistoryDoc[] {
 interface TestSetArg {
   currentFormStatus?: number;
   rejectionRemarks?: string | null;
+  markedIneligible?: boolean;
 }
 
 function getFindOneAndUpdateSetArg(mockFn: jest.Mock): TestSetArg {
@@ -418,6 +419,15 @@ describe('ElectedUrbanLocalBodiesPmuRowReviewDomainService', () => {
       await service.transitionParent(formOid, FORM_STATUS.RETURNED_BY_PMU, 'Please fix row 3.', userOid, mockSession);
       const setArg = getFindOneAndUpdateSetArg(formModel['findOneAndUpdate']);
       expect(setArg.rejectionRemarks).toBe('Please fix row 3.');
+    });
+
+    it('sets markedIneligible only when asked, and clears it otherwise (TS-1490)', async () => {
+      await service.transitionParent(formOid, FORM_STATUS.RETURNED_BY_PMU, 'Not eligible.', userOid, mockSession, true);
+      expect(getFindOneAndUpdateSetArg(formModel['findOneAndUpdate']).markedIneligible).toBe(true);
+
+      formModel['findOneAndUpdate'].mockClear();
+      await service.transitionParent(formOid, FORM_STATUS.RETURNED_BY_PMU, 'Fix row 3.', userOid, mockSession);
+      expect(getFindOneAndUpdateSetArg(formModel['findOneAndUpdate']).markedIneligible).toBe(false);
     });
   });
 

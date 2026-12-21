@@ -398,3 +398,13 @@ approve/reject (`APPROVE_STATE_SUBMISSIONS_PMU`); review metadata exposes the re
   rows still use `ROW_REVIEW_STATUS_VALUES`. The second entry is stamped 1 ms later so `changedAt` ordering holds;
   the remark being cleared rides on the first entry so the reason survives in history.
 - No email is sent on undo (the State's "returned" email already went out; the bell clears by itself).
+
+## Mark Ineligible (TS-1490)
+
+PMU's whole-form Return on any of the 5 State forms takes an optional `markIneligible` (`RejectPmuFormDto`). Ticked,
+the reject also sets `markedIneligible: true` on the form; the status is the same 14 and nothing else changes (State
+screens, claim eligibility, emails). `StateFormPmuReviewHelper.transitionForm` writes `markedIneligible: false` on every
+other PMU status write (approve, plain Return, row-review settle, Undo), so an old flag can never come back.
+`UlbStateConditionsService` lists a form in `ineligibleForms` only while it is flagged **and** still at 14, so the
+State's resubmit hides it without touching the State-side submit code. Every ULB of the State sees those remarks above
+its Conditions list.

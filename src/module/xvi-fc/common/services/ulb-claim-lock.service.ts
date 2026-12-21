@@ -33,6 +33,32 @@ export interface ClaimLockWording {
   before: string;
 }
 
+/** One form's lock scope for `findMany`. */
+export interface ClaimLockScope {
+  stateId: Types.ObjectId;
+  yearId: Types.ObjectId;
+  ulbId: Types.ObjectId;
+}
+
+type LetterLean = { _id: Types.ObjectId; installment: number; batchNumber: number; currentFormStatus: number };
+type LockLean = { state: Types.ObjectId; year: Types.ObjectId; ulbId: Types.ObjectId; claimLetter: Types.ObjectId };
+
+const uniqueIds = (ids: Types.ObjectId[]): Types.ObjectId[] => [...new Map(ids.map((id) => [String(id), id])).values()];
+const scopeKey = (state: Types.ObjectId, year: Types.ObjectId, ulb: Types.ObjectId): string =>
+  `${String(state)}|${String(year)}|${String(ulb)}`;
+
+/** A locked ULB's letters: a submitted one wins the message over a draft. */
+function lockedBy(letters: LetterLean[]): UlbClaimLocks {
+  const toRef = (l: LetterLean): ClaimLetterRef => ({
+    installment: l.installment,
+    batchNumber: l.batchNumber,
+    status: l.currentFormStatus,
+  });
+  const submitted = letters.find((l) => SUBMITTED_LETTER_STATUSES.has(l.currentFormStatus));
+  const draft = letters.find((l) => !SUBMITTED_LETTER_STATUSES.has(l.currentFormStatus));
+  return { locked: true, submitted: submitted ? toRef(submitted) : null, draft: draft ? toRef(draft) : null };
+}
+
 /** A ULB's claim-letter locks. Callers that write run this after `touchClaimUndoGuard`, in the same session. */
 @Injectable()
 export class UlbClaimLockService {
@@ -59,20 +85,51 @@ export class UlbClaimLockService {
     const letters = await this.batchModel
       .find({ _id: { $in: locks.map((l) => l.claimLetter) } }, { installment: 1, batchNumber: 1, currentFormStatus: 1 })
       .session(session ?? null)
-      .lean()
+      .lean<LetterLean[]>()
       .exec();
-    const toRef = (l: (typeof letters)[number]): ClaimLetterRef => ({
-      installment: l.installment,
-      batchNumber: l.batchNumber,
-      status: l.currentFormStatus,
-    });
-    const submitted = letters.find((l) => SUBMITTED_LETTER_STATUSES.has(l.currentFormStatus));
-    const draft = letters.find((l) => !SUBMITTED_LETTER_STATUSES.has(l.currentFormStatus));
-    return {
-      locked: true,
-      submitted: submitted ? toRef(submitted) : null,
-      draft: draft ? toRef(draft) : null,
-    };
+    return lockedBy(letters);
+  }
+
+  /** `find` for many forms at once, each in its own State and year. Keyed by ULB id; unlocked ULBs are left out.
+   *  Two queries for the whole set. */
+  async findMany(scopes: ClaimLockScope[], session?: ClientSession): Promise<Map<string, UlbClaimLocks>> {
+    const result = new Map<string, UlbClaimLocks>();
+    if (!scopes.length) return result;
+    const locks = await this.lockModel
+      .find(
+        {
+          state: { $in: uniqueIds(scopes.map((s) => s.stateId)) },
+          year: { $in: uniqueIds(scopes.map((s) => s.yearId)) },
+          ulbId: { $in: scopes.map((s) => s.ulbId) },
+        },
+        { state: 1, year: 1, ulbId: 1, claimLetter: 1 },
+      )
+      .session(session ?? null)
+      .lean<LockLean[]>()
+      .exec();
+    if (!locks.length) return result;
+
+    const letters = await this.batchModel
+      .find(
+        { _id: { $in: uniqueIds(locks.map((l) => l.claimLetter)) } },
+        { installment: 1, batchNumber: 1, currentFormStatus: 1 },
+      )
+      .session(session ?? null)
+      .lean<LetterLean[]>()
+      .exec();
+    const letterById = new Map(letters.map((l) => [String(l._id), l]));
+    // The $in filters cross-match, so keep only each form's own State + year.
+    const own = new Set(scopes.map((s) => scopeKey(s.stateId, s.yearId, s.ulbId)));
+    const lettersByUlb = new Map<string, LetterLean[]>();
+    for (const lock of locks) {
+      if (!own.has(scopeKey(lock.state, lock.year, lock.ulbId))) continue;
+      const ulbLetters = lettersByUlb.get(String(lock.ulbId)) ?? [];
+      const letter = letterById.get(String(lock.claimLetter));
+      if (letter) ulbLetters.push(letter);
+      lettersByUlb.set(String(lock.ulbId), ulbLetters);
+    }
+    for (const [ulbId, ulbLetters] of lettersByUlb) result.set(ulbId, lockedBy(ulbLetters));
+    return result;
   }
 
   /** The years in which a ULB is held by a claim letter. */
