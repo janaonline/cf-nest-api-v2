@@ -10,32 +10,10 @@ import {
   CLAIM_LETTER_PAGINATION_DEFAULT_PAGE,
 } from '../../constants/claim-letter.constants';
 import { assertInstallmentSupported } from '../../helpers/claim-letter-installment.helpers';
-import { FORM_STATUS } from 'src/common/constants/form-status.constants';
-import {
-  ClaimLetterEligibilityService,
-  type ClaimLetterFailedCriterion,
-} from '../eligibility/claim-letter-eligibility.service';
+import { ClaimLetterEligibilityService } from '../eligibility/claim-letter-eligibility.service';
+import { ulbIneligibleReason } from '../../helpers/claim-letter-ineligible-reason.helpers';
 import type { GetClaimLetterUlbOptionsQueryDto } from '../../dto/get-claim-letter-ulb-options-query.dto';
 import type { ClaimLetterUlbOption } from '../../types/claim-letter.types';
-
-/** A State user's reason text: a ULB form still with MoHUA (PMU) or returned by it says so, never "PMU". */
-function describeFailedCriteria(failed: ClaimLetterFailedCriterion[]): string {
-  const labels = (pick: (f: ClaimLetterFailedCriterion) => boolean) =>
-    failed
-      .filter(pick)
-      .map((f) => f.label)
-      .join(', ');
-  const underReview = labels((f) => f.status === FORM_STATUS.APPROVED_BY_STATE);
-  const returned = labels((f) => f.status === FORM_STATUS.RETURNED_BY_PMU);
-  const notMet = labels((f) => f.status !== FORM_STATUS.APPROVED_BY_STATE && f.status !== FORM_STATUS.RETURNED_BY_PMU);
-  return [
-    notMet && `${notMet} eligibility criteria not met`,
-    underReview && `${underReview} under review by MoHUA`,
-    returned && `${returned} returned by MoHUA`,
-  ]
-    .filter(Boolean)
-    .join('; ');
-}
 
 /** Every expected ULB, sorted eligible, ineligible, then in another batch, so the dialog shows the
  *  last two disabled (FC Unspent's picker omits them instead). */
@@ -88,11 +66,14 @@ export class ClaimLetterUlbOptionsService {
       let ineligibleReasonDetail: string | null = null;
       if (claimedInBatch) ineligibleReasonCode = 'ALREADY_LOCKED_IN_ANOTHER_CLAIM';
       else if (!gate.passed) ineligibleReasonCode = stateGateFailureReason;
-      else if (!allocation) ineligibleReasonCode = 'NO_DEVOLUTION_ALLOCATION';
-      else if (!passesUlbLevelCriteria) {
-        ineligibleReasonCode = 'ULB_LEVEL_ELIGIBILITY_CRITERIA_NOT_MET';
-        const failedCriteria = ulbLevelEligibility.perUlbFailedCriteria.get(ulb.ulbId) ?? [];
-        if (failedCriteria.length) ineligibleReasonDetail = describeFailedCriteria(failedCriteria);
+      else if (!allocation || !passesUlbLevelCriteria) {
+        ineligibleReasonCode = !allocation ? 'NO_DEVOLUTION_ALLOCATION' : 'ULB_LEVEL_ELIGIBILITY_CRITERIA_NOT_MET';
+        // Same words as the table and a refused save.
+        ineligibleReasonDetail = ulbIneligibleReason({
+          active: true,
+          hasAllocation: !!allocation,
+          failedCriteria: ulbLevelEligibility.perUlbFailedCriteria.get(ulb.ulbId) ?? [],
+        });
       }
 
       return {

@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
 import { Types } from 'mongoose';
+import { FORM_STATUS } from 'src/common/constants/form-status.constants';
 import { ClaimLetterAssemblyService } from './claim-letter-assembly.service';
 import { ClaimLetterEligibilityService } from '../eligibility/claim-letter-eligibility.service';
 import { ClaimLetterHistoryService } from '../history/claim-letter-history.service';
@@ -227,7 +228,9 @@ describe('ClaimLetterAssemblyService', () => {
     eligibilityService = {
       evaluateStateLevelGate: jest.fn().mockResolvedValue({ sources: [], passed: true }),
       resolveDevolutionAllocations: jest.fn().mockResolvedValue(new Map([[ulbAId.toString(), allocation]])),
-      resolveUlbLevelEligibility: jest.fn().mockResolvedValue({ perUlbEligible: new Map(), perCriterion: [] }),
+      resolveUlbLevelEligibility: jest
+        .fn()
+        .mockResolvedValue({ perUlbEligible: new Map(), perUlbFailedCriteria: new Map(), perCriterion: [] }),
       // Read only after a failed lock write, to name the rows another claim holds.
       resolveClaimedUlbBatches: jest.fn().mockResolvedValue(new Map()),
       getClaimStatusBreakdown: jest.fn().mockResolvedValue({
@@ -489,7 +492,9 @@ describe('ClaimLetterAssemblyService', () => {
     bothUlbsValid();
     lockModel.insertMany.mockRejectedValue(duplicateKeyError());
     lockModel.find.mockReturnValue(q([{ ulbId: ulbBId, claimLetter: new Types.ObjectId() }]));
-    eligibilityService.resolveClaimedUlbBatches.mockResolvedValue(new Map([[ulbBId.toString(), { batchNumber: 2 }]]));
+    eligibilityService.resolveClaimedUlbBatches.mockResolvedValue(
+      new Map([[ulbBId.toString(), { batchNumber: 2, resubmissionNumber: 0, statusLabel: 'In Progress' }]]),
+    );
 
     let thrown: ConflictException | undefined;
     try {
@@ -507,10 +512,12 @@ describe('ClaimLetterAssemblyService', () => {
 
     expect(thrown).toBeInstanceOf(ConflictException);
     expect(thrown?.getResponse()).toEqual({
-      message: '1 selected ULB is already locked in another active claim.',
+      message: "1 selected ULB can't be claimed in the current batch: 222.",
       code: 'CLAIM_LETTER_ULBS_REJECTED',
       errors: {
-        'ulbSelections.1.ulbId': [{ field: 'ulbId', code: 'IN_ANOTHER_CLAIM', message: 'Already in Claim Batch #2.' }],
+        'ulbSelections.1.ulbId': [
+          { field: 'ulbId', code: 'IN_ANOTHER_CLAIM', message: 'Already in Claim Letter 2 (In Progress).' },
+        ],
       },
     });
     // The draft's transaction was aborted, so no lock of its own is left to exclude.
@@ -589,7 +596,9 @@ describe('ClaimLetterAssemblyService', () => {
     const staleOwnerId = new Types.ObjectId();
     const liveOwnerId = new Types.ObjectId();
     bothUlbsValid();
-    eligibilityService.resolveClaimedUlbBatches.mockResolvedValue(new Map([[ulbBId.toString(), { batchNumber: 2 }]]));
+    eligibilityService.resolveClaimedUlbBatches.mockResolvedValue(
+      new Map([[ulbBId.toString(), { batchNumber: 2, resubmissionNumber: 0, statusLabel: 'In Progress' }]]),
+    );
     lockModel.insertMany.mockRejectedValue(duplicateKeyError()); // every attempt still conflicts (ulbBId is live)
     lockModel.find.mockReturnValue(
       q([
@@ -618,8 +627,10 @@ describe('ClaimLetterAssemblyService', () => {
     // The retry's conflict is named row by row too.
     expect(thrown).toBeInstanceOf(ConflictException);
     expect((thrown as ConflictException).getResponse()).toMatchObject({
-      message: '1 selected ULB is already locked in another active claim.',
-      errors: { 'ulbSelections.1.ulbId': [{ code: 'IN_ANOTHER_CLAIM', message: 'Already in Claim Batch #2.' }] },
+      message: "1 selected ULB can't be claimed in the current batch: 222.",
+      errors: {
+        'ulbSelections.1.ulbId': [{ code: 'IN_ANOTHER_CLAIM', message: 'Already in Claim Letter 2 (In Progress).' }],
+      },
     });
     // The stale owner's artifacts were cleaned up even though the request overall still failed —
     // reclaim isn't all-or-nothing.
@@ -693,6 +704,7 @@ describe('ClaimLetterAssemblyService', () => {
 
   it('throws BadRequestException before reserving anything when a selected ULB fails a new per-ULB criterion (SLB, Annual Accounts, etc.)', async () => {
     eligibilityService.resolveUlbLevelEligibility.mockResolvedValue({
+      perUlbFailedCriteria: new Map(),
       perCriterion: [],
       perUlbEligible: new Map([[ulbAId.toString(), false]]),
     });
@@ -726,6 +738,12 @@ describe('ClaimLetterAssemblyService', () => {
       ]),
     );
     eligibilityService.resolveUlbLevelEligibility.mockResolvedValue({
+      perUlbFailedCriteria: new Map([
+        [
+          ulbBId.toString(),
+          [{ type: 'AA', label: 'Audited Accounts', shortLabel: 'AA', status: FORM_STATUS.APPROVED_BY_STATE }],
+        ],
+      ]),
       perCriterion: [],
       perUlbEligible: new Map([[ulbBId.toString(), false]]),
     });
@@ -746,7 +764,7 @@ describe('ClaimLetterAssemblyService', () => {
 
     expect(thrown).toBeInstanceOf(BadRequestException);
     expect(thrown?.getResponse()).toEqual({
-      message: '2 selected ULBs are ineligible or have an invalid claimed amount: 111, 222.',
+      message: "2 selected ULBs can't be claimed in the current batch: 111, 222.",
       code: 'CLAIM_LETTER_ULBS_REJECTED',
       errors: {
         'ulbSelections.0.claimedAmount': [
@@ -756,7 +774,9 @@ describe('ClaimLetterAssemblyService', () => {
             message: 'This claim amount is not allowed for this ULB.',
           },
         ],
-        'ulbSelections.1.ulbId': [{ field: 'ulbId', code: 'INELIGIBLE', message: 'This ULB is no longer eligible.' }],
+        'ulbSelections.1.ulbId': [
+          { field: 'ulbId', code: 'INELIGIBLE', message: 'Audited Accounts under review by MoHUA.' },
+        ],
       },
     });
   });
@@ -770,7 +790,9 @@ describe('ClaimLetterAssemblyService', () => {
     );
     // ulbA has no allocation (ineligible); ulbB is valid, but another claim holds it.
     eligibilityService.resolveDevolutionAllocations.mockResolvedValue(new Map([[ulbBId.toString(), allocation]]));
-    eligibilityService.resolveClaimedUlbBatches.mockResolvedValue(new Map([[ulbBId.toString(), { batchNumber: 2 }]]));
+    eligibilityService.resolveClaimedUlbBatches.mockResolvedValue(
+      new Map([[ulbBId.toString(), { batchNumber: 2, resubmissionNumber: 0, statusLabel: 'In Progress' }]]),
+    );
 
     const thrown = await service
       .createDraft(baseInput({ ulbSelections: [{ ulbId: ulbAId.toString() }, { ulbId: ulbBId.toString() }] }))
@@ -778,12 +800,15 @@ describe('ClaimLetterAssemblyService', () => {
 
     expect(thrown).toBeInstanceOf(BadRequestException);
     expect((thrown as BadRequestException).getResponse()).toEqual({
-      message:
-        '1 selected ULB is ineligible or has an invalid claimed amount: 111. 1 selected ULB is already locked in another active claim.',
+      message: "2 selected ULBs can't be claimed in the current batch: 111, 222.",
       code: 'CLAIM_LETTER_ULBS_REJECTED',
       errors: {
-        'ulbSelections.0.ulbId': [{ field: 'ulbId', code: 'INELIGIBLE', message: 'This ULB is no longer eligible.' }],
-        'ulbSelections.1.ulbId': [{ field: 'ulbId', code: 'IN_ANOTHER_CLAIM', message: 'Already in Claim Batch #2.' }],
+        'ulbSelections.0.ulbId': [
+          { field: 'ulbId', code: 'INELIGIBLE', message: 'No ULB-wise allocation for this ULB.' },
+        ],
+        'ulbSelections.1.ulbId': [
+          { field: 'ulbId', code: 'IN_ANOTHER_CLAIM', message: 'Already in Claim Letter 2 (In Progress).' },
+        ],
       },
     });
     // A create has no locks of its own yet.
@@ -796,12 +821,38 @@ describe('ClaimLetterAssemblyService', () => {
     expect(connection.startSession).not.toHaveBeenCalled();
   });
 
+  it('gives a row both ineligible and in another letter only the letter, and counts it once', async () => {
+    bothUlbsValid();
+    eligibilityService.resolveUlbLevelEligibility.mockResolvedValue({
+      perUlbFailedCriteria: new Map(),
+      perCriterion: [],
+      perUlbEligible: new Map([[ulbBId.toString(), false]]),
+    });
+    eligibilityService.resolveClaimedUlbBatches.mockResolvedValue(
+      new Map([[ulbBId.toString(), { batchNumber: 1, resubmissionNumber: 1, statusLabel: 'Under Review by SO' }]]),
+    );
+
+    const thrown = await service
+      .createDraft(baseInput({ ulbSelections: [{ ulbId: ulbAId.toString() }, { ulbId: ulbBId.toString() }] }))
+      .catch((err: unknown) => err);
+
+    expect((thrown as BadRequestException).getResponse()).toEqual({
+      message: "1 selected ULB can't be claimed in the current batch: 222.",
+      code: 'CLAIM_LETTER_ULBS_REJECTED',
+      errors: {
+        'ulbSelections.1.ulbId': [
+          { field: 'ulbId', code: 'IN_ANOTHER_CLAIM', message: 'Already in Claim Letter 1-R1 (Under Review by SO).' },
+        ],
+      },
+    });
+  });
+
   it('still refuses the ineligible rows when the lock lookup fails', async () => {
     eligibilityService.resolveDevolutionAllocations.mockResolvedValue(new Map());
     eligibilityService.resolveClaimedUlbBatches.mockRejectedValue(new Error('lookup down'));
 
     await expect(service.createDraft(baseInput())).rejects.toThrow(
-      '1 selected ULB is ineligible or has an invalid claimed amount: 111.',
+      "1 selected ULB can't be claimed in the current batch: 111.",
     );
   });
 
@@ -961,6 +1012,7 @@ describe('ClaimLetterAssemblyService', () => {
     };
     eligibilityService.evaluateStateLevelGate.mockResolvedValue({ sources: [electedBodySource], passed: true });
     eligibilityService.resolveUlbLevelEligibility.mockResolvedValue({
+      perUlbFailedCriteria: new Map(),
       perCriterion: [],
       perUlbEligible: new Map([[ulbAId.toString(), true]]),
       rowEvidenceByFormId: new Map([
@@ -1025,6 +1077,7 @@ describe('ClaimLetterAssemblyService', () => {
     };
     eligibilityService.evaluateStateLevelGate.mockResolvedValue({ sources: [electedBodySource], passed: true });
     eligibilityService.resolveUlbLevelEligibility.mockResolvedValue({
+      perUlbFailedCriteria: new Map(),
       perCriterion: [],
       perUlbEligible: new Map([[ulbAId.toString(), true]]),
       rowEvidenceByFormId: new Map([[23, new Map()]]), // no entry for ulbA — defaultWhenNoRow applied
@@ -1109,6 +1162,7 @@ describe('ClaimLetterAssemblyService', () => {
     };
     eligibilityService.evaluateStateLevelGate.mockResolvedValue({ sources: [electedBodySource], passed: true });
     eligibilityService.resolveUlbLevelEligibility.mockResolvedValue({
+      perUlbFailedCriteria: new Map(),
       perCriterion: [],
       perUlbEligible: new Map([[ulbAId.toString(), true]]),
       rowEvidenceByFormId: new Map([
@@ -1183,6 +1237,7 @@ describe('ClaimLetterAssemblyService', () => {
     });
     eligibilityService.evaluateStateLevelGate.mockResolvedValue({ sources: [electedBodySource], passed: true });
     eligibilityService.resolveUlbLevelEligibility.mockResolvedValue({
+      perUlbFailedCriteria: new Map(),
       perUlbEligible: new Map([[ulbAId.toString(), true]]),
       rowEvidenceByFormId: new Map([
         [
@@ -1541,7 +1596,7 @@ describe('ClaimLetterAssemblyService', () => {
       batchUlbModel.find.mockReturnValue(q([{ ulbId: ulbAId }]));
       lockModel.insertMany.mockRejectedValue(duplicateKeyError());
       eligibilityService.resolveClaimedUlbBatches.mockResolvedValue(
-        new Map([[ulbBId.toString(), { batchNumber: null }]]),
+        new Map([[ulbBId.toString(), { batchNumber: null, resubmissionNumber: 0, statusLabel: null }]]),
       );
 
       let thrown: ConflictException | undefined;
@@ -1555,7 +1610,7 @@ describe('ClaimLetterAssemblyService', () => {
         code: 'CLAIM_LETTER_ULBS_REJECTED',
         errors: {
           'ulbSelections.0.ulbId': [
-            { field: 'ulbId', code: 'IN_ANOTHER_CLAIM', message: 'Already in another claim batch.' },
+            { field: 'ulbId', code: 'IN_ANOTHER_CLAIM', message: 'Already in another claim letter.' },
           ],
         },
       });
@@ -1574,7 +1629,11 @@ describe('ClaimLetterAssemblyService', () => {
       batchModel.findOneAndUpdate.mockReturnValueOnce(q(parentDoc()));
       batchUlbModel.find.mockReturnValue(q([{ ulbId: ulbAId }]));
       // ulbA no longer resolves (ineligible); ulbB is valid, but another claim holds it.
-      eligibilityService.resolveClaimedUlbBatches.mockResolvedValue(new Map([[ulbBId.toString(), { batchNumber: 3 }]]));
+      eligibilityService.resolveClaimedUlbBatches.mockResolvedValue(
+        new Map([
+          [ulbBId.toString(), { batchNumber: 3, resubmissionNumber: 0, statusLabel: 'Returned for Correction' }],
+        ]),
+      );
 
       const thrown = await service
         .updateDraft(parentId.toString(), [{ ulbId: ulbAId.toString() }, { ulbId: ulbBId.toString() }], 0, stateUser)
@@ -1584,7 +1643,9 @@ describe('ClaimLetterAssemblyService', () => {
       expect((thrown as BadRequestException).getResponse()).toMatchObject({
         errors: {
           'ulbSelections.0.ulbId': [{ code: 'INELIGIBLE' }],
-          'ulbSelections.1.ulbId': [{ code: 'IN_ANOTHER_CLAIM', message: 'Already in Claim Batch #3.' }],
+          'ulbSelections.1.ulbId': [
+            { code: 'IN_ANOTHER_CLAIM', message: 'Already in Claim Letter 3 (Returned for Correction).' },
+          ],
         },
       });
       expect(eligibilityService.resolveClaimedUlbBatches).toHaveBeenCalledWith(
@@ -1678,6 +1739,7 @@ describe('ClaimLetterAssemblyService', () => {
       batchUlbModel.find.mockReturnValue(q([persistedChild({ ulbId: ulbAId, claimedAmount: 95 })]));
       lockModel.find.mockReturnValue(q([{ ulbId: ulbAId }]));
       eligibilityService.resolveUlbLevelEligibility.mockResolvedValue({
+        perUlbFailedCriteria: new Map(),
         perCriterion: [],
         perUlbEligible: new Map([[ulbAId.toString(), false]]),
       });

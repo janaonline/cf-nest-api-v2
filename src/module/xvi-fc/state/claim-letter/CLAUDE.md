@@ -51,13 +51,15 @@ Each decision below is cited from several files; read the ADR, not just the loca
   (the batches the State has used, over its whole history) feeds the Batch filter, so it never shows the cap. The cap
   messages (`helpers/claim-letter-cap.helpers.ts`) don't name the number either (TS-1540).
 - `services/ulb-options/` - the ULB picker: every expected ULB with its ineligibility reason. A ULB
-  locked in another batch carries that batch's number (`claimedInBatch`), whatever its eligibility;
-  order is eligible, ineligible, then in another batch. `limit` goes up to `CLAIM_LETTER_MAX_ULBS`
+  locked in another letter carries that letter's number, `-R<n>` and status label (`claimedInBatch`), whatever its
+  eligibility; order is eligible, ineligible, then in another letter. The reason text (`ineligibleReasonDetail`)
+  comes from `helpers/claim-letter-ineligible-reason.helpers.ts`, shared with the selected-ULB table and a refused
+  save, so the State reads one reason everywhere. `limit` goes up to `CLAIM_LETTER_MAX_ULBS`
   (1000), so the page loads every ULB in one call and searches, pages and selects locally.
 - `services/ulb-rows/` - the batch's selected-ULB table, with a display-only eligibility re-check.
   `limit` goes up to `CLAIM_LETTER_MAX_ULBS`, so the page loads a whole batch in one call. Each row
   carries `stateGatePassed`, so the page can tell a State-level failure (no ULB can be claimed) from
-  ULBs it could remove.
+  ULBs it could remove, and `ineligibleReason` (null when the State gate fails: the page's banner covers that).
 - `services/submit/` - submit (`IN_PROGRESS -> UNDER_REVIEW_BY_SO`, 15: the MoHUA Section Officer reviews it
   first) and its checks (ADR 0003).
 - `services/form-status/` - `ClaimLetterFormStatusService`, called by the SO's approve (mohua/claim-letters): in the
@@ -243,10 +245,12 @@ Unspent Declaration, ATR), merged with `pdf-lib`.
 - A create or edit that refuses selected ULBs (400 ineligible or bad amount, 409 locked by another
   claim) sends `code: CLAIM_LETTER_ULBS_REJECTED` and `errors` keyed `ulbSelections.<index>.<field>`,
   so the page marks those rows and offers to drop them. Both validate before taking any lock; the
-  400 also names rows another claim locks, so one "Remove" clears both kinds. The message counts the
-  rows and names at most five codes (`ineligibleUlbsMessage`). Lock owners are read only on these
-  failure paths (`lockedRows`), so a save that succeeds runs no extra query, and a failed lookup
-  keeps the original error.
+  400 also names rows another claim locks, so one "Remove" clears both kinds. Each row's `message` is its
+  real reason (the failing forms, no allocation, inactive, or "Already in Claim Letter 2-R1 (Under Review by SO).");
+  a row both ineligible and locked gets only the letter. The banner counts the refused ULBs once and names at most
+  five codes ("2 selected ULBs can't be claimed in the current batch: ...", `refusedUlbsMessage`). Lock owners and
+  the 409's codes are read only on these failure paths (`lockedRows`), so a save that succeeds runs no extra query,
+  and a failed lookup keeps the original error.
 - A create retried with the same `idempotencyKey` returns the batch it built, or 409 while that
   build is still running (ADR 0001); the page reuses the key when it re-sends the same selection.
 
