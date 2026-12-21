@@ -70,6 +70,10 @@ export class XviFcBankAccount {
   @Prop({ type: String, default: '' })
   ifscCode!: string;
 
+  /** False when Razorpay did not recognise the IFSC and the ULB typed the bank details itself. Older records are verified. */
+  @Prop({ type: Boolean, default: true })
+  ifscVerified!: boolean;
+
   @Prop({ type: MongooseSchema.Types.Mixed, default: {} })
   bankDetails!: Record<string, unknown>;
 

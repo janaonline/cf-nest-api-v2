@@ -842,13 +842,18 @@ describe('BankAccountService scope enforcement', () => {
     expect(bankAccountModel.findOneAndUpdate).not.toHaveBeenCalled();
   });
 
-  it('POST rejects an IFSC code that Razorpay does not recognize', async () => {
+  it('POST accepts an IFSC code Razorpay does not recognize, keeps the typed details and flags it unverified', async () => {
     jest.spyOn(axios, 'get').mockResolvedValue({ data: {} });
-    const dto = makeSubmitDto();
+    bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) => q({ _id: new Types.ObjectId(), ...update.$set }));
+    const dto = makeSubmitDto({ bankDetails: { ...makeSubmitDto().bankDetails, name: 'Typed by ULB' } });
     const user = makeUser({ role: UserRole.ULB, scope: Scope.ULB, accessLevel: AccessLevel.ADMIN, ulb: ulbId });
 
-    await expect(service.submitBankAccount(dto, user)).rejects.toThrow(BadRequestException);
-    expect(bankAccountModel.findOneAndUpdate).not.toHaveBeenCalled();
+    const res = await service.submitBankAccount(dto, user);
+
+    const update = bankAccountModel.findOneAndUpdate.mock.calls[0][1] as { $set: Record<string, unknown> };
+    expect(update.$set.ifscVerified).toBe(false);
+    expect((update.$set.bankDetails as { name: string }).name).toBe('Typed by ULB');
+    expect(res.data?.ifscVerified).toBe(false);
   });
 
   it('POST fails closed when the Razorpay IFSC lookup is unreachable', async () => {
