@@ -1,4 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { FORM_STATUS } from 'src/common/constants/form-status.constants';
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { getModelToken } from '@nestjs/mongoose';
 import { Types } from 'mongoose';
@@ -51,7 +52,11 @@ describe('ClaimLetterUlbRowsService', () => {
       evaluateStateLevelGateForDisplay: jest.fn().mockResolvedValue({ sources: [], passed: true }),
       resolveUlbLevelEligibilityForDisplay: jest
         .fn()
-        .mockResolvedValue({ perUlbEligible: new Map(), perUlbExemptionNotes: new Map() }),
+        .mockResolvedValue({
+          perUlbEligible: new Map(),
+          perUlbExemptionNotes: new Map(),
+          perUlbFailedCriteria: new Map(),
+        }),
     };
     batchModel = { findOne: jest.fn() };
     batchUlbModel = {
@@ -114,6 +119,7 @@ describe('ClaimLetterUlbRowsService', () => {
       differencePercentage: 5,
       eligible: true,
       stateGatePassed: true,
+      ineligibleReason: null,
       exemptionNotes: [],
     });
   });
@@ -161,6 +167,8 @@ describe('ClaimLetterUlbRowsService', () => {
 
     expect(result.data![0].eligible).toBe(false);
     expect(result.data![0].stateGatePassed).toBe(false);
+    // The State banner covers a failed gate, not a reason on every row.
+    expect(result.data![0].ineligibleReason).toBeNull();
   });
 
   it('reflects a failed per-ULB criterion (SLB, Annual Accounts, etc.) as eligible: false even when the state gate passes', async () => {
@@ -183,11 +191,18 @@ describe('ClaimLetterUlbRowsService', () => {
     eligibilityService.resolveUlbLevelEligibilityForDisplay.mockResolvedValue({
       perUlbEligible: new Map([[String(ulbId), false]]),
       perUlbExemptionNotes: new Map([[String(ulbId), notes]]),
+      perUlbFailedCriteria: new Map([
+        [
+          String(ulbId),
+          [{ type: 'AA', label: 'Audited Accounts', shortLabel: 'AA', status: FORM_STATUS.APPROVED_BY_STATE }],
+        ],
+      ]),
     });
 
     const result = await service.getUlbs(claimLetterId, {}, stateUser);
 
     expect(result.data![0].eligible).toBe(false);
+    expect(result.data![0].ineligibleReason).toBe('Audited Accounts under review by MoHUA.');
     expect(result.data![0].exemptionNotes).toEqual(notes);
     expect(eligibilityService.resolveUlbLevelEligibilityForDisplay).toHaveBeenCalledWith(
       String(stateId),

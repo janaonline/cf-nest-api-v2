@@ -25,7 +25,7 @@ describe('ClaimLetterUlbOptionsService', () => {
   const ulbA = { ulbId: new Types.ObjectId().toString(), name: 'Alpha ULB', censusCode: '111', sbCode: null };
   const ulbB = { ulbId: new Types.ObjectId().toString(), name: 'Beta ULB', censusCode: '222', sbCode: null };
 
-  const batch1 = { batchNumber: 1 };
+  const batch1 = { batchNumber: 1, resubmissionNumber: 0, statusLabel: 'In Progress' };
 
   function passedGate(): { sources: EligibilityEvaluationResult[]; passed: boolean } {
     return { sources: [], passed: true };
@@ -238,11 +238,11 @@ describe('ClaimLetterUlbOptionsService', () => {
     expect(result.data![0]).toMatchObject({
       eligible: false,
       ineligibleReasonCode: 'ULB_LEVEL_ELIGIBILITY_CRITERIA_NOT_MET',
-      ineligibleReasonDetail: 'Service Level Benchmarks (SLB), Audited Accounts eligibility criteria not met',
+      ineligibleReasonDetail: 'Service Level Benchmarks (SLB), Audited Accounts eligibility criteria not met.',
     });
   });
 
-  it('leaves ineligibleReasonDetail null for non-ULB-level ineligibility reasons', async () => {
+  it('says so in ineligibleReasonDetail when a ULB has no ULB-wise allocation', async () => {
     expectedUlbSetService.resolve.mockResolvedValue([ulbA]);
     eligibilityService.evaluateStateLevelGateForDisplay.mockResolvedValue(passedGate());
     eligibilityService.resolveDevolutionAllocations.mockResolvedValue(new Map());
@@ -252,7 +252,7 @@ describe('ClaimLetterUlbOptionsService', () => {
     expect(result.data![0]).toMatchObject({
       eligible: false,
       ineligibleReasonCode: 'NO_DEVOLUTION_ALLOCATION',
-      ineligibleReasonDetail: null,
+      ineligibleReasonDetail: 'No ULB-wise allocation for this ULB.',
     });
   });
 

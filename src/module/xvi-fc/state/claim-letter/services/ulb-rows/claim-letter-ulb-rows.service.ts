@@ -21,6 +21,7 @@ import {
 } from '../eligibility/claim-letter-eligibility.service';
 import type { GetClaimLetterUlbRowsQueryDto } from '../../dto/get-claim-letter-ulb-rows-query.dto';
 import type { ClaimLetterUlbRow } from '../../types/claim-letter.types';
+import { ulbIneligibleReason } from '../../helpers/claim-letter-ineligible-reason.helpers';
 
 interface ClaimLetterBatchParent {
   _id: Types.ObjectId;
@@ -120,18 +121,31 @@ export class ClaimLetterUlbRowsService {
       rowUlbIds,
     );
 
-    const rows: ClaimLetterUlbRow[] = rawRows.map((r) => ({
-      ulbId: String(r.ulbId),
-      ulbName: r.ulbSnapshot.name,
-      censusCode: r.ulbSnapshot.censusCode,
-      sbCode: r.ulbSnapshot.sbCode,
-      allocationAmount: r.allocatedAmount,
-      claimAmount: r.claimedAmount,
-      differencePercentage: r.differencePercentageBasisPoints / 100,
-      eligible: gate.passed && (ulbLevelEligibility.perUlbEligible.get(String(r.ulbId)) ?? true),
-      stateGatePassed: gate.passed,
-      exemptionNotes: ulbLevelEligibility.perUlbExemptionNotes.get(String(r.ulbId)) ?? [],
-    }));
+    const rows: ClaimLetterUlbRow[] = rawRows.map((r) => {
+      const ulbId = String(r.ulbId);
+      const passesUlbCriteria = ulbLevelEligibility.perUlbEligible.get(ulbId) ?? true;
+      return {
+        ulbId,
+        ulbName: r.ulbSnapshot.name,
+        censusCode: r.ulbSnapshot.censusCode,
+        sbCode: r.ulbSnapshot.sbCode,
+        allocationAmount: r.allocatedAmount,
+        claimAmount: r.claimedAmount,
+        differencePercentage: r.differencePercentageBasisPoints / 100,
+        eligible: gate.passed && passesUlbCriteria,
+        stateGatePassed: gate.passed,
+        // A failed State gate is the page's State banner, not a reason on every row.
+        ineligibleReason:
+          gate.passed && !passesUlbCriteria
+            ? ulbIneligibleReason({
+                active: true,
+                hasAllocation: true,
+                failedCriteria: ulbLevelEligibility.perUlbFailedCriteria.get(ulbId) ?? [],
+              })
+            : null,
+        exemptionNotes: ulbLevelEligibility.perUlbExemptionNotes.get(ulbId) ?? [],
+      };
+    });
 
     return { rows, total, ulbLevelEligibility };
   }

@@ -20,21 +20,15 @@ export interface ClaimLetterRejectedUlbsBody {
 /** Codes named in a refusal message; `errors` still lists every refused row. */
 const MAX_NAMED_ULBS = 5;
 
-/** "2 selected ULBs are ineligible or have an invalid claimed amount: a, b." Past five codes, it names
- *  the first five ("..., including a, b, c, d and e."), so a large refusal stays readable. */
-export function ineligibleUlbsMessage(identifiers: readonly string[]): string {
+/** "2 selected ULBs can't be claimed in the current batch: a, b." One count for every reason (ineligible, amount,
+ *  in another letter); each row's own reason is in `errors`. Past five codes, it names the first five
+ *  ("..., including a, b, c, d and e."), so a large refusal stays readable. */
+export function refusedUlbsMessage(identifiers: readonly string[]): string {
   const n = identifiers.length;
-  const subject =
-    n === 1
-      ? '1 selected ULB is ineligible or has an invalid claimed amount'
-      : `${n} selected ULBs are ineligible or have an invalid claimed amount`;
+  const subject = `${n} selected ${n === 1 ? 'ULB' : 'ULBs'} can't be claimed in the current batch`;
   if (n <= MAX_NAMED_ULBS) return `${subject}: ${identifiers.join(', ')}.`;
   const named = identifiers.slice(0, MAX_NAMED_ULBS);
   return `${subject}, including ${named.slice(0, -1).join(', ')} and ${named[named.length - 1]}.`;
-}
-
-export function lockedUlbsMessage(n: number): string {
-  return `${n} selected ${n === 1 ? 'ULB is' : 'ULBs are'} already locked in another active claim.`;
 }
 
 /** Exception body: the banner message, plus one `ulbSelections.<index>.<field>` entry per refused row. */
