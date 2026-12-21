@@ -28,7 +28,12 @@ const ALLOWED_TRANSITIONS: Record<number, number[]> = {
   // SO review (claim letters, State forms after PMU, and ULB forms from 8). Approving moves on to
   // MoHUA review (5); returning lands on 16. A form at 16 resubmits to PMU (State forms) or the
   // State (ULB forms), the same way the other returned statuses do.
-  [FORM_STATUS.UNDER_REVIEW_BY_SO]: [FORM_STATUS.UNDER_REVIEW_BY_MOHUA, FORM_STATUS.RETURNED_BY_SO],
+  // 8: a PMU undo of a ULB form's approval.
+  [FORM_STATUS.UNDER_REVIEW_BY_SO]: [
+    FORM_STATUS.UNDER_REVIEW_BY_MOHUA,
+    FORM_STATUS.RETURNED_BY_SO,
+    FORM_STATUS.APPROVED_BY_STATE,
+  ],
   [FORM_STATUS.RETURNED_BY_SO]: [
     FORM_STATUS.IN_PROGRESS,
     FORM_STATUS.UNDER_REVIEW_BY_PMU,
@@ -39,11 +44,14 @@ const ALLOWED_TRANSITIONS: Record<number, number[]> = {
   // feature confirms every form for this ULB+year is here too, move on to AWAITING_CLAIM_LETTER.
   // The SO's approval of a claim letter also moves its ULB forms from here to MoHUA review (5),
   // and the SO's return to 16.
+  // PMU reviews ULB forms here: approve -> 15, return -> 14.
   [FORM_STATUS.APPROVED_BY_STATE]: [
     FORM_STATUS.UNDER_REVIEW_BY_STATE,
     FORM_STATUS.AWAITING_CLAIM_LETTER,
     FORM_STATUS.UNDER_REVIEW_BY_MOHUA,
     FORM_STATUS.RETURNED_BY_SO,
+    FORM_STATUS.UNDER_REVIEW_BY_SO,
+    FORM_STATUS.RETURNED_BY_PMU,
   ],
   [FORM_STATUS.AWAITING_CLAIM_LETTER]: [FORM_STATUS.UNDER_REVIEW_BY_MOHUA],
   // PMU Review feature (state-level forms only). PMU is an internal pre-screen for MoHUA, not a
@@ -51,7 +59,13 @@ const ALLOWED_TRANSITIONS: Record<number, number[]> = {
   // UNDER_REVIEW_BY_MOHUA, the same status the form would have reached without a PMU stage at all.
   // PMU approval lands on UNDER_REVIEW_BY_SO (15), where the form waits for a claim letter.
   [FORM_STATUS.UNDER_REVIEW_BY_PMU]: [FORM_STATUS.RETURNED_BY_PMU, FORM_STATUS.UNDER_REVIEW_BY_SO],
-  [FORM_STATUS.RETURNED_BY_PMU]: [FORM_STATUS.IN_PROGRESS, FORM_STATUS.UNDER_REVIEW_BY_PMU],
+  // State forms resubmit to 13. ULB forms resubmit to the State (3), or PMU undoes its return (8).
+  [FORM_STATUS.RETURNED_BY_PMU]: [
+    FORM_STATUS.IN_PROGRESS,
+    FORM_STATUS.UNDER_REVIEW_BY_PMU,
+    FORM_STATUS.UNDER_REVIEW_BY_STATE,
+    FORM_STATUS.APPROVED_BY_STATE,
+  ],
 };
 
 /**

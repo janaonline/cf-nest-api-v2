@@ -87,6 +87,8 @@ export interface ClaimLetterFailedCriterion {
   type: string;
   label: string;
   shortLabel: string;
+  /** The ULB form's status when it failed (ULB-owned forms only). */
+  status?: number | null;
 }
 
 /** A discretionary exemption worth flagging on a ULB's row: one under MoHUA review (it counts), or a
@@ -423,9 +425,11 @@ export class ClaimLetterEligibilityService {
       for (const [ulbId, bucket] of perUlb) {
         if (bucket !== 'INELIGIBLE') continue;
         perUlbEligible.set(ulbId, false);
+        const status = formEvidenceByUlbId?.get(ulbId)?.statusAtEvaluation;
+        const entry = status === undefined ? failedCriterion : { ...failedCriterion, status };
         const failed = perUlbFailedCriteria.get(ulbId);
-        if (failed) failed.push(failedCriterion);
-        else perUlbFailedCriteria.set(ulbId, [failedCriterion]);
+        if (failed) failed.push(entry);
+        else perUlbFailedCriteria.set(ulbId, [entry]);
       }
 
       for (const [ulbId, status] of discretionaryExemptionStatusByUlbId) {

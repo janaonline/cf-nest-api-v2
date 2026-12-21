@@ -34,6 +34,8 @@ export interface AnnualAccountPermissions {
   canApprove: boolean;
   /** True only while the section is APPROVED_BY_STATE — the door STATE can still undo through. */
   canUndoApproval: boolean;
+  /** Why undo is off at 8, e.g. the ULB is in a claim letter. */
+  undoBlockedReason?: string;
   canMohuaReview: boolean;
   canMohuaApprove: boolean;
 }

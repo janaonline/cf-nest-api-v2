@@ -15,6 +15,8 @@ import { PORTAL_INVITE_LOGIN_TYPE, buildPortalAuthUrls } from 'src/core/utils/po
 import { AnnualAccountFormStatus, FORM_STATUS_ID, XviFcAnnualAccount, XviFcAnnualAccountDocument } from 'src/schemas/xvi-fc/annual-account.schema';
 import { remindersCronsEnabled, REMINDER_CRON_REPLY_TO } from 'src/common/utils/reminder-cron-gate.util';
 import { UlbEligibilityService } from 'src/module/ulb-eligibility/ulb-eligibility.service';
+import { FormJsonService } from 'src/master/form-json/form-json.service';
+import { claimWaitingStatuses } from 'src/module/xvi-fc/common/utils/claim-gate.util';
 
 const TEMPLATE_SLUG = 'weekly-state-summary';
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -117,6 +119,7 @@ export class WeeklyStateSummaryService {
     private readonly emailQueue: EmailQueueService,
     private readonly config: ConfigService,
     private readonly ulbEligibilityService: UlbEligibilityService,
+    private readonly formJsonService: FormJsonService,
   ) {}
 
   // ─── Seed default template (idempotent — mirrors the other reminder services' seedTemplate) ──
@@ -263,17 +266,22 @@ export class WeeklyStateSummaryService {
         },
       },
       // `isAdc` is kept apart only so "Under state review" can leave out ADC-owned ULBs, which their ADC
-      // reviews; every other count stays state-wide (the State still files their Claim Letter).
+      // reviews; every other count stays state-wide (the State still files their Claim Letter). `year` picks
+      // that year's AFS gate for "Ready for claim".
       {
         $group: {
-          _id: { status: '$formStatusId', isAdc: { $gt: [{ $ifNull: ['$adc', null] }, null] } },
+          _id: {
+            status: '$formStatusId',
+            isAdc: { $gt: [{ $ifNull: ['$adc', null] }, null] },
+            year: '$account.design_year',
+          },
           count: { $sum: 1 },
         },
       },
     ];
 
     const rows = await this.ulbModel
-      .aggregate<{ _id: { status: number; isAdc: boolean }; count: number }>(pipeline)
+      .aggregate<{ _id: { status: number; isAdc: boolean; year: Types.ObjectId | null }; count: number }>(pipeline)
       .exec();
     const countOf = (status: number, stateOwnedOnly = false) =>
       rows
@@ -281,11 +289,30 @@ export class WeeklyStateSummaryService {
         .reduce((sum, r) => sum + r.count, 0);
     const total = rows.reduce((sum, r) => sum + r.count, 0);
 
+    // Ready for claim = waiting for a claim letter under that year's AFS gate: 8 before PMU review, 15 after it.
+    const years = [
+      ...new Set(
+        rows
+          .map((r) => r._id.year)
+          .filter(Boolean)
+          .map(String),
+      ),
+    ];
+    const waitingByYear = new Map<string, number[]>();
+    for (const year of years) {
+      const sources = await this.formJsonService.findEnabledClaimEligibilitySources(year);
+      const gate = sources.find((s) => s.formId === 30)?.claimEligibility?.acceptedFormStatuses;
+      waitingByYear.set(year, claimWaitingStatuses(gate, [FORM_STATUS_ID[AnnualAccountFormStatus.APPROVED_BY_STATE]]));
+    }
+    const readyForClaim = rows
+      .filter((r) => r._id.year && waitingByYear.get(String(r._id.year))?.includes(r._id.status))
+      .reduce((sum, r) => sum + r.count, 0);
+
     return {
       total,
       notStarted: countOf(FORM_STATUS_ID[AnnualAccountFormStatus.NOT_STARTED]),
       underStateReview: countOf(FORM_STATUS_ID[AnnualAccountFormStatus.UNDER_REVIEW_BY_STATE], true),
-      readyForClaim: countOf(FORM_STATUS_ID[AnnualAccountFormStatus.APPROVED_BY_STATE]),
+      readyForClaim,
       forwardedToMohua: countOf(FORM_STATUS_ID[AnnualAccountFormStatus.UNDER_REVIEW_BY_MOHUA]),
     };
   }

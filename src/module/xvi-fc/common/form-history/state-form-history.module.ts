@@ -18,8 +18,11 @@ import {
   XviFcUnspentStateFormHistory,
   XviFcUnspentStateFormHistorySchema,
 } from 'src/schemas/xvi-fc/state/fc-unspent-state-form-history.schema';
+import { UlbFormWorkflowAdaptersModule } from '../ulb-form-workflow/ulb-form-workflow-adapters.module';
+import { XviFcCommonModule } from '../xvi-fc-common.module';
 import { StateFormHistoryController } from './state-form-history.controller';
 import { StateFormHistoryService } from './state-form-history.service';
+import { UlbFormHistoryService } from './ulb-form-history.service';
 
 @Module({
   imports: [
@@ -31,8 +34,10 @@ import { StateFormHistoryService } from './state-form-history.service';
       { name: ElectedUrbanLocalBodiesFormHistory.name, schema: ElectedUrbanLocalBodiesFormHistorySchema },
       { name: XviFcUnspentStateFormHistory.name, schema: XviFcUnspentStateFormHistorySchema },
     ]),
+    XviFcCommonModule,
+    UlbFormWorkflowAdaptersModule,
   ],
   controllers: [StateFormHistoryController],
-  providers: [StateFormHistoryService],
+  providers: [StateFormHistoryService, UlbFormHistoryService],
 })
 export class StateFormHistoryModule {}

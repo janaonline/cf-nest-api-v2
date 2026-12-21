@@ -9,6 +9,7 @@ import {
   type AdminFormRecord,
   type AdminWorkflowAction,
 } from 'src/module/xvi-fc/common/admin-workflow/admin-workflow.types';
+import { UlbClaimLockService } from 'src/module/xvi-fc/common/services/ulb-claim-lock.service';
 import { SlbAdminActionAdapter } from './slb-admin-action.adapter';
 
 function chain<T>(value: T) {
@@ -87,8 +88,7 @@ describe('SlbAdminActionAdapter', () => {
     adapter = new SlbAdminActionAdapter(
       model as never,
       logModel as never,
-      lockModel as never,
-      batchModel as never,
+      new UlbClaimLockService(lockModel as never, batchModel as never),
       slbService as never,
       notifications as never,
       submissionsList as never,
@@ -103,7 +103,7 @@ describe('SlbAdminActionAdapter', () => {
   describe('getBlockReason (claim letters)', () => {
     it('allows the return when the ULB is in no claim letter', async () => {
       await expect(adapter.getBlockReason('RETURN_TO_ULB', rec)).resolves.toBeNull();
-      expect(lockModel.find.mock.calls[0][0]).toEqual({ state: rec.stateId, year: rec.yearId, ulbId: rec.ulbId });
+      expect(lockModel.find.mock.calls[0][0]).toEqual({ ulbId: rec.ulbId, state: rec.stateId, year: rec.yearId });
       expect(batchModel.find).not.toHaveBeenCalled();
     });
 
@@ -131,6 +131,15 @@ describe('SlbAdminActionAdapter', () => {
       await expect(adapter.getBlockReason('RETURN_TO_ULB', rec)).resolves.toBe(
         "This ULB is in a submitted claim letter (Installment 1, Batch 2, Under Review by SO), so its SLB can't be returned while it is in that letter.",
       );
+    });
+
+    it('still checks locks, by year and ULB, for an SLB with no State recorded', async () => {
+      lockModel.find.mockReturnValue(chain([{ claimLetter: oid() }]));
+
+      await expect(adapter.getBlockReason('RETURN_TO_ULB', { ...rec, stateId: null } as never)).resolves.toBe(
+        "This ULB is in a claim letter, so its SLB can't be returned now.",
+      );
+      expect(lockModel.find.mock.calls[0][0]).toEqual({ ulbId: rec.ulbId, year: rec.yearId });
     });
 
     it('still blocks on a lock whose letter is missing', async () => {

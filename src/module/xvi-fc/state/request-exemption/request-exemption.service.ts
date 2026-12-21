@@ -5,6 +5,7 @@ import type { AuthUser } from 'src/module/auth/auth-user.interface';
 import { Permission } from 'src/module/auth/enum/roles-xvi-fc.enum';
 import { getEffectivePermissions } from 'src/module/auth/permissions.map';
 import { FORM_STATUS, getFormStatusLabel } from 'src/common/constants/form-status.constants';
+import { getUlbAudienceStatusLabel } from 'src/module/xvi-fc/common/ulb-form-workflow/ulb-form-workflow.constants';
 import { escapeRegex } from 'src/common/utils/regex.util';
 import {
   canStateFinalSubmitForm,
@@ -488,7 +489,10 @@ export class RequestExemptionService {
 
       if (ineligible.length > 0) {
         const details = ineligible
-          .map((x) => `${reasonLabelById.get(x.formId) ?? `Reason #${x.formId}`} (${getFormStatusLabel(x.statusId)})`)
+          .map(
+            (x) =>
+              `${reasonLabelById.get(x.formId) ?? `Reason #${x.formId}`} (${getUlbAudienceStatusLabel(x.statusId)})`,
+          )
           .join(', ');
         throw new ConflictException(
           `This ULB already has real progress on: ${details}. An exemption can only be requested before the ` +

@@ -121,7 +121,7 @@ src/
 │   │                    # approved -> `visible` with its value, returned -> `returned` (+ `ineligible` if PMU ticked it); a ULB user may only
 │   │                    # read its own ULB.
 │   │                    # `stateConditions.ineligibleForms` (TS-1490) lists the State forms PMU returned with "Mark ineligible" ticked
-│   │                    # (`markedIneligible` on the form, still at 14), with PMU's remark; not gated by `visible`, shown on every ULB's
+│   │                    # (`markedIneligible` on the form, still at 14 or a draft at 2; an exempt SFC is left out), with PMU's remark; not gated by `visible`, shown on every ULB's
 │   │                    # Conditions page until the State resubmits
 │   ├── state/           # sfc-status, elected-urban-local-bodies, devolution-formula, fc-unspent-declaration, gtc, dashboard,
 │   │                    # notifications (read-only feed for the State navbar bell + sidebar dots: the 5 State
@@ -175,7 +175,7 @@ src/
 │   │                    # ULB condition or no devolution allocation; a failed State condition is a banner; the page's toggle adds an
 │   │                    # Exemption bucket for ULBs with an exemption request, see mohua/claim-letters/CLAUDE.md) and the letter holding it. The
 │   │                    # condition check is cached 15 min in Redis (`mohuaUlbEligibility:*`, refresh=true rebuilds once the copy is over a minute old; cleared when
-│   │                    # the SO approves or returns a letter or MoHUA decides an exemption; Redis errors fall back to no cache); locks and letters are read
+│   │                    # the SO approves or returns a letter, MoHUA decides an exemption, or PMU / the State undo acts on a ULB form; Redis errors fall back to no cache); locks and letters are read
 │   │                    # live; column filters, sort and paging run in memory (MohuaUlbEligibilityService). Lists letters at status 15 (under SO review), 16 (returned by the SO),
 │   │                    # 5 (under MoHUA review), 6 (returned by MoHUA) and 7 (acknowledged, read-only) that are READY, not abandoned and not superseded — MOHUA_CLAIM_LETTERS_LISTED_STATUSES;
 │   │                    # each letter row and the letter detail carry its `batchNumber` (1 to formjson 26 `meta.maxClaimLetters`, default 3) and `returnedWith` (the letter whose State-form return also returned it, ADR 0009). A state's letters response also carries a
@@ -210,6 +210,11 @@ src/
 │   │                    # claim letter's annexures from its frozen final PDF; PUT :omId/signed-file (PDF, 5 MB); GET history/:yearId/:installment. The GETs are open to MoHUA, DoE and
 │   │                    # PMU (read-only monitoring) and ADMIN; draft, generate, edits and the signed upload are MoHUA's. The SO's approve copies
 │   │                    # the letter's ULBs into xvifc_om_ulbs; rows A-K come from the claim letter's own document — see mohua/om/CLAUDE.md)
+│   ├── pmu/ulb-forms/   # PMU review of ULB forms (AFS/PFS/PFMS/DUR): approve 8 -> 15, return 8 -> 14, undo, bulk approve;
+│   │                    # shown to ULB/State users as MoHUA. Writes go through common/ulb-form-workflow (per-form adapters,
+│   │                    # registered once in its UlbFormWorkflowAdaptersModule). A ULB form's status history is the shared
+│   │                    # GET xvi-fc/form-history/ulb/:formId/:id (common/form-history, any role, scoped).
+│   │                    # See pmu/ulb-forms/CLAUDE.md and its ADR 0001
 │   ├── admin/form-actions/ # Portal Admin (ADMIN scope only) actions on ULB forms, driven by `formjsons.adminWorkflow`
 │   │                    # (read + validated by common/admin-workflow) and bounded by a per-form adapter. SLB only today: "Return to ULB"
 │   │                    # moves 8 -> 4 (shown "Returned"), blocked while the ULB is in any claim letter (draft too), logged in
@@ -256,7 +261,9 @@ src/
 │   │                            # FC Unspent. Fires once per return event, after the write: whole-form
 │   │                            # reject (with the remark), or the moment row review settles a row-bearing
 │   │                            # form to RETURNED_BY_PMU (no remark — those live per row). The copy never
-│   │                            # names PMU/MoHUA. Reached via `XviFcCommonModule`, which re-exports
+│   │                            # names PMU/MoHUA. `notifyReturnedByMohua` (slug `ulb-form-returned-by-mohua`, also
+│   │                            # auto-seeded) emails the ULB after PMU returns one of its forms, worded "Returned by MoHUA"
+│   │                            # (pmu/ulb-forms). Reached via `XviFcCommonModule`, which re-exports
 │   │                            # `RemindersModule`.
 │   └── xvi-fc.module.ts # composition root importing the feature modules above
 ├── users/               # User CRUD with repository pattern. The three national teams — MoHUA, PMU (`MOHUA_PMU`) and DoE

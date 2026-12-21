@@ -57,3 +57,5 @@ ClaimLetterUlbLockSchema.index({ state: 1, year: 1, installment: 1, ulbId: 1 }, 
 ClaimLetterUlbLockSchema.index({ claimLetter: 1 });
 // Stale-build recovery (plan §7.9).
 ClaimLetterUlbLockSchema.index({ buildRequestId: 1 });
+// List pages' letter per ULB, across States (UlbClaimLockService.letterByUlb).
+ClaimLetterUlbLockSchema.index({ ulbId: 1, year: 1 });

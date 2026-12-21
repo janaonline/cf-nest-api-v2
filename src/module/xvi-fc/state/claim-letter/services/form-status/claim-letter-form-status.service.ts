@@ -4,9 +4,11 @@ import { ClientSession, Connection, Model, Types } from 'mongoose';
 import { FORM_STATUS, FormHistoryAction, getFormStatusLabel } from 'src/common/constants/form-status.constants';
 import { CLAIM_LETTER_RETURN_DEFAULT_REMARK } from '../../constants/claim-letter.constants';
 import { FormJsonService } from 'src/master/form-json/form-json.service';
+import type { IFormJson } from 'src/master/form-json/interfaces/form-json.interface';
 import { AdminWorkflowConfigService } from 'src/module/xvi-fc/common/admin-workflow/admin-workflow-config.service';
 import type { StatusLabelResolver } from 'src/module/xvi-fc/common/admin-workflow/admin-workflow.types';
 import { claimSourceFiltersByDesignYear } from 'src/module/xvi-fc/common/utils/claim-eligibility-source-query.util';
+import { claimWaitingStatuses, isClaimWaitingStatus } from '../../../../common/utils/claim-gate.util';
 import type { DecisionRecord } from 'src/module/xvi-fc/common/utils/xvi-fc-decision.util';
 import { AnnualAccountFormStatus, FORM_STATUS_ID } from 'src/schemas/xvi-fc/annual-account.schema';
 import { ClaimLetterBatch, ClaimLetterBatchDocument } from 'src/schemas/xvi-fc/state/claim-letter-batch.schema';
@@ -46,14 +48,17 @@ interface HistoryWriter {
 }
 
 /**
- * Where one source form's status lives. State forms wait for a claim letter at UNDER_REVIEW_BY_SO (15),
- * ULB forms at APPROVED_BY_STATE (8); the SO approving the letter moves both to UNDER_REVIEW_BY_MOHUA (5).
+ * Where one source form's status lives. State forms wait for a claim letter at UNDER_REVIEW_BY_SO (15). A ULB form
+ * waits at its gate's statuses (ADR 0011, `ulbWaiting`); `fromStatus` 8 is only its fallback. The SO approving the
+ * letter moves both to UNDER_REVIEW_BY_MOHUA (5).
  */
 interface FormTarget {
   collection: string;
   /** The field holding the form's status number, which the write is conditional on. */
   statusField: string;
   fromStatus: number;
+  /** A ULB-owned form: its waiting statuses come from config, not `fromStatus`. */
+  ulb?: true;
   /** `{ field: value }` written next to the status; the values come from the target status. */
   buildSet: (toStatus: number) => Record<string, unknown>;
   /** Row-level collection for forms whose rows carry their own review status (Elected Body, FC Unspent, Devolution). */
@@ -275,6 +280,7 @@ const stateForm = (
 const ulbForm = (collection: string, history: HistoryWriter | undefined, withLabel = false): FormTarget => ({
   collection,
   history,
+  ulb: true,
   statusField: 'currentFormStatus',
   fromStatus: FORM_STATUS.APPROVED_BY_STATE,
   buildSet: (toStatus) => ({
@@ -292,6 +298,7 @@ const ANNUAL_ACCOUNT_STATUS_TEXT = new Map(
 const annualAccountForm = (): FormTarget => ({
   collection: 'xvifc_annualaccounts',
   history: annualAccountHistory,
+  ulb: true,
   statusField: 'form_status_id',
   fromStatus: FORM_STATUS.APPROVED_BY_STATE,
   // Annual Accounts keeps the status as text plus an id, per section document.
@@ -426,6 +433,7 @@ interface SourceRef {
   rowDocumentId?: Types.ObjectId | null;
   exemptionId?: Types.ObjectId | null;
   exemptionKind?: string | null;
+  statusAtEvaluation?: number | null;
 }
 
 interface CollectionIds {
@@ -435,6 +443,14 @@ interface CollectionIds {
   guard: Set<string>;
   /** Ids to move: the guarded ones plus the selected ULBs' forms found live. */
   write: Set<string>;
+  /** Statuses the guard accepts and the write moves from. */
+  statuses: Set<number>;
+}
+
+/** The enabled ULB sources for the letter's year, and each ULB formId's waiting statuses (ADR 0011). */
+interface UlbWaiting {
+  sources: IFormJson[];
+  statuses: Map<number, number[]>;
 }
 
 interface LoadedLetter {
@@ -477,6 +493,7 @@ export class ClaimLetterFormStatusService {
     session: ClientSession,
   ): Promise<ClaimLetterFormMoveSummary> {
     const letter = await this.loadLetter(claimLetterId, session);
+    const waiting = await this.ulbWaiting(letter);
     const toStatus = FORM_STATUS.UNDER_REVIEW_BY_MOHUA;
     const userOid = decision.decidedBy.userId;
     const now = decision.decidedAt;
@@ -495,7 +512,7 @@ export class ClaimLetterFormStatusService {
       }
       if (source.result !== 'PASSED') return;
       if (source.formDocumentId) {
-        const entry = this.entryFor(byCollection, target, source.formId);
+        const entry = this.entryFor(byCollection, target, source.formId, waiting);
         entry.guard.add(String(source.formDocumentId));
         entry.write.add(String(source.formDocumentId));
       }
@@ -508,7 +525,7 @@ export class ClaimLetterFormStatusService {
       if (child.devolutionRowId) this.add(rowIdsByFormId, DEVOLUTION_FORM_ID, child.devolutionRowId);
     }
 
-    await this.addSelectedUlbForms(letter, exemptUlbForms, byCollection, session);
+    await this.addSelectedUlbForms(letter, exemptUlbForms, byCollection, waiting, session);
 
     const rowMoves = [...rowIdsByFormId].flatMap(([formId, ids]) => {
       const { rowCollection, rowHistory, rowFromStatuses } = FORM_TARGETS[formId];
@@ -518,19 +535,19 @@ export class ClaimLetterFormStatusService {
     });
 
     // Every guard runs before any write, so a refusal writes nothing.
-    for (const { target, guard } of byCollection.values()) {
-      await this.assertNotChanged(target.collection, target.statusField, [target.fromStatus], [...guard], session);
+    for (const { target, guard, statuses } of byCollection.values()) {
+      await this.assertNotChanged(target.collection, target.statusField, [...statuses], [...guard], session);
     }
     for (const { rowCollection, from, ids } of rowMoves) {
       await this.assertNotChanged(rowCollection, 'rowStatus', from, ids, session);
     }
 
     const moved: Record<number, number> = {};
-    for (const { target, formIds, write } of byCollection.values()) {
+    for (const { target, formIds, write, statuses } of byCollection.values()) {
       const count = await this.updateStatus(
         target.collection,
         target.statusField,
-        target.fromStatus,
+        statuses.size === 1 ? [...statuses][0] : [...statuses],
         [...write],
         { ...target.buildSet(toStatus), updatedBy: userOid, updatedAt: now },
         session,
@@ -563,7 +580,7 @@ export class ClaimLetterFormStatusService {
    * - A row form (Elected Body, FC Unspent, Devolution) picked for a returned ULB: that ULB's row goes to 16 with the
    *   ULB's own remark, and the form goes to 16 too, because the State can only edit a row while its form is
    *   editable. Other ULBs' rows keep their status. A row form the letter recorded as exempted has no row to reopen.
-   * - A returned ULB's own form goes from 8 to 16 with that ULB's decision; Annual Accounts also marks each
+   * - A returned ULB's own form goes from its waiting status (ADR 0011) to 16 with that ULB's decision; Annual Accounts also marks each
    *   State-approved document returned, since an approved document can't be re-uploaded.
    * Every write is conditional on the status the letter left it in, so a form changed since is not overwritten.
    * Returns what was reopened, for the letter history.
@@ -663,10 +680,12 @@ export class ClaimLetterFormStatusService {
         }
       }
       const formIds = [...new Set(withUlbForms.flatMap((r) => r.ulbFormIds))];
+      const waiting = await this.ulbWaiting(letter);
       const live = await this.findWaitingUlbForms(
         letter,
         withUlbForms.map((r) => r.ulbId),
         formIds,
+        waiting,
         session,
       );
       for (const form of live) {
@@ -676,7 +695,7 @@ export class ClaimLetterFormStatusService {
         const count = await this.updateStatus(
           form.target.collection,
           form.target.statusField,
-          form.target.fromStatus,
+          form.status,
           [String(form.id)],
           {
             ...form.target.buildSet(toStatus),
@@ -727,45 +746,76 @@ export class ClaimLetterFormStatusService {
   }
 
   /**
-   * Adds each selected ULB's own forms that are waiting at 8 (see `findWaitingUlbForms`). A ULB the letter
-   * recorded as exempt for a form keeps that form untouched. A form not at 8 is simply not picked up here;
-   * only the frozen-evidence forms are guarded.
+   * Adds each selected ULB's own forms that are waiting for a claim letter (see `findWaitingUlbForms`). A ULB the
+   * letter recorded as exempt for a form keeps that form untouched. Only the frozen-evidence forms are guarded.
    */
   private async addSelectedUlbForms(
     letter: LoadedLetter,
     exemptUlbForms: Set<string>,
     byCollection: Map<string, CollectionIds>,
+    waiting: UlbWaiting,
     session: ClientSession,
   ): Promise<void> {
     const ulbIds = letter.children.map((child) => child.ulbId);
-    for (const form of await this.findWaitingUlbForms(letter, ulbIds, null, session)) {
+    for (const form of await this.findWaitingUlbForms(letter, ulbIds, null, waiting, session)) {
       if (exemptUlbForms.has(`${String(form.ulbId)}:${form.formId}`)) continue;
-      this.entryFor(byCollection, form.target, form.formId).write.add(String(form.id));
+      this.entryFor(byCollection, form.target, form.formId, waiting).write.add(String(form.id));
     }
   }
 
   /**
-   * The given ULBs' own forms waiting at 8, found through the enabled ULB-level form-json sources (collection, match
-   * and field names exactly as the eligibility check queries them), optionally limited to some formIds.
+   * Each ULB formId's waiting statuses (ADR 0011): its gate's accepted statuses minus 5/7/12, plus whatever this
+   * letter froze for that form (`statusAtEvaluation`), so a letter built before a gate change still passes.
+   */
+  private async ulbWaiting(letter: LoadedLetter): Promise<UlbWaiting> {
+    const sources = await this.formJsonService.findEnabledClaimEligibilitySources(String(letter.yearId));
+    const frozen = new Map<number, Set<number>>();
+    for (const child of letter.children) {
+      for (const s of child.eligibilitySources) {
+        if (s.result !== 'PASSED' || typeof s.statusAtEvaluation !== 'number') continue;
+        const set = frozen.get(s.formId) ?? new Set<number>();
+        set.add(s.statusAtEvaluation);
+        frozen.set(s.formId, set);
+      }
+    }
+    const statuses = new Map<number, number[]>();
+    for (const formJson of sources) {
+      const formId = formJson.formId;
+      const target = formId === undefined ? undefined : FORM_TARGETS[formId];
+      if (!formId || !target?.ulb) continue;
+      const base = claimWaitingStatuses(formJson.claimEligibility?.acceptedFormStatuses, [target.fromStatus]);
+      // A form frozen at 5 or 7 was already claimed: the guard accepts it, but nothing moves it.
+      const frozenWaiting = [...(frozen.get(formId) ?? [])].filter(isClaimWaitingStatus);
+      statuses.set(formId, [...new Set([...base, ...frozenWaiting])]);
+    }
+    return { sources, statuses };
+  }
+
+  /**
+   * The given ULBs' own forms waiting for a claim letter, found through the enabled ULB-level form-json sources
+   * (collection, match and field names exactly as the eligibility check queries them), optionally limited to some
+   * formIds.
    */
   private async findWaitingUlbForms(
     letter: LoadedLetter,
     ulbIds: Types.ObjectId[],
     onlyFormIds: number[] | null,
+    waiting: UlbWaiting,
     session: ClientSession,
-  ): Promise<{ formId: number; target: FormTarget; id: Types.ObjectId; ulbId: Types.ObjectId }[]> {
+  ): Promise<{ formId: number; target: FormTarget; id: Types.ObjectId; ulbId: Types.ObjectId; status: number }[]> {
     if (ulbIds.length === 0) return [];
-    const found: { formId: number; target: FormTarget; id: Types.ObjectId; ulbId: Types.ObjectId }[] = [];
+    const found: { formId: number; target: FormTarget; id: Types.ObjectId; ulbId: Types.ObjectId; status: number }[] =
+      [];
 
-    const sources = await this.formJsonService.findEnabledClaimEligibilitySources(String(letter.yearId));
-    for (const formJson of sources) {
+    for (const formJson of waiting.sources) {
       const formId = formJson.formId;
       const config = formJson.claimEligibility;
       const target = formId === undefined ? undefined : FORM_TARGETS[formId];
       const source = config?.source;
-      if (!formId || !config || !target || target.fromStatus !== FORM_STATUS.APPROVED_BY_STATE) continue;
+      if (!formId || !config || !target?.ulb) continue;
       if (onlyFormIds && !onlyFormIds.includes(formId)) continue;
       if (!source?.collection || !source.fields?.ulb) continue;
+      const accepted = new Set(waiting.statuses.get(formId) ?? [target.fromStatus]);
 
       const query: Record<string, unknown> = { ...source.match, [source.fields.ulb]: { $in: ulbIds } };
       if (claimSourceFiltersByDesignYear(config)) query[source.fields.designYear] = letter.yearId;
@@ -776,12 +826,14 @@ export class ClaimLetterFormStatusService {
         .find(query, { projection: { [source.fields.ulb]: 1, [target.statusField]: 1 }, session })
         .toArray();
       for (const doc of docs) {
-        if (doc[target.statusField] !== FORM_STATUS.APPROVED_BY_STATE) continue;
+        const status = doc[target.statusField] as number;
+        if (!accepted.has(status)) continue;
         found.push({
           formId,
           target,
           id: doc['_id'] as Types.ObjectId,
           ulbId: doc[source.fields.ulb] as Types.ObjectId,
+          status,
         });
       }
     }
@@ -892,7 +944,7 @@ export class ClaimLetterFormStatusService {
     const cursor = this.batchUlbModel
       .find({ claimLetter: claimLetterId })
       .select(
-        'ulbId devolutionSource.rowDocumentId eligibilitySources.formId eligibilitySources.result eligibilitySources.formDocumentId eligibilitySources.rowDocumentId',
+        'ulbId devolutionSource.rowDocumentId eligibilitySources.formId eligibilitySources.result eligibilitySources.formDocumentId eligibilitySources.rowDocumentId eligibilitySources.statusAtEvaluation',
       )
       .session(session)
       .lean<{
@@ -918,15 +970,25 @@ export class ClaimLetterFormStatusService {
     };
   }
 
-  /** Annual Accounts' two section forms share one collection, so ids are grouped per collection. */
-  private entryFor(map: Map<string, CollectionIds>, target: FormTarget, formId: number): CollectionIds {
+  /** Annual Accounts' two section forms share one collection, so ids (and waiting statuses) are grouped per collection. */
+  private entryFor(
+    map: Map<string, CollectionIds>,
+    target: FormTarget,
+    formId: number,
+    waiting: UlbWaiting,
+  ): CollectionIds {
     const entry = map.get(target.collection) ?? {
       target,
       formIds: [],
       guard: new Set<string>(),
       write: new Set<string>(),
+      statuses: new Set<number>(),
     };
-    if (!entry.formIds.includes(formId)) entry.formIds.push(formId);
+    if (!entry.formIds.includes(formId)) {
+      entry.formIds.push(formId);
+      const statuses = target.ulb ? (waiting.statuses.get(formId) ?? [target.fromStatus]) : [target.fromStatus];
+      statuses.forEach((s) => entry.statuses.add(s));
+    }
     map.set(target.collection, entry);
     return entry;
   }

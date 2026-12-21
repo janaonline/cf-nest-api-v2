@@ -19,4 +19,5 @@ export const STATE_FORM_HISTORY_MAX_PAGE_SIZE = 50;
 /** Opaque-looking paging token: `<changedAt ISO>_<history row ObjectId>`. See `state-form-history.util.ts`. */
 export const STATE_FORM_HISTORY_CURSOR_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z_[a-fA-F0-9]{24}$/;
 
-export type StateFormHistoryActorRole = 'State' | 'PMU' | 'MoHUA';
+/** 'ULB' and 'Admin' appear only in ULB-form histories (ulb-form-history.service.ts). 'SO' is MoHUA's Section Officer. */
+export type StateFormHistoryActorRole = 'ULB' | 'State' | 'PMU' | 'SO' | 'MoHUA' | 'Admin';
