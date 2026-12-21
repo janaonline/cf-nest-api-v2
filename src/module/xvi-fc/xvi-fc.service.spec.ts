@@ -485,6 +485,11 @@ describe('XviFcService', () => {
   describe('getFormStatus', () => {
     const ulbId = new Types.ObjectId().toString();
     const designYearId = new Types.ObjectId().toString();
+    const adminUser: AuthUser = { ...mockUser, scope: Scope.ADMIN };
+
+    it('refuses a user with no XVI-FC scope', async () => {
+      await expect(service.getFormStatus(ulbId, designYearId, mockUser)).rejects.toThrow(ForbiddenException);
+    });
 
     it("refuses a State user reading another State's ULB, and allows its own", async () => {
       const ownState = new Types.ObjectId();
@@ -498,7 +503,7 @@ describe('XviFcService', () => {
     });
 
     it('returns xviFcBankAccount as NOT_STARTED using form-status field names when no bank-account record exists', async () => {
-      const result = await service.getFormStatus(ulbId, designYearId, mockUser);
+      const result = await service.getFormStatus(ulbId, designYearId, adminUser);
 
       expect(result.xviFcBankAccount).toEqual({
         form_status: 'NOT_STARTED',
@@ -509,7 +514,7 @@ describe('XviFcService', () => {
     it('returns xviFcBankAccount with stored status using form-status field names when record exists', async () => {
       mockBankAccountModel.findOne.mockReturnValue(q({ currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_STATE }));
 
-      const result = await service.getFormStatus(ulbId, designYearId, mockUser);
+      const result = await service.getFormStatus(ulbId, designYearId, adminUser);
 
       expect(result.xviFcBankAccount).toEqual({
         form_status: 'UNDER_REVIEW_BY_STATE',
@@ -537,7 +542,7 @@ describe('XviFcService', () => {
       );
       mockDisclosureModel.findOne.mockReturnValue(q({ formStatus: 'SUBMITTED' }));
 
-      const result = await service.getFormStatus(ulbId, designYearId, mockUser);
+      const result = await service.getFormStatus(ulbId, designYearId, adminUser);
 
       expect(result).toMatchObject({
         annualAccountId: annualAccountId.toString(),
@@ -558,7 +563,7 @@ describe('XviFcService', () => {
     });
 
     it('returns detailedUtilisationReport as NOT_STARTED using form-status field names when no DUR record exists', async () => {
-      const result = await service.getFormStatus(ulbId, designYearId, mockUser);
+      const result = await service.getFormStatus(ulbId, designYearId, adminUser);
 
       expect(result.detailedUtilisationReport).toEqual({
         form_status: 'NOT_STARTED',
@@ -569,7 +574,7 @@ describe('XviFcService', () => {
     it('returns detailedUtilisationReport with stored status when a DUR record exists', async () => {
       mockDurModel.findOne.mockReturnValue(q({ currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_STATE }));
 
-      const result = await service.getFormStatus(ulbId, designYearId, mockUser);
+      const result = await service.getFormStatus(ulbId, designYearId, adminUser);
 
       expect(result.detailedUtilisationReport).toEqual({
         form_status: 'UNDER_REVIEW_BY_STATE',
@@ -581,7 +586,7 @@ describe('XviFcService', () => {
       const chain = q(null);
       mockBankAccountModel.findOne.mockReturnValue(chain);
 
-      await service.getFormStatus(ulbId, designYearId, mockUser);
+      await service.getFormStatus(ulbId, designYearId, adminUser);
 
       expect(mockBankAccountModel.findOne).toHaveBeenCalledWith({
         ulb: new Types.ObjectId(ulbId),
@@ -597,7 +602,7 @@ describe('XviFcService', () => {
           filter.designYear ? q(null) : q({ currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_STATE }),
         );
 
-        const result = await service.getFormStatus(ulbId, designYearId, mockUser);
+        const result = await service.getFormStatus(ulbId, designYearId, adminUser);
 
         expect(result.xviFcBankAccount).toEqual({
           form_status: 'UNDER_REVIEW_BY_STATE',
@@ -610,7 +615,7 @@ describe('XviFcService', () => {
         mockFormJsonConfigService.findByFormId.mockResolvedValue({ formId: 33, submissionScope: 'ONCE_EVER' });
         mockBankAccountModel.findOne.mockReturnValue(q({ currentFormStatus: FORM_STATUS.APPROVED_BY_STATE }));
 
-        const result = await service.getFormStatus(ulbId, designYearId, mockUser);
+        const result = await service.getFormStatus(ulbId, designYearId, adminUser);
 
         expect(result.xviFcBankAccount.form_status_id).toBe(FORM_STATUS.APPROVED_BY_STATE);
         expect(mockBankAccountModel.findOne).toHaveBeenCalledTimes(1);
@@ -620,7 +625,7 @@ describe('XviFcService', () => {
         // mockFormJsonConfigService default resolves null (PER_YEAR/unconfigured) - see beforeEach.
         mockBankAccountModel.findOne.mockReturnValue(q(null));
 
-        const result = await service.getFormStatus(ulbId, designYearId, mockUser);
+        const result = await service.getFormStatus(ulbId, designYearId, adminUser);
 
         expect(result.xviFcBankAccount).toEqual({
           form_status: 'NOT_STARTED',
@@ -640,7 +645,7 @@ describe('XviFcService', () => {
           new Map([[String(ulb._id), { exempted: true, source: 'AUTOMATIC' }]]),
         );
 
-        const result = await service.getFormStatus(ulbId, designYearId, mockUser);
+        const result = await service.getFormStatus(ulbId, designYearId, adminUser);
 
         expect(result.serviceLevelBenchmarks).toEqual({
           form_status: 'EXEMPTED_ACKNOWLEDGED',
@@ -659,7 +664,7 @@ describe('XviFcService', () => {
           new Map([[String(ulb._id), { exempted: false, source: null }]]),
         );
 
-        const result = await service.getFormStatus(ulbId, designYearId, mockUser);
+        const result = await service.getFormStatus(ulbId, designYearId, adminUser);
 
         expect(result.serviceLevelBenchmarks).toEqual({
           form_status: 'NOT_STARTED',
@@ -671,7 +676,7 @@ describe('XviFcService', () => {
       it('reports NOT_STARTED without calling the exemption resolver when the ULB record cannot be found', async () => {
         mockUlbModel.findById.mockReturnValue(q(null));
 
-        const result = await service.getFormStatus(ulbId, designYearId, mockUser);
+        const result = await service.getFormStatus(ulbId, designYearId, adminUser);
 
         expect(result.serviceLevelBenchmarks).toEqual({
           form_status: 'NOT_STARTED',
@@ -684,7 +689,7 @@ describe('XviFcService', () => {
       it('uses the real SLB document status as-is when one already exists, even for an exempt ULB — golden rule', async () => {
         mockSlbFormModel.findOne.mockReturnValue(q({ currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_STATE }));
 
-        const result = await service.getFormStatus(ulbId, designYearId, mockUser);
+        const result = await service.getFormStatus(ulbId, designYearId, adminUser);
 
         expect(result.serviceLevelBenchmarks).toEqual({
           form_status: 'UNDER_REVIEW_BY_STATE',
@@ -708,7 +713,7 @@ describe('XviFcService', () => {
           new Map([[String(ulb._id), { exempted: false, source: null }]]), // admin has since undone the exemption
         );
 
-        const result = await service.getFormStatus(ulbId, designYearId, mockUser);
+        const result = await service.getFormStatus(ulbId, designYearId, adminUser);
 
         expect(result.serviceLevelBenchmarks).toEqual({
           form_status: 'NOT_STARTED',
@@ -1007,7 +1012,7 @@ describe('XviFcService', () => {
     });
 
     it('returns stateConditions null, without a lookup, when the ULB has no State', async () => {
-      const result = await service.getFormStatus(ulbId, designYearId, mockUser);
+      const result = await service.getFormStatus(ulbId, designYearId, { ...mockUser, scope: Scope.ADMIN });
 
       expect(result.stateConditions).toBeNull();
       expect(mockUlbStateConditions.resolve).not.toHaveBeenCalled();

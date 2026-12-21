@@ -277,8 +277,11 @@ export class BankAccountService {
     const submissionScope: SubmissionScope = formConfig?.submissionScope ?? 'PER_YEAR';
     await this.assertNoCrossYearBankAccountRecord(ulbObjectId, dto.designYearId, submissionScope);
 
+    // A code Razorpay does not know yet (e.g. a newly opened branch) is accepted with the ULB-typed details and
+    // flagged, so the State checks it against the proof file. Razorpay being unreachable still fails (503).
     const verifiedIfscDetails = await this.verifyIfscCode(dto.ifscCode);
-    this.assertBankDetailsMatchVerifiedIfsc(dto.bankDetails, verifiedIfscDetails);
+    if (verifiedIfscDetails) this.assertBankDetailsMatchVerifiedIfsc(dto.bankDetails, verifiedIfscDetails);
+    const ifscVerified = verifiedIfscDetails !== null;
 
     const ulb = await this.ulbModel.findById(ulbId, 'state').lean().exec();
     const ulbStateId = toObjectIdString(ulb?.state);
@@ -306,6 +309,7 @@ export class BankAccountService {
       agencyName: dto.agencyName,
       slsCode: dto.slsCode,
       ifscCode: dto.ifscCode,
+      ifscVerified,
       bankDetails: {
         name: dto.bankDetails.name,
         branch: dto.bankDetails.branch,
@@ -1075,12 +1079,11 @@ export class BankAccountService {
     return fileUrl.split('?')[0];
   }
 
-  private async verifyIfscCode(ifscCode: string): Promise<VerifiedIfscDetails> {
+  /** Null when Razorpay does not recognise the code; throws 503 (via fetchRazorpayIfscDetails) when it is unreachable. */
+  private async verifyIfscCode(ifscCode: string): Promise<VerifiedIfscDetails | null> {
     const normalizedIfsc = (ifscCode ?? '').trim().toUpperCase();
     const data = await this.fetchRazorpayIfscDetails(normalizedIfsc);
-    if (!data) {
-      throw new BadRequestException('ifscCode could not be verified against bank records.');
-    }
+    if (!data) return null;
 
     return {
       bank: data.BANK,

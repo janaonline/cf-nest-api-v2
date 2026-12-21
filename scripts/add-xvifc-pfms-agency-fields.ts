@@ -7,7 +7,8 @@
  * them (the ULB page shows them read-only with a note; only a form the ULB can still edit must fill them in).
  *
  * Afterwards clears the FormJson Redis cache (no TTL, so a stale copy would be served forever): every
- * `formJson:<NODE_ENV>:*` key. Skip that with `--no-cache-clear` and call DELETE xvi-fc/admin/cache instead.
+ * `formJson:<NODE_ENV>:*` key. Skip that with `--no-cache-clear` and call
+ * DELETE xvi-fc/admin/cache/form-json?formId=33 instead (plain DELETE xvi-fc/admin/cache does not touch FormJson).
  *
  * Re-runnable: a field that is already there is left as it is, and a document with nothing to change is reported as
  * up to date.
@@ -67,6 +68,7 @@ async function applyChanges(dryRun: boolean): Promise<void> {
   if (!docs.length) console.log(`formId ${BANK_ACCOUNT_FORM_ID}: no active document — nothing to do`);
 
   let changed = 0;
+  let conflicts = 0;
   for (const doc of docs) {
     const next = withPfmsAgencyFields(doc.data ?? []);
     const label = `formId ${BANK_ACCOUNT_FORM_ID} ${String(doc._id)} (year ${String(doc.design_year)})`;
@@ -77,20 +79,31 @@ async function applyChanges(dryRun: boolean): Promise<void> {
     console.log(
       `${label}: ${next.length - (doc.data?.length ?? 0)} field(s) added, bank fields set to the right column`,
     );
-    if (!dryRun) await forms.updateOne({ _id: doc._id }, { $set: { data: next } });
+    if (!dryRun) {
+      // Write only if the field list is still the one read above, so an admin's edit made meanwhile is never lost.
+      const { matchedCount } = await forms.updateOne({ _id: doc._id, data: doc.data }, { $set: { data: next } });
+      if (!matchedCount) {
+        console.warn(`${label}: changed while the script ran — skipped. Re-run the script.`);
+        conflicts += 1;
+        continue;
+      }
+    }
     changed += 1;
   }
 
   console.log(dryRun ? `Dry run — ${changed} document(s) would change.` : `Updated ${changed} document(s).`);
   await mongoose.disconnect();
+  if (conflicts) process.exitCode = 1;
 }
 
 async function clearFormJsonCache(): Promise<void> {
   const redisUrl = process.env.REDIS_URL;
   if (!redisUrl) {
     console.warn(
-      'REDIS_URL is not set — cache NOT cleared. Call DELETE xvi-fc/admin/cache before relying on the change.',
+      'REDIS_URL is not set — cache NOT cleared. Call DELETE xvi-fc/admin/cache/form-json?formId=33 before relying on the change.',
     );
+    // MongoDB is updated but the old form is still served from the cache, so the run is not finished.
+    process.exitCode = 1;
     return;
   }
   const pattern = `${CACHE_NAMESPACE}:${process.env.NODE_ENV ?? 'production'}:*`;
