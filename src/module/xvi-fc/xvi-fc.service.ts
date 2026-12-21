@@ -343,6 +343,9 @@ export class XviFcService {
   }
 
   async getFormStatus(ulbId: string, designYearId: string, user: AuthUser) {
+    // Only XVI-FC users: a non-XVI-FC role has no scope, so no ULB or State to bind it to (the response carries PMU's
+    // "marked ineligible" remarks and State-filed figures).
+    if (!user.scope) throw new ForbiddenException('Access denied');
     // A ULB user may only read its own ULB — this response now carries State-filed figures for that ULB.
     if (user.scope === Scope.ULB && toObjectIdString(user.ulb) !== ulbId) {
       throw new ForbiddenException('Access denied');

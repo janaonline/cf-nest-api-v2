@@ -28,6 +28,7 @@ import {
   AFS_DIGITIZATION_V3_QUEUE,
   AFS_DIGITIZATION_QUEUE,
   ANNUAL_ACCOUNT_PROCESSING_QUEUE,
+  XVIFC_AFS_DIGITIZATION_QUEUE,
   ZIP_RESOURCES_QUEUE,
 } from 'src/core/constants/queues';
 import { AfsDigitizationV3BackfillController } from './digitization-v3/afs-digitization-v3-backfill.controller';
@@ -38,6 +39,15 @@ import { AfsDigitizationV3Service } from './digitization-v3/afs-digitization-v3.
 import { AfsAuditorsReport, AfsAuditorsReportSchema } from 'src/schemas/afs/afs-auditors-report.schema';
 import { AuditorsReportOcrQueueService } from './queue/auditors-report-ocr-queue/auditors-report-ocr-queue.service';
 import { AuditorsReportOcrProcessor } from './queue/auditors-report-ocr.processor';
+import { XviFcAnnualAccount, XviFcAnnualAccountSchema } from 'src/schemas/xvi-fc/annual-account.schema';
+import {
+  XviFcAnnualAccountDigitized,
+  XviFcAnnualAccountDigitizedSchema,
+} from 'src/schemas/xvi-fc/annual-account-digitized.schema';
+import { XviFcDigitizationController } from './xvifc-digitization/xvifc-digitization.controller';
+import { XviFcDigitizationProcessor } from './xvifc-digitization/xvifc-digitization.processor';
+import { XviFcDigitizationQueueService } from './xvifc-digitization/xvifc-digitization-queue.service';
+import { XviFcDigitizationService } from './xvifc-digitization/xvifc-digitization.service';
 
 @Module({
   imports: [
@@ -52,6 +62,8 @@ import { AuditorsReportOcrProcessor } from './queue/auditors-report-ocr.processo
       { name: AnnualAccountData.name, schema: AnnualAccountDataSchema },
       { name: AfsAuditorsReport.name, schema: AfsAuditorsReportSchema },
       { name: AfsMetric.name, schema: AfsMetricSchema },
+      { name: XviFcAnnualAccount.name, schema: XviFcAnnualAccountSchema },
+      { name: XviFcAnnualAccountDigitized.name, schema: XviFcAnnualAccountDigitizedSchema },
     ]),
     MongooseModule.forFeature([{ name: DigitizationLog.name, schema: DigitizationLogSchema }], 'digitization_db'),
     BullModule.registerQueue(
@@ -63,6 +75,9 @@ import { AuditorsReportOcrProcessor } from './queue/auditors-report-ocr.processo
       },
       {
         name: AFS_DIGITIZATION_V3_QUEUE,
+      },
+      {
+        name: XVIFC_AFS_DIGITIZATION_QUEUE,
       },
     ),
     // Queue UI
@@ -97,16 +112,25 @@ import { AuditorsReportOcrProcessor } from './queue/auditors-report-ocr.processo
       { name: AFS_DIGITIZATION_QUEUE, adapter: BullMQAdapter },
       { name: AFS_AUDITORS_REPORT_QUEUE, adapter: BullMQAdapter },
       { name: AFS_DIGITIZATION_V3_QUEUE, adapter: BullMQAdapter },
+      { name: XVIFC_AFS_DIGITIZATION_QUEUE, adapter: BullMQAdapter },
       { name: ZIP_RESOURCES_QUEUE, adapter: BullMQAdapter },
       { name: EMAIL_QUEUE, adapter: BullMQAdapter },
       { name: ANNUAL_ACCOUNT_PROCESSING_QUEUE, adapter: BullMQAdapter },
     ),
   ],
-  controllers: [AfsDigitizationController, AfsDigitizationV3Controller, AfsDigitizationV3BackfillController],
+  controllers: [
+    AfsDigitizationController,
+    AfsDigitizationV3Controller,
+    AfsDigitizationV3BackfillController,
+    XviFcDigitizationController,
+  ],
   providers: [
     AfsDigitizationV3Service,
     AfsDigitizationV3QueueService,
     AfsDigitizationV3Processor,
+    XviFcDigitizationService,
+    XviFcDigitizationQueueService,
+    XviFcDigitizationProcessor,
     AfsDigitizationService,
     AfsDumpService,
     DigitizationQueueService,

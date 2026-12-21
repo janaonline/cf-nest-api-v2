@@ -455,6 +455,39 @@ describe('SlbSubmissionsListService', () => {
       ]);
     });
 
+    it("gives each form its own State for the claim-letter lock check, as the return does, else the ULB's", async () => {
+      const [moved, plain] = [oid(), oid()];
+      const formerState = oid();
+      ulbFinds.matched = [
+        { _id: moved, name: 'Agartala' },
+        { _id: plain, name: 'Udaipur' },
+      ];
+      // The ULB now sits in the queried State, but its form was saved under the State it moved from.
+      formModel.find.mockReturnValue(
+        chain([
+          { _id: oid(), ulb: moved, state: formerState, year: yearOid, currentFormStatus: 8 },
+          { _id: oid(), ulb: plain, year: yearOid, currentFormStatus: 8 },
+        ]),
+      );
+
+      const matches = await service.listForStatuses({
+        designYearId: yearOid.toString(),
+        stateId: stateOid,
+        statuses: [8],
+      });
+
+      expect((formModel.find.mock.calls[0] as [Filter, Filter])[1]).toEqual({
+        ulb: 1,
+        state: 1,
+        year: 1,
+        currentFormStatus: 1,
+      });
+      expect(matches.map((m) => [m.ulbName, m.stateId])).toEqual([
+        ['Agartala', formerState],
+        ['Udaipur', stateOid],
+      ]);
+    });
+
     it('reads no forms when the State has no ULB in scope', async () => {
       const matches = await service.listForStatuses({
         designYearId: yearOid.toString(),
