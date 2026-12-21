@@ -201,14 +201,19 @@ Branch `feat/pmu-ulb-forms-review` in both repos, from `origin/main`. Nothing is
 7. **Check:** `git diff --stat` must show no change to `review-state-submissions`, `shared/review-worklist`, `shared/status-summary-cards` or `shared/review-acknowledgment`.
 
 ## Phase 6: config, data and deploy (Compass queries, each with backup `$out`, preview, apply, check and rollback)
-1. **Before deploy:** create the indexes, and check that no letter at 15 holds ULB forms at 8.
+1. **Before deploy:**
+   - Check that no letter at 15 holds ULB forms at 8. The indexes are built on deploy (autoIndex, none unique).
+   - Check that every form's `state` matches its ULB's State. Fix mismatches by query: otherwise the form is listed under the wrong State and takes the wrong State's guard.
+   - Check that the active `MOHUA_PMU` users exist, with PMU scope and the approve permission. Without them nobody can approve, and claims stop.
+   - The "Returned by MoHUA" email template needs no step: `RemindersModule` seeds it on boot.
 2. **Deploy:** the API and UI together.
-3. **`xvifc_action_gates`:** add 14 to the ULB upload/reupload/retry/delete `statusIds`.
-4. **Side menu:** the PMU row "Review ULB Submissions", featureKey `review-ulb-submissions`, with dev's `_id`. Then `DELETE xvi-fc/admin/cache/side-menu`.
+3. **`xvifc_action_gates`:** add 14 to the ULB upload/reupload/retry/delete `statusIds`. Match on the action, not `_id`, so rows added since are covered.
+4. **Side menu:** the PMU row "Review ULB Submissions", featureKey `review-ulb-submissions`, with dev's `_id`. Insert it if prod doesn't have it. Then `DELETE xvi-fc/admin/cache/side-menu`.
 5. **Switch on (D16):** set the formjsons for 30/31/33/36 to `acceptedFormStatuses` [15,5,7] with ruleVersion +1, through admin `PATCH /form-json/:id` (clears the cache) or Compass followed by `DELETE xvi-fc/admin/cache/form-json`. Tell the States that existing approvals need MoHUA review.
 6. **Rollback:**
    - Gate: go to [8,15,5,7], not back to [5,7,8], so forms already at 15 stay claimable.
    - Code: fix forward once PMU has acted. The emergency Compass script moves 15/14 -> 8, restores the AA documents from `previousDocDecisions`, and logs it.
+7. **New year (e.g. 2027-28):** create the 30/31/33/36 formjsons with `acceptedFormStatuses` [15,5,7]. With [8,5,7], PMU review is off for that year, and forms at 8 go straight to claims.
 
 ## Phase 7: tests and verification
 - **Unit tests (API):**
