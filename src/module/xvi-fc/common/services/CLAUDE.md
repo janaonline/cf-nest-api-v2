@@ -54,6 +54,15 @@ everything else.
   state (every state's whole-state exemption doc for a given year shares it), so the query must be
   scoped by `state` too in that branch. `resolveDiscretionaryBulk` has no whole-state variant (no
   caller needs one yet — only ever called with real ULB ids).
+  For the DUR / SLB / PFMS forms the same file also holds the shared pieces of the discretionary overlay:
+  `resolveDiscretionaryForYear` (every per-ULB request for one formId + year in one query, for a list),
+  `resolveDiscretionaryDisplay` (`exemptionStatus` PENDING / APPROVED / REJECTED + MoHUA's remark, for a GET),
+  `assertNoLiveDiscretionary` (409 while a request is pending or approved, for a write; `anyYear` for PFMS, whose one
+  `ONCE_EVER` record covers every year), and the list helpers
+  `discretionaryOverlayExpr` / `statusOrExemptionMatch` / `splitOverlayCounts`. The overlay rule is Annual
+  Accounts': pending and approved always show; rejected shows only while the real status is Not Started. The
+  real `formStatus` is never changed; the list adds `exemptionStatus` per row and `exemptionCounts` beside
+  `counts`, and filters with `?exemptionStatus=PENDING,APPROVED,REJECTED`.
 - `../utils/design-year-label.util.ts` — `formatYearLabel`/`parseStartCalendarYear`, the
   `number ⇄ "YYYY-YY"` conversion every piece below relies on.
 - `../constants/xvifc-cycle.constants.ts` — `isWithinXvifcCycle`, the fixed 2026-27…2030-31 award

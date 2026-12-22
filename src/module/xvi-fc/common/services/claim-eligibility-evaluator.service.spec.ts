@@ -963,6 +963,67 @@ describe('ClaimEligibilityEvaluatorService', () => {
       expect(perUlb.get(ulbB)).toBe('ELIGIBLE'); // no row at all -> defaultWhenNoRow
     });
 
+    describe('new Request Exemption reasons go through the same generic path', () => {
+      it.each([
+        { formId: 36, type: 'DUR', collection: 'xvifc_dur_forms', fields: { designYear: 'design_year', ulb: 'ulb' } },
+        {
+          formId: 33,
+          type: 'BANK_ACCOUNT',
+          collection: 'xvifc_bankaccounts',
+          fields: { designYear: 'designYear', ulb: 'ulb' },
+        },
+      ])('formId $formId: an approved request exempts a ULB whose document is still in progress', async (form) => {
+        mockCollection(form.collection, [{ ulb: new Types.ObjectId(ulbA), currentFormStatus: 2 }]);
+        exemptionResolverService.resolveDiscretionaryBulk.mockResolvedValue(
+          new Map([[ulbA, { currentFormStatus: FORM_STATUS.SUBMISSION_ACKNOWLEDGED_BY_MOHUA }]]),
+        );
+        const config: ClaimEligibilityConfig = {
+          ...slbConfig,
+          source: { collection: form.collection, fields: { ...form.fields, currentFormStatus: 'currentFormStatus' } },
+          exemption: { allowed: true, targetLevel: 'FORM_STATUS' },
+        };
+        const doc = sourceFormJson({ formId: form.formId, type: form.type, claimEligibility: config });
+
+        const { perUlb } = await service.evaluateUlbBulk(doc, { stateId, designYearId, expectedUlbIds: [ulbA] });
+
+        expect(perUlb.get(ulbA)).toBe('EXEMPTED');
+        expect(exemptionResolverService.resolveDiscretionaryBulk).toHaveBeenCalledWith(
+          [new Types.ObjectId(ulbA)],
+          new Types.ObjectId(designYearId),
+          form.formId,
+        );
+      });
+
+      it('formId 25: an approved request exempts a ULB whose unspent row is ineligible', async () => {
+        mockCollection('xvifc_unspent_state_form_rows', [{ ulbId: new Types.ObjectId(ulbA), eligibility: false }]);
+        exemptionResolverService.resolveDiscretionaryBulk.mockResolvedValue(
+          new Map([[ulbA, { currentFormStatus: FORM_STATUS.SUBMISSION_ACKNOWLEDGED_BY_MOHUA }]]),
+        );
+        const config: ClaimEligibilityConfig = {
+          ...electedBodyRowConfig,
+          source: {
+            rowCollection: 'xvifc_unspent_state_form_rows',
+            rowFields: { ulb: 'ulbId', designYear: 'year', state: 'state', isActive: 'isActive' },
+          },
+          evaluator: {
+            type: 'ROW_STATUS_AND_FIELDS',
+            config: { rowStatusField: 'eligibility', rowEligibleValues: [true], defaultWhenNoRow: 'ELIGIBLE' },
+          },
+          exemption: { allowed: true, targetLevel: 'ROW_ELIGIBILITY' },
+        };
+        const doc = sourceFormJson({ formId: 25, type: 'FC_UNSPENT_STATE', claimEligibility: config });
+
+        const { perUlb } = await service.evaluateUlbBulk(doc, { stateId, designYearId, expectedUlbIds: [ulbA] });
+
+        expect(perUlb.get(ulbA)).toBe('EXEMPTED');
+        expect(exemptionResolverService.resolveDiscretionaryBulk).toHaveBeenCalledWith(
+          [new Types.ObjectId(ulbA)],
+          new Types.ObjectId(designYearId),
+          25,
+        );
+      });
+    });
+
     it('dispatches on source shape, not evaluator.type — a FORM_STATUS config with rowCollection set still runs the row bucketing', async () => {
       // Mirrors Elected Body's real config: evaluator.type stays 'FORM_STATUS' (used by the
       // single-result evaluate() path for the state-level pass/fail line), but this method must

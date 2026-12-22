@@ -10,8 +10,8 @@ ULB form with no State review. Scope of this file: the status flow and audit tra
   views SLB (`state/ulb-submissions`, read-only `getForm`).
 - The Portal Admin can return a submitted SLB to the ULB (8 -> 4, shown "Returned") through
   `admin/form-actions` using `services/slb-admin-action.adapter.ts`, unless the ULB is in a claim letter (draft or
-  submitted). One ULB at a time, ticked ULBs, or every eligible ULB of a State (admin/form-actions ADR 0002). Its
-  remark is `adminDecision.note`, returned to the ULB as `returnInfo` only while the status is 4. `adminDecision`
+  submitted) or the State's request to exempt it from SLB (formId 32) is pending or approved by MoHUA. One ULB at a
+  time, ticked ULBs, or every eligible ULB of a State (admin/form-actions ADR 0002). Its remark is `adminDecision.note`, returned to the ULB as `returnInfo` only while the status is 4. `adminDecision`
   itself (admin IP, user agent, requester) never leaves the server: `getForm` builds its response field by field, and
   `saveDraft` / `finalSubmit` strip it. See admin/form-actions ADR 0001. A form with no `state` (saved before the
   field, not yet backfilled) borrows its ULB's for the claim guard and the lock check; only a ULB with no State is
@@ -58,5 +58,10 @@ Documents are never matched by their own `state`: forms saved before that field 
 (`migrate:xvifc-slb-state`) runs, which once made every State's tiles read 0 (2026-12-07). Exempt ULBs without a
 document count as 12, and the remainder as 1 (clamped at 0). Only ULBs with a start year (or a materialised entry naming
 SLB) are read for the exemption check. Rows carry the ULB's `stateId` (from the ULB) for the admin's State column.
+The State's discretionary SLB requests (Request Exemption, formId 32) are overlaid per row as `exemptionStatus`, and
+counted in `exemptionCounts` instead of their real-status tile (one query for the requests, one for those ULBs' real
+statuses). Documents-first paging is used only without an exemption filter, and leaves out pending / approved ULBs,
+whose row shows the exemption instead. While a request is pending or approved, `saveDraft` / `finalSubmit` refuse
+with 409 and `getForm` turns `canEdit` / `canFinalSubmit` off.
 
 No ADRs in this folder; the return design lives in admin/form-actions ADR 0001.

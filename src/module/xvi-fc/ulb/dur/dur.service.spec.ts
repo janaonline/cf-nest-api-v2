@@ -31,7 +31,12 @@ describe('DurService', () => {
   let mockFormJsonService: { findActiveByDesignYearAndFormId: jest.Mock };
   let mockFormReturnedNotification: { notifyReturned: jest.Mock };
   let mockYearAccessService: { isFormExempt: jest.Mock };
-  let mockExemptionResolverService: { resolveBulk: jest.Mock };
+  let mockExemptionResolverService: {
+    resolveBulk: jest.Mock;
+    resolveDiscretionaryForYear: jest.Mock;
+    resolveDiscretionaryDisplay: jest.Mock;
+    assertNoLiveDiscretionary: jest.Mock;
+  };
   let mockUploadHistoryModel: { create: jest.Mock; updateOne: jest.Mock };
   let mockS3Service: { headObject: jest.Mock; getPdfBufferFromS3: jest.Mock; getPdfPageCountFromBuffer: jest.Mock };
   let mockDurQueue: { add: jest.Mock };
@@ -86,7 +91,12 @@ describe('DurService', () => {
     mockFormJsonService = { findActiveByDesignYearAndFormId: jest.fn() };
     mockFormReturnedNotification = { notifyReturned: jest.fn().mockResolvedValue(undefined) };
     mockYearAccessService = { isFormExempt: jest.fn().mockResolvedValue(false) };
-    mockExemptionResolverService = { resolveBulk: jest.fn().mockResolvedValue(new Map()) };
+    mockExemptionResolverService = {
+      resolveBulk: jest.fn().mockResolvedValue(new Map()),
+      resolveDiscretionaryForYear: jest.fn().mockResolvedValue(new Map()),
+      resolveDiscretionaryDisplay: jest.fn().mockResolvedValue({ exemptionStatus: null, exemptionMohuaRemarks: null }),
+      assertNoLiveDiscretionary: jest.fn().mockResolvedValue(undefined),
+    };
     mockUploadHistoryModel = {
       create: jest.fn().mockResolvedValue(undefined),
       updateOne: jest.fn().mockResolvedValue({}),
@@ -156,6 +166,20 @@ describe('DurService', () => {
     beforeEach(() => {
       mockDurModel.findOneAndUpdate.mockReturnValue(mockQuery({ _id: durId }));
       mockDurModel.findById.mockReturnValue(mockQuery(emptyDur));
+    });
+
+    it("refuses (409) while the State's DUR exemption request is pending or approved, before creating the form", async () => {
+      mockExemptionResolverService.assertNoLiveDiscretionary.mockRejectedValue(new ConflictException('pending'));
+
+      await expect(service.confirmUpload(dto as any, ulbUser, '127.0.0.1', 'jest')).rejects.toThrow(ConflictException);
+
+      expect(mockExemptionResolverService.assertNoLiveDiscretionary).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        DUR_FORM_ID,
+        expect.any(String),
+      );
+      expect(mockDurModel.findOneAndUpdate).not.toHaveBeenCalled();
     });
 
     it('creates a matching upload-history row alongside the document slot update', async () => {
@@ -581,6 +605,40 @@ describe('DurService', () => {
       expect(mockDurModel.findOneAndUpdate).not.toHaveBeenCalled();
     });
 
+    it("reports the State's pending exemption even before the ULB has a DUR form", async () => {
+      mockDurModel.findOne.mockReturnValue(mockQuery(null));
+      mockExemptionResolverService.resolveDiscretionaryDisplay.mockResolvedValue({
+        exemptionStatus: 'PENDING',
+        exemptionMohuaRemarks: null,
+      });
+
+      const result = await service.findByUlbAndYear(ulbId, designYearId, stateUser);
+
+      expect(result).toEqual(
+        expect.objectContaining({
+          id: null,
+          currentFormStatus: FORM_STATUS.NOT_STARTED,
+          documents: [],
+          exemptionStatus: 'PENDING',
+        }),
+      );
+    });
+
+    it('adds the exemption fields to an existing form', async () => {
+      mockDurModel.findOne.mockReturnValue(mockQuery({ ...baseDur, documents: [] }));
+      mockDurModel.findById.mockReturnValue(mockQuery({ ...baseDur, documents: [] }));
+      mockExemptionResolverService.resolveDiscretionaryDisplay.mockResolvedValue({
+        exemptionStatus: 'REJECTED',
+        exemptionMohuaRemarks: 'Submit it',
+      });
+
+      const result = await service.findByUlbAndYear(ulbId, designYearId, stateUser);
+
+      expect(result).toEqual(
+        expect.objectContaining({ exemptionStatus: 'REJECTED', exemptionMohuaRemarks: 'Submit it' }),
+      );
+    });
+
     it('does not materialize a stub when the ULB is not exempted (default)', async () => {
       mockDurModel.findOne.mockReturnValue(mockQuery(null));
 
@@ -678,6 +736,55 @@ describe('DurService', () => {
 
       expect(result.data.total).toBe(1);
       expect(result.data.rows).toEqual([row]);
+    });
+
+    it("overlays the State's exemption requests, filters with them, and counts them apart", async () => {
+      const pendingUlb = '507f1f77bcf86cd799439aa1';
+      mockExemptionResolverService.resolveDiscretionaryForYear.mockResolvedValue(
+        new Map([[pendingUlb, { currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_MOHUA, mohuaRemarks: null }]]),
+      );
+      mockUlbModel.aggregate.mockReturnValue({
+        exec: () =>
+          Promise.resolve([
+            {
+              data: [],
+              totalCount: [],
+              counts: [
+                { _id: FORM_STATUS.NOT_STARTED, count: 3 },
+                { _id: 'PENDING', count: 1 },
+              ],
+            },
+          ]),
+      });
+
+      const result = await service.listUlbSubmissions(
+        {
+          designYearId,
+          page: 1,
+          pageSize: 20,
+          status: [FORM_STATUS.EXEMPTED_ACKNOWLEDGED],
+          exemptionStatus: ['PENDING'],
+        },
+        stateUser,
+      );
+
+      type Stage = {
+        $addFields?: { exemptionStatus?: { $switch: { branches: { case: { $in: [unknown, unknown[]] } }[] } } };
+        $facet?: { data: unknown[] };
+      };
+      const [pipeline] = mockUlbModel.aggregate.mock.calls[0] as [Stage[]];
+      const overlay = pipeline.find((stage) => stage.$addFields?.exemptionStatus)?.$addFields?.exemptionStatus;
+      expect(overlay?.$switch.branches[0].case.$in[1].map(String)).toEqual([pendingUlb]);
+      expect(pipeline.at(-1)?.$facet?.data[0]).toEqual({
+        $match: {
+          $or: [
+            { exemptionStatus: null, formStatus: { $in: [FORM_STATUS.EXEMPTED_ACKNOWLEDGED] } },
+            { exemptionStatus: { $in: ['PENDING'] } },
+          ],
+        },
+      });
+      expect(result.data.counts[FORM_STATUS.NOT_STARTED]).toBe(3);
+      expect(result.data.exemptionCounts).toEqual({ PENDING: 1, APPROVED: 0, REJECTED: 0 });
     });
 
     it('includes an EXEMPTED_ACKNOWLEDGED fallback for a documentless-but-exempt ULB in the aggregation pipeline', async () => {

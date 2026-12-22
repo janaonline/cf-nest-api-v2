@@ -1,5 +1,6 @@
 import { Transform, Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
   IsArray,
   IsIn,
   IsInt,
@@ -11,6 +12,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { XviFcFileRefDto } from 'src/module/xvi-fc/common/dto/xvi-fc-file-ref.dto';
+import { MAX_ULBS_PER_REQUEST } from '../constants/request-exemption.constants';
 
 export class RequestExemptionDataDto {
   /** Which branch of the form this submission is — see CLAUDE.md's "exemptionFor branching"
@@ -20,14 +22,18 @@ export class RequestExemptionDataDto {
   @IsIn(['ULB', 'STATE'])
   exemptionFor?: 'ULB' | 'STATE';
 
-  /** An unanswered `select`/text control can round-trip as `''`, not `undefined` — @IsOptional()
-   *  only skips validation for `undefined`, so an empty string would otherwise fail @IsMongoId().
-   *  Normalize blank to undefined before validating. (Ignored on the `'STATE'` branch — see
-   *  CLAUDE.md's "exemptionFor branching" section.) */
+  /** One ULB id (the original single-select payload) or several; always an array after this transform.
+   *  Blank values are dropped, so an unanswered control (`''` / `null`) reads as "not given". Ignored on
+   *  the `'STATE'` branch - see CLAUDE.md's "exemptionFor branching" section. */
   @IsOptional()
-  @Transform(({ value }) => (value === '' || value === null ? undefined : value))
-  @IsMongoId()
-  ulb?: string | null;
+  @Transform(({ value }) => {
+    const ids = (Array.isArray(value) ? value : [value]).filter((v) => v !== '' && v !== null && v !== undefined);
+    return ids.length > 0 ? ids : undefined;
+  })
+  @IsArray()
+  @ArrayMaxSize(MAX_ULBS_PER_REQUEST, { message: `Select at most ${MAX_ULBS_PER_REQUEST} ULBs in one request.` })
+  @IsMongoId({ each: true })
+  ulb?: string[] | string;
 
   /** The multi-select's option ids are strings (e.g. '23') — coerce each to a number before
    *  validating, so the payload matches `data[].formId: number` on the schema/allow-list. Only

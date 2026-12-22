@@ -1,9 +1,7 @@
+import { XviFcCommonModule } from 'src/module/xvi-fc/common/xvi-fc-common.module';
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
-import {
-  XviFcBankAccount,
-  XviFcBankAccountSchema,
-} from 'src/schemas/xvi-fc/ulb/xvi-fc-bank-account.schema';
+import { XviFcBankAccount, XviFcBankAccountSchema } from 'src/schemas/xvi-fc/ulb/xvi-fc-bank-account.schema';
 import {
   XviFcBankAccountFormLog,
   XviFcBankAccountFormLogSchema,
@@ -40,6 +38,8 @@ import { BankAccountService } from './bank-account.service';
     FormJsonModule,
     FormJsonConfigModule,
     RemindersModule,
+    // ExemptionResolverService, for the State's discretionary PFMS exemption.
+    XviFcCommonModule,
   ],
   controllers: [BankAccountController],
   providers: [BankAccountService, S3Service],

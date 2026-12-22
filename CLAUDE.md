@@ -110,13 +110,15 @@ src/
 │   │                    # request-exemption (discretionary STATE→MoHUA exemption requests, formId 34 — see
 │   │                    # master/form-json-config/CLAUDE.md's formId registry). Two branches share one collection
 │   │                    # (xvifc_eligibility_exemptions): per-ULB (`ulb` a real ObjectId, one document per
-│   │                    # {ulb,year}, reasons formId 23/30/31) and whole-state (`ulb: null`, one document per
+│   │                    # {ulb,year}, reasons formId 23/30/31/36/25/32/33) and whole-state (`ulb: null`, one document per
 │   │                    # {state,year}, reasons formId 22 e.g. SFC) — each DB-enforced by its own partial unique
 │   │                    # index (see xvi-fc-eligibility-exemption.schema.ts). One data[] entry per requested formId.
+│   │                    # One submission may name up to 50 ULBs: one document each, all checked first and written
+│   │                    # in one transaction (any blocked ULB rejects the lot), entries sharing a `batchId`.
 │   │                    # Before filing (STATE) and again before approving (MoHUA), formId 30/31 check the real
 │   │                    # per-ULB Annual Accounts section's own status isn't already past ULB_EDITABLE_STATUS_IDS;
 │   │                    # formId 22 checks SFC Status's own status the same way against STATE_EDITABLE_STATUS_IDS
-│   │                    # (request-exemption.service.ts's assertTargetFormsEligible/assertTargetStateFormsEligible,
+│   │                    # (request-exemption.service.ts's assertUlbCanFile/assertTargetStateFormsEligible,
 │   │                    # request-exemption-mohua.service.ts's assertSectionStillEligible) — both
 │   │                    # request-exemption modules directly inject the target schemas' models for this, a small
 │   │                    # deliberate coupling (not routed through XviFcCommonModule) since only these read-only
@@ -125,7 +127,10 @@ src/
 │   │                    # status (rowStatus) are decoupled (see elected-urban-local-bodies/CLAUDE.md), so filing/
 │   │                    # approving is blocked when the ULB's current row is already eligible per Elected Body's
 │   │                    # own claimEligibility.evaluator.config.rowEligibleValues (read live, not hardcoded), not
-│   │                    # when it's merely been submitted.
+│   │                    # when it's merely been submitted. DUR 36 / SLB 32 / PFMS 33 (found by {ulb}) use the AFS rule,
+│   │                    # FC Unspent balance 25 the Elected Body rule. DUR / SLB / PFMS block their ULB writes (409)
+│   │                    # while a request is pending or approved and show it on the ULB page and the State's ULB list
+│   │                    # (see state/request-exemption/CLAUDE.md).
 │   ├── mohua/           # overview (read-only cross-state endpoint: GET xvi-fc/mohua/overview/:yearId — every state's
 │   │                    # stage derived from its 5 state-condition forms' currentFormStatus + allocation (basic + performance) +
 │   │                    # expected-ULB count; MOHUA/DOE/PMU (read-only)/ADMIN scope only, never cached — the three dashboard

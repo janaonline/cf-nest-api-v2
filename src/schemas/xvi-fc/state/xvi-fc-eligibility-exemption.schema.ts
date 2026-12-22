@@ -70,6 +70,11 @@ export class XviFcEligibilityExemptionEntry {
    *  wholesale-replaced by a fresh attempt. */
   @Prop({ type: String, default: null })
   mohuaRemarks?: string | null;
+
+  /** Shared by every entry one submission wrote (it can cover several ULBs, so several documents).
+   *  `null` on entries filed before the field existed. */
+  @Prop({ type: MongooseSchema.Types.ObjectId, default: null })
+  batchId?: Types.ObjectId | null;
 }
 
 export const XviFcEligibilityExemptionEntrySchema = SchemaFactory.createForClass(XviFcEligibilityExemptionEntry);

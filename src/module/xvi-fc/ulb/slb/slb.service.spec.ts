@@ -1,6 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { getModelToken } from '@nestjs/mongoose';
-import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { Types } from 'mongoose';
 import { SlbService } from './slb.service';
 import { SlbForm } from 'src/schemas/xvi-fc/ulb/slb-form.schema';
@@ -11,6 +11,7 @@ import { FileTokenService } from 'src/core/file-token/file-token.service';
 import { SlbFormJsonConfigService } from './services/slb-form-json.service';
 import { UlbEligibilityService } from 'src/module/ulb-eligibility/ulb-eligibility.service';
 import { YearAccessService } from 'src/module/xvi-fc/common/services/year-access.service';
+import { ExemptionResolverService } from 'src/module/xvi-fc/common/services/exemption-resolver.service';
 import { SlbSubmissionsListService } from './services/slb-submissions-list.service';
 import type { AuthUser } from 'src/module/auth/auth-user.interface';
 import { AccessLevel, Permission, Scope, UserRole } from 'src/module/auth/enum/roles-xvi-fc.enum';
@@ -139,6 +140,7 @@ describe('SlbService', () => {
   let slbFormJsonConfig: Partial<SlbFormJsonConfigService>;
   let validator: Partial<DynamicFormValidationService>;
   let yearAccessService: { isFormExempt: jest.Mock };
+  let exemptionResolver: { resolveDiscretionaryDisplay: jest.Mock; assertNoLiveDiscretionary: jest.Mock };
   let submissionsList: { list: jest.Mock };
   const listResult = { total: 0, page: 1, pageSize: 20, rows: [], counts: {}, statusLabels: {} };
   let logModel: { create: jest.Mock };
@@ -216,6 +218,15 @@ describe('SlbService', () => {
         {
           provide: getModelToken(User.name),
           useValue: { findById: jest.fn().mockReturnValue(q({ name: 'R. Debbarma' })) },
+        },
+        {
+          provide: ExemptionResolverService,
+          useValue: (exemptionResolver = {
+            resolveDiscretionaryDisplay: jest
+              .fn()
+              .mockResolvedValue({ exemptionStatus: null, exemptionMohuaRemarks: null }),
+            assertNoLiveDiscretionary: jest.fn().mockResolvedValue(undefined),
+          }),
         },
         {
           provide: AdminWorkflowConfigService,
@@ -370,6 +381,38 @@ describe('SlbService', () => {
 
         expect(data?.returnInfo).toBeNull();
         expect(data?.currentFormStatusLabel).toBe('Approved by State');
+      });
+    });
+
+    describe("State's discretionary exemption request", () => {
+      it('locks the form and reports the request while it is pending MoHUA review', async () => {
+        (slbFormJsonConfig.loadFields as jest.Mock).mockResolvedValue([]);
+        formModel.findOne.mockReturnValue(q({ _id: docOid, currentFormStatus: FORM_STATUS.IN_PROGRESS, data: {} }));
+        exemptionResolver.resolveDiscretionaryDisplay.mockResolvedValue({
+          exemptionStatus: 'PENDING',
+          exemptionMohuaRemarks: null,
+        });
+
+        const { data } = await service.getForm(ulbOid.toString(), yearOid.toString(), ulbUser(ulbOid));
+
+        expect(data?.exemptionStatus).toBe('PENDING');
+        expect(data?.permissions.canEdit).toBe(false);
+        expect(data?.permissions.canFinalSubmit).toBe(false);
+      });
+
+      it('keeps the form editable after MoHUA rejects the request, and shows the remark', async () => {
+        (slbFormJsonConfig.loadFields as jest.Mock).mockResolvedValue([]);
+        formModel.findOne.mockReturnValue(q({ _id: docOid, currentFormStatus: FORM_STATUS.IN_PROGRESS, data: {} }));
+        exemptionResolver.resolveDiscretionaryDisplay.mockResolvedValue({
+          exemptionStatus: 'REJECTED',
+          exemptionMohuaRemarks: 'Data is available',
+        });
+
+        const { data } = await service.getForm(ulbOid.toString(), yearOid.toString(), ulbUser(ulbOid));
+
+        expect(data?.exemptionStatus).toBe('REJECTED');
+        expect(data?.exemptionMohuaRemarks).toBe('Data is available');
+        expect(data?.permissions.canEdit).toBe(true);
       });
     });
 
@@ -612,6 +655,24 @@ describe('SlbService', () => {
       const fieldsPassed = (validator.validateDraftAndBuildPayload as jest.Mock).mock.calls[0][0];
       const checkboxField = fieldsPassed.find((f: { key: string }) => f.key === 'checkboxConfirmation');
       expect(checkboxField.validations).toEqual([]);
+    });
+  });
+
+  describe("blocked by the State's exemption request", () => {
+    beforeEach(() => {
+      exemptionResolver.assertNoLiveDiscretionary.mockRejectedValue(new ConflictException('pending'));
+    });
+
+    it('refuses a draft save with 409 and writes nothing', async () => {
+      await expect(service.saveDraft(validDto, ulbUser(ulbOid))).rejects.toThrow(ConflictException);
+      expect(formModel.create).not.toHaveBeenCalled();
+      expect(formModel.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it('refuses a final submit with 409 and writes nothing', async () => {
+      await expect(service.finalSubmit(validDto, ulbUser(ulbOid))).rejects.toThrow(ConflictException);
+      expect(formModel.create).not.toHaveBeenCalled();
+      expect(logModel.create).not.toHaveBeenCalled();
     });
   });
 

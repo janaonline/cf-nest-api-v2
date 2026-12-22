@@ -29,7 +29,12 @@ import { Year } from 'src/schemas/year.schema';
 import { User, UserDocument } from 'src/schemas/user/user.schema';
 import { YearAccessService, type UlbAccessInput } from 'src/module/xvi-fc/common/services/year-access.service';
 import {
+  discretionaryOverlayExpr,
   ExemptionResolverService,
+  splitDiscretionaryByStatus,
+  splitOverlayCounts,
+  statusOrExemptionMatch,
+  type DiscretionaryExemptionStatus,
   type ExemptionResolution,
 } from 'src/module/xvi-fc/common/services/exemption-resolver.service';
 import { XviFcDur, XviFcDurDocument, DUR_DOC_IDS, type XviFcDurDocId } from 'src/schemas/xvi-fc/dur.schema';
@@ -88,13 +93,17 @@ interface DurSubmissionRow {
    *  identical field on AnnualAccountsService/BankAccountService's own submission rows. */
   enteredReviewAt: Date | null;
   durId: Types.ObjectId | null;
+  /** The State's discretionary exemption for this ULB's DUR, if shown (display only). */
+  exemptionStatus: DiscretionaryExemptionStatus | null;
 }
 
 interface DurSubmissionsFacetResult {
   data: DurSubmissionRow[];
   totalCount: Array<{ count: number }>;
-  counts: Array<{ _id: FormStatusType; count: number }>;
+  counts: Array<{ _id: FormStatusType | DiscretionaryExemptionStatus; count: number }>;
 }
+
+const DUR_FORM_LABEL = 'The Detailed Utilisation Report';
 
 @Injectable()
 export class DurService {
@@ -287,6 +296,7 @@ export class DurService {
 
   async confirmUpload(dto: ConfirmDurUploadDto, user: AuthUser, ipAddress: string | null, userAgent: string | null) {
     await this.validateUploadPermission(user, dto.ulbId);
+    await this.assertNotBlockedByExemption(new Types.ObjectId(dto.ulbId), new Types.ObjectId(dto.designYearId));
 
     const durId = await this.findOrInitialize(dto.ulbId, dto.stateId, dto.designYearId, user);
     const dur = await this.durModel.findById(new Types.ObjectId(durId)).lean().exec();
@@ -427,6 +437,7 @@ export class DurService {
     if (!dur) throw new NotFoundException('DUR form not found');
     await this.validateViewAccess(dur, user);
     this.assertCanUlbUpload(dur, docId);
+    await this.assertNotBlockedByExemption(dur.ulb, dur.design_year);
 
     const docSlot = dur.documents.find((d) => d.docId === docId);
     if (!docSlot?.currentUpload) throw new NotFoundException('No upload found for this document');
@@ -506,8 +517,14 @@ export class DurService {
     const dur = await this.durModel.findById(new Types.ObjectId(id)).lean().exec();
     if (!dur) throw new NotFoundException('DUR form not found');
     await this.validateViewAccess(dur, user);
+    const exemption = await this.exemptionResolverService.resolveDiscretionaryDisplay(
+      dur.ulb,
+      dur.design_year,
+      DUR_FORM_ID,
+    );
 
     return {
+      ...exemption,
       id: dur._id.toString(),
       currentFormStatus: dur.currentFormStatus,
       currentFormStatusLabel: dur.currentFormStatusLabel,
@@ -574,9 +591,31 @@ export class DurService {
       // Existing doc is a stub - an admin may have since undone the exemption. Re-check live state.
       dur = await this.revalidateExemptionStubIfNeeded(dur, ulbId, designYearId);
     }
-    if (!dur) return null;
+    if (dur) return this.getProcessingStatus(dur._id.toString(), user);
 
-    return this.getProcessingStatus(dur._id.toString(), user);
+    // No form yet: still report a discretionary exemption, so the page can show it (and lock).
+    const exemption = await this.exemptionResolverService.resolveDiscretionaryDisplay(
+      new Types.ObjectId(ulbId),
+      new Types.ObjectId(designYearId),
+      DUR_FORM_ID,
+    );
+    if (!exemption.exemptionStatus) return null;
+    return {
+      ...exemption,
+      id: null,
+      currentFormStatus: FORM_STATUS.NOT_STARTED,
+      currentFormStatusLabel: getFormStatusLabel(FORM_STATUS.NOT_STARTED),
+      declaredAt: null,
+      stateDecision: null,
+      mohuaDecision: null,
+      permissions: this.buildDurPermissions(user, FORM_STATUS.NOT_STARTED),
+      documents: [],
+    };
+  }
+
+  /** Blocks a ULB write while the State's DUR exemption request is under MoHUA review or approved (409). */
+  async assertNotBlockedByExemption(ulb: Types.ObjectId, designYear: Types.ObjectId): Promise<void> {
+    await this.exemptionResolverService.assertNoLiveDiscretionary(ulb, designYear, DUR_FORM_ID, DUR_FORM_LABEL);
   }
 
   /**
@@ -671,6 +710,7 @@ export class DurService {
     if (!canUlbEditForm(dur.currentFormStatus)) {
       throw new ForbiddenException(`This form cannot be submitted while its status is ${dur.currentFormStatusLabel}.`);
     }
+    await this.assertNotBlockedByExemption(dur.ulb, dur.design_year);
 
     const notPassed = dur.documents.filter((d) => d.processingStatus !== 'PASSED');
     if (notPassed.length > 0) {
@@ -932,6 +972,7 @@ export class DurService {
       pageSize: number;
       rows: DurSubmissionRow[];
       counts: Record<FormStatusType, number>;
+      exemptionCounts: Record<DiscretionaryExemptionStatus, number>;
     }>
   > {
     if (user.scope !== Scope.STATE && user.scope !== Scope.ADMIN) {
@@ -981,6 +1022,10 @@ export class DurService {
     const exemptUlbIds = candidateUlbs
       .filter((ulb) => exemptionByUlbId.get(String(ulb._id))?.exempted)
       .map((ulb) => ulb._id);
+    // The State's discretionary requests (few), shown over the real status like Annual Accounts.
+    const discretionaryIds = splitDiscretionaryByStatus(
+      await this.exemptionResolverService.resolveDiscretionaryForYear(designYearObjectId, DUR_FORM_ID, stateId),
+    );
 
     const pipeline: PipelineStage[] = [
       { $match: matchStage },
@@ -1017,11 +1062,11 @@ export class DurService {
           enteredReviewAt: { $ifNull: ['$dur.declaredAt', null] },
         },
       },
+      { $addFields: { exemptionStatus: discretionaryOverlayExpr(discretionaryIds, '$_id', '$formStatus') } },
     ];
 
-    const statusMatch: PipelineStage.FacetPipelineStage[] = dto.status?.length
-      ? [{ $match: { formStatus: { $in: dto.status } } }]
-      : [];
+    const filter = statusOrExemptionMatch(dto.status, dto.exemptionStatus);
+    const statusMatch: PipelineStage.FacetPipelineStage[] = filter ? [{ $match: filter }] : [];
 
     pipeline.push({
       $facet: {
@@ -1041,11 +1086,13 @@ export class DurService {
               lastUpdatedAt: 1,
               enteredReviewAt: 1,
               durId: { $ifNull: ['$dur._id', null] },
+              exemptionStatus: 1,
             },
           },
         ],
         totalCount: [...statusMatch, { $count: 'count' }],
-        counts: [{ $group: { _id: '$formStatus', count: { $sum: 1 } } }],
+        // A row with an exemption shown counts under it, not under its real status.
+        counts: [{ $group: { _id: { $ifNull: ['$exemptionStatus', '$formStatus'] }, count: { $sum: 1 } } }],
       },
     });
 
@@ -1053,13 +1100,14 @@ export class DurService {
     const rows = result?.data ?? [];
     const total = result?.totalCount?.[0]?.count ?? 0;
 
+    const { byStatus, exemptionCounts } = splitOverlayCounts(result?.counts ?? []);
     const counts = Object.fromEntries(
       Object.values(FORM_STATUS)
         .filter((status): status is FormStatusType => status !== FORM_STATUS.NO_STATUS)
-        .map((status) => [status, result?.counts.find((c) => c._id === status)?.count ?? 0]),
+        .map((status) => [status, byStatus.get(status) ?? 0]),
     ) as Record<FormStatusType, number>;
 
-    return xviFcSuccess('ULB DUR submissions fetched.', { total, page, pageSize, rows, counts });
+    return xviFcSuccess('ULB DUR submissions fetched.', { total, page, pageSize, rows, counts, exemptionCounts });
   }
 
   // ─── Form log / audit trail ───────────────────────────────────────────────────
