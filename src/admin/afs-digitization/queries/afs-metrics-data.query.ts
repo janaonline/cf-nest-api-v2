@@ -1,4 +1,8 @@
-export const AfsMetricsDataPipeline = [
+/**
+ * Shared first stages: one row per ULB / year / docType, with the audited and un-audited file resolved
+ * (afsFile first, else ulbFile). Used by both the totals and the per-year breakdown, so they count the same files.
+ */
+export const AfsMetricsResolveStages = [
   {
     $group: {
       _id: {
@@ -61,6 +65,11 @@ export const AfsMetricsDataPipeline = [
       },
     },
   },
+
+];
+
+export const AfsMetricsDataPipeline = [
+  ...AfsMetricsResolveStages,
 
   // Compute flags and preferred records
   {

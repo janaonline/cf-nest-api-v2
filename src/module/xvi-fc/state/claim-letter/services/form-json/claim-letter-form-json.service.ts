@@ -32,7 +32,12 @@ export interface ClaimLetterFormConfig {
   mergeDocuments: ClaimLetterMergeDocument[];
   /** Claim letters a State may hold per installment (`meta.maxClaimLetters`, 1-10, default 3; ADR 0009). */
   maxClaimLetters: number;
+  /** The last draft needs every ULB in a letter; off only when `meta.lastLetterNeedsAllUlbs === false` (ADR 0010). */
+  lastLetterNeedsAllUlbs: boolean;
 }
+
+/** The cap and the last-letter rule, as submit reads them. */
+export type ClaimLetterLastLetterRules = Pick<ClaimLetterFormConfig, 'maxClaimLetters' | 'lastLetterNeedsAllUlbs'>;
 
 /** The claim-amount switch and band of a loaded config. */
 export function claimAmountConfigOf(config: ClaimLetterFormConfig): ClaimLetterClaimAmountConfig {
@@ -55,6 +60,7 @@ const LETTER_KEYS_META_KEY = 'letterDetailKeys';
 const LETTER_SKIP_PREFILL_META_KEY = 'letterDetailSkipPrefill';
 const MERGE_DOCUMENTS_META_KEY = 'mergeDocuments';
 const MAX_CLAIM_LETTERS_META_KEY = 'maxClaimLetters';
+const LAST_LETTER_NEEDS_ALL_ULBS_META_KEY = 'lastLetterNeedsAllUlbs';
 const SIGNED_FILE_KEY = 'signedClaimFile';
 
 @Injectable()
@@ -88,6 +94,8 @@ export class ClaimLetterFormJsonService {
         letterConfigured: letterQuestions.length > 0,
         mergeDocuments: this.resolveMergeDocuments(formJson.meta?.[MERGE_DOCUMENTS_META_KEY]),
         maxClaimLetters: this.resolveMaxClaimLetters(formJson.meta?.[MAX_CLAIM_LETTERS_META_KEY]),
+        // Anything but an explicit false keeps the rule: a missing key never switches it off (ADR 0010).
+        lastLetterNeedsAllUlbs: formJson.meta?.[LAST_LETTER_NEEDS_ALL_ULBS_META_KEY] !== false,
       };
     } catch (err) {
       if (err instanceof NotFoundException) {
@@ -102,6 +110,7 @@ export class ClaimLetterFormJsonService {
           letterConfigured: false,
           mergeDocuments: [],
           maxClaimLetters: CLAIM_LETTER_DEFAULT_MAX_LETTERS,
+          lastLetterNeedsAllUlbs: true,
         };
       }
       throw err;
@@ -113,9 +122,10 @@ export class ClaimLetterFormJsonService {
     return claimAmountConfigOf(await this.loadFormConfig(yearId));
   }
 
-  /** Convenience wrapper over loadFormConfig for callers that only need the letter cap. */
-  async loadMaxClaimLetters(yearId: string): Promise<number> {
-    return (await this.loadFormConfig(yearId)).maxClaimLetters;
+  /** Convenience wrapper over loadFormConfig for submit's last-letter check. */
+  async loadLastLetterRules(yearId: string): Promise<ClaimLetterLastLetterRules> {
+    const { maxClaimLetters, lastLetterNeedsAllUlbs } = await this.loadFormConfig(yearId);
+    return { maxClaimLetters, lastLetterNeedsAllUlbs };
   }
 
   /** Missing means the default; anything but a whole number 1-10 is logged and ignored. */

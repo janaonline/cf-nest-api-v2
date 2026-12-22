@@ -13,6 +13,8 @@ describe('OmController', () => {
     saveDraft: jest.Mock;
     generate: jest.Mock;
     uploadSignedFile: jest.Mock;
+    saveDocument: jest.Mock;
+    resetDocument: jest.Mock;
   };
   let controller: OmController;
 
@@ -24,15 +26,20 @@ describe('OmController', () => {
       saveDraft: jest.fn().mockResolvedValue({}),
       generate: jest.fn(),
       uploadSignedFile: jest.fn().mockResolvedValue({}),
+      saveDocument: jest.fn().mockResolvedValue({}),
+      resetDocument: jest.fn().mockResolvedValue({}),
     };
     controller = new OmController(service as never);
   });
 
-  it.each([Scope.MOHUA, Scope.DOE, Scope.PMU, Scope.ADMIN])('lets %s read the OM list, one OM and the history', async (scope) => {
-    await expect(controller.listStates('y1', 1, user(scope))).resolves.toMatchObject({ success: true });
-    await expect(controller.getEditor('c1', user(scope))).resolves.toMatchObject({ success: true });
-    await expect(controller.history('y1', 1, user(scope))).resolves.toMatchObject({ success: true });
-  });
+  it.each([Scope.MOHUA, Scope.DOE, Scope.PMU, Scope.ADMIN])(
+    'lets %s read the OM list, one OM and the history',
+    async (scope) => {
+      await expect(controller.listStates('y1', 1, user(scope))).resolves.toMatchObject({ success: true });
+      await expect(controller.getEditor('c1', user(scope))).resolves.toMatchObject({ success: true });
+      await expect(controller.history('y1', 1, user(scope))).resolves.toMatchObject({ success: true });
+    },
+  );
 
   it.each([Scope.STATE, Scope.ULB])('refuses %s every OM read before reading anything', async (scope) => {
     await expect(() => controller.listStates('y1', 1, user(scope))).rejects.toThrow(ForbiddenException);
@@ -45,9 +52,17 @@ describe('OmController', () => {
   it.each([Scope.PMU, Scope.DOE])('refuses %s every OM write: PMU and DoE only monitor', async (scope) => {
     await expect(() => controller.saveDraft('c1', {} as never, user(scope))).rejects.toThrow(ForbiddenException);
     await expect(() => controller.generate('c1', user(scope), '1.2.3.4', 'jest')).rejects.toThrow(ForbiddenException);
+    await expect(() => controller.uploadSignedFile('o1', {} as never, user(scope), '1.2.3.4', 'jest')).rejects.toThrow(
+      ForbiddenException,
+    );
     await expect(() =>
-      controller.uploadSignedFile('o1', {} as never, user(scope), '1.2.3.4', 'jest'),
+      controller.saveDocument('c1', { document: {}, revision: 0 }, user(scope), '1.2.3.4', 'jest'),
     ).rejects.toThrow(ForbiddenException);
+    await expect(() => controller.resetDocument('c1', { revision: 0 }, user(scope), '1.2.3.4', 'jest')).rejects.toThrow(
+      ForbiddenException,
+    );
+    expect(service.saveDocument).not.toHaveBeenCalled();
+    expect(service.resetDocument).not.toHaveBeenCalled();
     expect(service.saveDraft).not.toHaveBeenCalled();
     expect(service.generate).not.toHaveBeenCalled();
     expect(service.uploadSignedFile).not.toHaveBeenCalled();

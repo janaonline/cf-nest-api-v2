@@ -1,4 +1,4 @@
-import type { Model, Types } from 'mongoose';
+import type { ClientSession, Model, Types } from 'mongoose';
 import { FORM_STATUS } from 'src/common/constants/form-status.constants';
 import { throwXviFcValidationError } from 'src/module/xvi-fc/common/response/xvi-fc-response.util';
 import type { DevolutionFormulaRowDocument } from 'src/schemas/xvi-fc/state/devolution-formula-row.schema';
@@ -47,8 +47,11 @@ export async function assertNoFrozenDfRows(
 export async function assertNoClaimLockedUlbs(
   lockModel: Model<ClaimLetterUlbLockDocument>,
   scope: { state: Types.ObjectId; year: Types.ObjectId; installment: number },
+  session?: ClientSession,
 ): Promise<void> {
-  const locked = await lockModel.countDocuments({ ...scope, lockState: { $in: ['ACTIVE', 'ACKNOWLEDGED'] } }).exec();
+  let query = lockModel.countDocuments({ ...scope, lockState: { $in: ['ACTIVE', 'ACKNOWLEDGED'] } });
+  if (session) query = query.session(session);
+  const locked = await query.exec();
   if (!locked) return;
   throwXviFcValidationError({
     excelFile: [
@@ -57,8 +60,8 @@ export async function assertNoClaimLockedUlbs(
         code: 'ulbsInClaimLetters',
         message:
           `${locked} ULB${locked > 1 ? 's' : ''} of this installment ${locked > 1 ? 'are' : 'is'} in claim letters, so the ` +
-          "Devolution file can't be replaced. Edit the returned rows one by one, or discard the draft letters that hold " +
-          'these ULBs.',
+          "ULB-wise Allocation file can't be replaced. Edit the returned rows one by one, or discard the draft " +
+          'letters that hold these ULBs.',
       },
     ],
   });

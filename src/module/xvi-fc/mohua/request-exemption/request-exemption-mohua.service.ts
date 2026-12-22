@@ -36,6 +36,12 @@ import {
 import { EULB_FORM_ID } from 'src/module/xvi-fc/state/elected-urban-local-bodies/constants/elected-urban-local-bodies.constants';
 import { FormJsonService } from 'src/master/form-json/form-json.service';
 import type { ClaimEligibilityRowMatchConfig } from 'src/module/xvi-fc/common/types/claim-eligibility.type';
+import { ConfigService } from '@nestjs/config';
+import { RedisService } from 'src/core/services/redis/redis.service';
+import {
+  clearMohuaUlbEligibilityCache,
+  mohuaUlbEligibilityCacheEnv,
+} from 'src/module/xvi-fc/mohua/claim-letters/mohua-ulb-eligibility.cache';
 import type { RequestExemptionDecideResponseData } from './request-exemption-mohua.types';
 
 type ExemptionEntryLean = { formId: number; currentFormStatus: number };
@@ -73,6 +79,9 @@ const AFS_SECTION_LABEL_BY_FORM_ID: Record<number, string> = {
  */
 @Injectable()
 export class RequestExemptionMohuaService {
+  /** For the ULB Eligibility page's cache key. */
+  private readonly env: string;
+
   constructor(
     @InjectModel(XviFcEligibilityExemption.name)
     private readonly exemptionModel: Model<XviFcEligibilityExemptionDocument>,
@@ -89,7 +98,11 @@ export class RequestExemptionMohuaService {
     @InjectConnection()
     private readonly connection: Connection,
     private readonly formJsonService: FormJsonService,
-  ) {}
+    private readonly redis: RedisService,
+    config: ConfigService,
+  ) {
+    this.env = mohuaUlbEligibilityCacheEnv(config);
+  }
 
   /**
    * Approves one `data[]` entry. For formId 30/31 (Audited/Provisional AFS) and formId 22 (SFC
@@ -161,6 +174,7 @@ export class RequestExemptionMohuaService {
         { session: s },
       );
     });
+    this.clearEligibilityCacheIfOwnTransaction(doc, session);
 
     return xviFcSuccess(
       'Exemption request approved.',
@@ -197,7 +211,7 @@ export class RequestExemptionMohuaService {
 
     const requestOid = new Types.ObjectId(requestId);
     const doc = await this.exemptionModel
-      .findById(requestOid, { ulb: 1, year: 1, data: 1 })
+      .findById(requestOid, { state: 1, ulb: 1, year: 1, data: 1 })
       .lean<ExemptionDocLean>()
       .exec();
     if (!doc) throw new NotFoundException('Exemption request not found.');
@@ -245,6 +259,7 @@ export class RequestExemptionMohuaService {
         { session: s },
       );
     });
+    this.clearEligibilityCacheIfOwnTransaction(doc, session);
 
     return xviFcSuccess(
       'Exemption request rejected.',
@@ -253,6 +268,16 @@ export class RequestExemptionMohuaService {
   }
 
   // ─── Helpers ─────────────────────────────────────────────────────────────────
+
+  /** A decision made on its own refreshes the State's ULB Eligibility page (not awaited); inside the SO's transaction,
+   *  the SO's approve or return does it after that transaction commits. */
+  private clearEligibilityCacheIfOwnTransaction(
+    doc: Pick<ExemptionDocLean, 'state' | 'year'>,
+    session: ClientSession | undefined,
+  ): void {
+    if (session) return;
+    clearMohuaUlbEligibilityCache(this.redis, this.env, String(doc.state), String(doc.year));
+  }
 
   /** Runs `work` in the caller's transaction when given one (it commits or aborts), else in a transaction of its own. */
   private async inTransaction(session: ClientSession | undefined, work: (s: ClientSession) => Promise<void>): Promise<void> {

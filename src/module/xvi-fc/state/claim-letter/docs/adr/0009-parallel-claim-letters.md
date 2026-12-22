@@ -20,7 +20,9 @@ lock, ADR 0002), so ULB-level events stay with that letter.
 `meta.maxClaimLetters` (a whole number 1-10; missing or invalid means 3; read by `ClaimLetterFormJsonService`). A letter
 holds a place while it is a draft, under review (15, 5) or approved (7); a discarded or returned letter frees it
 (`allocateBatchNumber` counts letters that are not `isAbandoned`). Lowering the cap never touches existing letters; it
-only stops new ones until a place is free. `batchNumber` is 1 to `CLAIM_LETTER_MAX_LETTERS_LIMIT` (10) in the schemas.
+only stops new ones until open letters drop below it (`firstFreeBatchNumber` counts the places held, so letters
+numbered above a lowered cap still use it up). `batchNumber` is a whole number from 1 to
+`CLAIM_LETTER_MAX_LETTERS_LIMIT` (10) in the schemas.
 
 **The SO's approve affects no other letter.** The first approval moves SFC and GTC to 5. From then on they are
 settled: the return refuses them ("SFC Status was accepted with Claim Letter 1 and can no longer be returned"), and
@@ -58,13 +60,15 @@ pin alone is not enough: a second return keeps a "signed letter removed" notice 
 letter sections with that reason (`blockedReason`) and shows one banner (`stateFormNotice`): the notice, followed by
 the block reason when another State form fails too, or the block reason alone when there is no notice.
 
-**No ULB is stranded (the last-draft rule).** Once open letters fill every place under the cap, a ULB in no letter
+**No ULB is stranded (the last-draft rule).** Made switchable by ADR 0010 (formjson 26
+`meta.lastLetterNeedsAllUlbs`); this paragraph describes it switched on. Once open letters fill every place under the cap, a ULB in no letter
 can only go into a draft. So the last draft (every place taken, no other draft open) is not submitted while some
 expected ULB is in no letter (`ClaimLetterSubmitService.assertNoUlbLeftOut`; the detail's `isLastPlace`, read with
 `remainingUlbCount` so the page never pairs a fresh flag with an old count). Other drafts
 submit freely: the last one can still take the ULBs. A ULB a draft holds counts as in a letter; if that draft later
-drops it, its own submit is refused. When another draft let a submit pass, the check runs again inside the
-transaction after the per-State guard, so two drafts submitted one after the other cannot each count the other.
+drops it, its own submit is refused. Every submit runs the check again inside the transaction after the per-State
+guard, so another draft that dropped a ULB or was submitted in between is seen; two drafts submitted one after the
+other cannot each count the other.
 This replaces the slot-3-only check, which missed a letter that took a lower slot freed by a return, and a first
 version that refused every draft once all places were taken (all-draft States could submit nothing).
 Known gap: if the cap is lowered below the open letters and the State then discards the last draft, the ULBs left out
@@ -92,4 +96,11 @@ when the draft was last saved.
   try again." (the same guard).
 - A draft's saved per-ULB data (the exemption each ULB relies on, the evidence) is still not refreshed while its ULBs
   stay the same; unchanged by this ADR.
+- Amended 2026-12-08: the State-level evidence (`stateEligibilitySources`) is refreshed by the signed-letter upload.
+  The upload checks the State gate fresh after the per-State guard and saves the gate's PASSED/EXEMPTED sources with
+  the file:
+  - A State that answers a returned State form with an exemption request (SFC at 16, request at 5) can upload; before,
+    every upload failed on the old saved SFC source. The SO then decides that request with the letter.
+  - A return that landed just before the upload, including one that only rejected the State's exemption and so left
+    an older "signed letter removed" notice untouched, makes the gate fail and refuses the upload.
 - MoHUA's own return (6), when built, must close the letter like 16 and follow the same rules.

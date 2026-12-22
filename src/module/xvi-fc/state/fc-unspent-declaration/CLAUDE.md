@@ -123,7 +123,8 @@ third no-op branch.
   `FcUnspentDeclarationRowService`.
 - A ULB row's two amounts (`unspentAmount`, `previousFcUnspentBalance`) are **nullable in a draft and
   required on final submit**. `FcUnspentUlbRowInputDto` accepts `null`/omitted (a provided value must
-  still be a whole number >= 1), so `saveDraft` keeps a selected ULB before its figures are entered —
+  still be a whole number: `unspentAmount` >= 1, `previousFcUnspentBalance` >= 0), so `saveDraft` keeps a
+  selected ULB before its figures are entered —
   previously the whole row was dropped client-side and the API required both, so the selection was lost on
   save. `FcUnspentDeclarationRowService.resolveAndValidateRows` enforces completeness only when called
   with `requireCompleteRows: true` (`finalSubmit`), returning a `required` error on the missing field of
@@ -167,9 +168,12 @@ business confirms the Years 3-5 rules. A design year can override either part th
 `policy`, callers load it BEFORE resolving gates, and GET exposes it to the UI as `policy`. Claim Letter is
 unchanged: it still reads the row's boolean `eligibility` through its `formjsons.claimEligibility` config.
 
-Row validation note: `unspentAmount` and `previousFcUnspentBalance` are still both required and `>= 1` on a
-saved row, so under `NO_UNSPENT_ALLOWED` every saved row is ineligible. A row where one balance is zero
-cannot be saved today; relaxing that is a separate product decision.
+Row validation note: both amounts are required on final submit. `unspentAmount` must be `>= 1` (a ULB listed on
+the Yes branch has an applicable-FC balance by definition), while `previousFcUnspentBalance` may be `0`. The
+minimums live in three places that must stay in step: the formjson `min` rules (formId 25 `data`, which also
+drive the screen), `@Min` on `FcUnspentUlbRowInputDto`, and the row service's `invalidAmount` check
+(`unspentAmount` only). So under `NO_UNSPENT_ALLOWED` every saved row is ineligible; a ULB with no balance is
+simply not listed, and claim eligibility treats it as eligible (`defaultWhenNoRow: ELIGIBLE`).
 
 ## Dependencies
 

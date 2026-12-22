@@ -59,7 +59,7 @@ import {
 } from '../fc-unspent-declaration/services/fc-unspent-pmu-row-review-domain.service';
 import type { FcUnspentPmuFormLean, FcUnspentPmuRowLean } from '../fc-unspent-declaration/types/fc-unspent-pmu-review.types';
 import type { PmuUndoResult } from './pmu-undo.service';
-import { runInTransaction } from './run-in-transaction';
+import { runInTransaction } from 'src/module/xvi-fc/common/utils/run-in-transaction';
 
 interface UndoContext {
   user: AuthUser;
@@ -118,7 +118,7 @@ export class PmuUndoRowFormsService {
     const userOid = new Types.ObjectId(ctx.user._id);
     const fromStatus = form.currentFormStatus;
 
-    return runInTransaction<EulbFormDocument, XviFcApiResponse<PmuUndoResult>>(this.eulbFormModel, async (session) => {
+    return runInTransaction<XviFcApiResponse<PmuUndoResult>>(this.eulbFormModel.db, async (session) => {
       await this.eligibility.touchClaimUndoGuard(form.state, form.year, session);
       await this.eligibility.assertNoClaimLetterLocks(form.state, form.year, session);
       await this.eligibility.assertPmuDecision({ type: 'ELECTED_BODY', id: form._id }, fromStatus, session);
@@ -216,7 +216,7 @@ export class PmuUndoRowFormsService {
     const fromStatus = form.currentFormStatus;
     const newAuditRevision = form.auditRevision + 1;
 
-    return runInTransaction<XviFcUnspentStateFormDocument, XviFcApiResponse<PmuUndoResult>>(this.fcFormModel, async (session) => {
+    return runInTransaction<XviFcApiResponse<PmuUndoResult>>(this.fcFormModel.db, async (session) => {
       await this.eligibility.touchClaimUndoGuard(form.state, form.year, session);
       await this.eligibility.assertNoClaimLetterLocks(form.state, form.year, session);
       await this.eligibility.assertPmuDecision({ type: 'FC_UNSPENT', id: form._id }, fromStatus, session);

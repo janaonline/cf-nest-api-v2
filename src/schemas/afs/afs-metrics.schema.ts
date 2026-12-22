@@ -24,6 +24,28 @@ export class AfsMetric {
   @Prop({ type: Number, default: 0 })
   failedPages: number;
 
+  /**
+   * docType 'all': digitized files / pages per year and docType, `{ '2023-24': { bal_sheet: { files, pages } } }`.
+   * Counted like `digitizedFiles` (one file per ULB / year / docType); refreshed with it by GET metrics-afs.
+   */
+  @Prop({ type: Object })
+  byYearDocType?: Record<string, Record<string, { files: number; pages: number }>>;
+
+  /**
+   * docType 'all': per audit type (`audited` / `unAudited`) total and unique PDFs, digitized / failed files and
+   * pages, scores and overall assessment counts. Refreshed with the other totals by GET metrics-afs.
+   * (Not `byAuditType`, which the 'v3-uniqueness' row already uses for its own shape.)
+   */
+  @Prop({ type: Object })
+  auditTypeMetrics?: Record<string, Record<string, unknown>>;
+
+  /**
+   * docType 'all': the same metrics per audit type x year x docType, one entry per combination:
+   * `{ auditType, year, docType, total, unique, digitized, failed, scores, overall, ... }`.
+   */
+  @Prop({ type: [Object] })
+  auditYearDocTypeMetrics?: Record<string, unknown>[];
+
   /** Digitization v3 only (docType 'v3'): files that have entered the v3 pipeline */
   @Prop({ type: Number, default: 0 })
   totalFiles: number;

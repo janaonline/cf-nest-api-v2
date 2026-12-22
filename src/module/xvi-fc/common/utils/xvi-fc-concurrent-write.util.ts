@@ -6,6 +6,15 @@ export function isMongoDuplicateKeyError(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as { code?: number }).code === 11000;
 }
 
+/** True for a transaction write conflict (112, or a driver error labelled TransientTransactionError). */
+export function isMongoWriteConflict(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const { code, errorLabels } = error as { code?: number; errorLabels?: unknown };
+  if (code === 112) return true;
+  const labels = errorLabels instanceof Set ? [...errorLabels] : errorLabels;
+  return Array.isArray(labels) && labels.includes('TransientTransactionError');
+}
+
 export function throwXviFcConflictError(
   message = 'This form was updated elsewhere. Please reload and try again.',
 ): never {

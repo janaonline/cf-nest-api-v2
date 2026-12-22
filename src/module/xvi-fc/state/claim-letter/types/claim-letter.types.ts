@@ -98,11 +98,14 @@ export interface ClaimLetterEligibilitySummary {
     eligible: number;
     total: number;
   };
-  /** Expected ULBs in no letter, eligible or not; once every place is taken, no letter can be submitted while any
-   *  remain (ADR 0009). */
+  /** Expected ULBs in no letter, eligible or not; once every place is taken, the last draft (no other draft open)
+   *  can't be submitted while any remain (ADR 0009), or only with the State's confirmation when the rule is off. */
   remainingUlbCount: number;
   /** formjson 26 `meta.claimAmountEditable`; off means each ULB's claim is its allocation (ADR 0006). */
   claimAmountEditable: boolean;
+  /** formjson 26 `meta.lastLetterNeedsAllUlbs` (on unless `false`): false lets the last draft leave ULBs out once the
+   *  State confirms (ADR 0010). */
+  lastLetterNeedsAllUlbs: boolean;
 }
 
 /** Lean sibling of ClaimLetterEligibilitySummary for the create/edit page (no gate or ULB-level evaluation). */
@@ -118,6 +121,8 @@ export interface ClaimLetterClaimContext {
   remainingUlbCount: number;
   /** As in ClaimLetterEligibilitySummary. */
   claimAmountEditable: boolean;
+  /** As in ClaimLetterEligibilitySummary. */
+  lastLetterNeedsAllUlbs: boolean;
   /** Claimed-vs-allocated band from formjson meta, with code fallbacks (ClaimLetterFormJsonService);
    *  applies only while claimAmountEditable is on. */
   varianceLowerPercent: number;
@@ -145,7 +150,8 @@ export interface ClaimLetterBatchSummary {
   ulbCount: number;
   isAbandoned: boolean;
   hasSignedFile: boolean;
-  /** null: no final claim letter to show (no signed letter yet, abandoned, or a State-level condition fails). */
+  /** null: no final claim letter to show (no signed letter yet, or abandoned). Only getDetail also clears it while a
+   *  State-level condition fails; history doesn't read the State gate and can still show DRAFT. */
   finalClaimLetterStage: ClaimLetterFinalStage | null;
   financialSummary: ClaimLetterFinancialSummaryDisplay;
   /** Sent back as `expectedRevision` on `PATCH .../draft`. */
@@ -179,16 +185,20 @@ export interface ClaimLetterBatchSummary {
   /** getDetail only: State forms whose Entire State exemption request is still under MoHUA review
    *  (Submit confirm); empty once it is no longer a draft. */
   stateExemptionsUnderReview?: string[];
-  /** getDetail only, drafts: a State-level condition fails, so letter details and preview, the signed-letter
-   *  upload, the final claim letter and submit are unavailable (ADR 0009). */
+  /** getDetail only, drafts: a State-level condition fails, so the detail hides letter details and preview, the
+   *  signed-letter upload, the final claim letter and submit. The API refuses the .docx, the upload and submit while
+   *  the fresh gate fails; the final-PDF GETs are a cache and still answer (ADR 0009). */
   blockedReason?: string | null;
   /** getDetail only, drafts: banner after another letter's State form return, or while State conditions fail. */
   stateFormNotice?: string | null;
   /** getDetail only, drafts: every place is taken and no other draft is open, so every ULB must be in a letter
-   *  before this one can be submitted (the last-draft rule, ADR 0009). */
+   *  before this one can be submitted (the last-draft rule, ADR 0009), unless `lastLetterNeedsAllUlbs` is off. */
   isLastPlace?: boolean;
   /** getDetail only, the last draft: expected ULBs in no letter, read with `isLastPlace`; null otherwise. */
   remainingUlbCount?: number | null;
+  /** getDetail only: as in ClaimLetterEligibilitySummary. Off, the last draft submits with
+   *  `confirmedUlbsLeftOut`, the `remainingUlbCount` the State was warned about (ADR 0010). */
+  lastLetterNeedsAllUlbs?: boolean;
   /** getDetail only, a letter the SO returned itself: what went back. null otherwise, also for a letter returned
    *  with another letter's State form (`returnedWithNote` explains that one). */
   returnSummary?: ClaimLetterReturnSummary | null;

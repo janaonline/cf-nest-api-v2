@@ -1,3 +1,4 @@
+import { DigitizationV3ErrorTypes } from 'src/schemas/afs/enums';
 import { DocumentType } from '../dto/digitization-report-query.dto';
 
 /** Nest doc type key -> FastAPI v3 `doc_type` form value (DocumentTypeEnum). */
@@ -54,7 +55,17 @@ export interface DigitizationV3Result {
 /** Which PDF of a record a job digitizes: the ULB's own (`ulbFile`, the default) or one an admin uploaded (`afsFile`) */
 export type AfsDigitizationV3Source = 'ULB' | 'AFS';
 
+/** OCR engines FastAPI's `/afs-digitization/jobs` accepts as `ocr_engine` */
+export const AFS_DIGITIZATION_V3_OCR_ENGINES = ['textract', 'sarvam', 'gemini'] as const;
+export type AfsDigitizationV3OcrEngine = (typeof AFS_DIGITIZATION_V3_OCR_ENGINES)[number];
+
 export interface AfsDigitizationV3JobData {
+  /** Sent to FastAPI as `ocr_engine`; absent = FastAPI's default */
+  ocrEngine?: AfsDigitizationV3OcrEngine;
+  /** FastAPI pipeline stages; each defaults to on when absent */
+  enableValidation?: boolean;
+  enableArithmeticValidation?: boolean;
+  enableDocumentClassification?: boolean;
   /** Absent on jobs queued before AFS uploads could be digitized: those are ULB jobs */
   source?: AfsDigitizationV3Source;
   annualAccountsId?: string;
@@ -69,3 +80,23 @@ export interface AfsDigitizationV3JobData {
   /** Optional correlation id sent to FastAPI as `request_id`; generated at submit time when absent */
   requestId?: string;
 }
+
+/** Same categories as FastAPI's `error_type` filter on the digitization jobs list */
+export const ERROR_TYPE_PATTERNS: Record<Exclude<DigitizationV3ErrorTypes, DigitizationV3ErrorTypes.OTHER>, RegExp> = {
+  [DigitizationV3ErrorTypes.EXHAUSTED]: /exhaust/i,
+  [DigitizationV3ErrorTypes.NO_TABLE]: /no tables?\b/i,
+  [DigitizationV3ErrorTypes.RECITATION]: /recitation/i,
+  [DigitizationV3ErrorTypes.INVALID_JSON]: /invalid json/i,
+  [DigitizationV3ErrorTypes.ILLEGAL_CHARACTER]: /illegal ?character/i,
+};
+
+/**
+ * Failure categories that mean the uploaded file itself is unusable (not a pipeline problem worth retrying), so the
+ * file counts as an invalid file instead of a failed one. Add a category here when another reason turns up.
+ */
+export const INVALID_FILE_ERROR_TYPES: Exclude<DigitizationV3ErrorTypes, DigitizationV3ErrorTypes.OTHER>[] = [
+  DigitizationV3ErrorTypes.NO_TABLE,
+];
+
+/** The invalid-file patterns as one regex source, for Mongo's $regexMatch (case-insensitive) */
+export const INVALID_FILE_ERROR_REGEX = INVALID_FILE_ERROR_TYPES.map((t) => `(?:${ERROR_TYPE_PATTERNS[t].source})`).join('|');

@@ -27,5 +27,12 @@ export interface SlbFormGetResponseData {
   questions: HydratedFieldConfig[];
   permissions: SlbFormPermissions;
   actors: XvifcFormActor[];
+  /** Set only while the form is returned (status 4): the remark the ULB must act on. */
+  returnInfo: SlbReturnInfo | null;
   meta: { version: number };
+}
+
+export interface SlbReturnInfo {
+  remark: string | null;
+  returnedAt: string | null;
 }

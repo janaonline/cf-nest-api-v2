@@ -30,6 +30,7 @@ import {
 } from '../../schemas/xvi-fc/unspent-balance-disclosure.schema';
 import { XviFcBankAccount, XviFcBankAccountDocument } from '../../schemas/xvi-fc/ulb/xvi-fc-bank-account.schema';
 import { SlbForm, SlbFormDocument, SLB_FORM_TYPE, SLB_FORM_ID } from '../../schemas/xvi-fc/ulb/slb-form.schema';
+import { AdminWorkflowConfigService } from './common/admin-workflow/admin-workflow-config.service';
 import { XviFcDur, XviFcDurDocument } from '../../schemas/xvi-fc/dur.schema';
 import { StateWiseResponseDto } from './dto/state-wise-response.dto';
 import { buildGetStateWiseDataPipeline } from './queries/get-state-wise-data.query';
@@ -80,6 +81,7 @@ export class XviFcService {
     private readonly adminActionPin: AdminActionPinService,
     private readonly fileInfoNormalizer: FileInfoNormalizerService,
     private readonly fileTokenService: FileTokenService,
+    private readonly adminWorkflowConfig: AdminWorkflowConfigService,
   ) {}
 
   async getStateWiseData(stateId: string, requester: AuthUser): Promise<StateWiseResponseDto> {
@@ -339,6 +341,9 @@ export class XviFcService {
   }
 
   async getFormStatus(ulbId: string, designYearId: string, user: AuthUser) {
+    // Only XVI-FC users: a non-XVI-FC role has no scope, so no ULB or State to bind it to (the response carries PMU's
+    // "marked ineligible" remarks and State-filed figures).
+    if (!user.scope) throw new ForbiddenException('Access denied');
     // A ULB user may only read its own ULB — this response now carries State-filed figures for that ULB.
     if (user.scope === Scope.ULB && toObjectIdString(user.ulb) !== ulbId) {
       throw new ForbiddenException('Access denied');
@@ -346,25 +351,24 @@ export class XviFcService {
     const ulb = new Types.ObjectId(ulbId);
     const designYear = new Types.ObjectId(designYearId);
 
-    const [annualAccounts, disclosure, bankAccountByYear, slbForm, bankFormConfig, durForm, ulbDoc] = await Promise.all(
-      [
-        this.annualAccountModel
-          .find({ ulb, design_year: designYear })
-          .select('sectionType form_status form_status_id')
-          .lean()
-          .exec(),
-        this.disclosureModel.findOne({ ulb, designYear }).select('formStatus').lean().exec(),
-        this.bankAccountModel.findOne({ ulb, designYear }).select('currentFormStatus').lean().exec(),
-        this.slbFormModel
-          .findOne({ ulb, year: designYear, formType: SLB_FORM_TYPE, isDeleted: false })
-          .select('currentFormStatus isExemptionStub')
-          .lean()
-          .exec(),
-        this.formJsonConfigService.findByFormId(BANK_ACCOUNT_FORM_ID),
-        this.durModel.findOne({ ulb, design_year: designYear }).select('currentFormStatus').lean().exec(),
-        this.ulbModel.findById(ulb).select('state').lean().exec(),
-      ],
-    );
+    const [annualAccounts, disclosure, bankAccountByYear, slbForm, bankFormConfig, durForm, ulbDoc, slbLabelOf] = await Promise.all([
+      this.annualAccountModel
+        .find({ ulb, design_year: designYear })
+        .select('sectionType form_status form_status_id')
+        .lean()
+        .exec(),
+      this.disclosureModel.findOne({ ulb, designYear }).select('formStatus').lean().exec(),
+      this.bankAccountModel.findOne({ ulb, designYear }).select('currentFormStatus').lean().exec(),
+      this.slbFormModel
+        .findOne({ ulb, year: designYear, formType: SLB_FORM_TYPE, isDeleted: false })
+        .select('currentFormStatus isExemptionStub')
+        .lean()
+        .exec(),
+      this.formJsonConfigService.findByFormId(BANK_ACCOUNT_FORM_ID),
+      this.durModel.findOne({ ulb, design_year: designYear }).select('currentFormStatus').lean().exec(),
+      this.ulbModel.findById(ulb).select('state').lean().exec(),
+      this.adminWorkflowConfig.getStatusLabelResolver(SLB_FORM_ID, designYearId),
+    ]);
 
     // Likewise a State user may only read the ULBs of its own State (a null on either side never matches).
     if (user.scope === Scope.STATE) {
@@ -425,6 +429,8 @@ export class XviFcService {
       serviceLevelBenchmarks: {
         form_status: getFormStatusKey(slbStatus),
         form_status_id: slbStatus,
+        // Configured label (formjsons adminWorkflow.statusLabels), e.g. "Returned" for 4.
+        form_status_label: slbLabelOf(slbStatus),
       },
       detailedUtilisationReport: {
         form_status: getFormStatusKey(durStatus),

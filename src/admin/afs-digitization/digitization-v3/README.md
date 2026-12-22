@@ -139,6 +139,28 @@ checked yet, `onlyMissing=false` recomputes all; run the PDF-metadata backfill f
 (`skippedDuplicate`), and in `/list` a duplicate row follows its original's status, Excel and segments, carries
 `isDuplicate` and `duplicateOfDocType`, and is counted in `metrics.duplicate`.
 
+### `POST /dump`
+
+**Download Dump** on the page. Same body as `/list` (`page` / `limit` are ignored): every matching row, in the same order,
+as an `.xlsx`. The rows come from the same selection and filter code as `/list`, so the count always equals `totalCount`.
+Sheet **City Documents** has one row per ULB: ULB code / name / state, the ULB PDF (pages, size in MB, link), job status,
+digitized at (IST), duration, the scores (OCR confidence, doc match, confidence, accuracy, overall), what the file contains,
+flags (duplicate of, consolidated, mismatch), Excel link, error and job id, then the same columns for an AFS-uploaded PDF.
+Sheet **Filters** records the filters, the row count and when it was generated. Links in the file are signed for 7 days
+(`DUMP_LINK_VALIDITY_MS`), not the page's ~24 minutes. The file name (`Content-Disposition`) carries the filters and the IST
+date, e.g. `afs_dump_2023-24_CashflowStatement_Audited_Failed_20261209.xlsx`. Building the workbook is in
+`afs-digitization-v3-dump.ts` (no Mongo, unit-tested); about 3 s for 6,000 rows.
+
+### `POST /dump-all`
+
+**Download All (Years & Docs)** on the page. No body; ignores every filter. One workbook covering every year in
+`YearIdToLabel`, both audit types and every v3 doc type, with the same columns as `/dump`. Only rows with a PDF (the
+ULB's own or an AFS upload) are written: empty slots would add every ULB for every year and doc type. A **Summary** sheet
+counts the rows per year / audit type / document. The workbook is streamed to the response one slice at a time
+(`createDumpAllWriter`), so memory stays flat and bytes keep flowing past proxy timeouts; about 25 s of writing per
+100,000 rows, plus one `loadSelection` per slice. An error after the first bytes cuts the response (logged) since the
+status can no longer change. File name: `afs_dump_all_years_docs_<yyyymmdd IST>.xlsx`.
+
 ### `GET /metrics` and `POST /metrics/rebuild`
 
 The overall cards (`total`, `totalPages`, `digitized`, `queued`, `processing`, `failed`) across every year, audit type and doc
@@ -216,7 +238,7 @@ Route `/afs-digitization-v3` (`authGuard`; no nav menu entry). Table styled like
 
 - Filters: the shared AFS filter sidebar, plus status, contents (consolidated / single) and uploaded type (mismatch / matches)
   in the same sidebar. The extra three apply as soon as picked.
-- Row checkbox, **Queue Selected**, **Queue All Matching**, **Reload**. The list does **not** auto-refresh; press Reload to see
+- Row checkbox, **Queue Selected**, **Queue All Matching**, **Download Dump** (Excel of all matching rows, see `/dump`), **Download All (Years & Docs)** (see `/dump-all`), **Reload**. The list does **not** auto-refresh; press Reload to see
   queued files move on. Selection is kept across pages and cleared when a filter changes.
 - Uploaded PDF shows a PDF link with page count and size. The Excel icon sits beside the status badge.
 - Three-dot menu: **View log** (dialog, via the log endpoint) and **View job** (opens
@@ -271,7 +293,8 @@ redis-cli -u "$REDIS_URL" get appq:afsDigitizationV3:id        # jobs ever added
 | File                                       | Role                                                                                 |
 | ------------------------------------------ | ------------------------------------------------------------------------------------ |
 | `afs-digitization-v3.controller.ts`        | The three endpoints                                                                  |
-| `afs-digitization-v3.service.ts`           | List, enqueue-by-filter, and all Mongo writes (claim, processing, digitized, failed) |
+| `afs-digitization-v3.service.ts`           | List, dump, enqueue-by-filter, and all Mongo writes (claim, processing, digitized, failed) |
+| `afs-digitization-v3-dump.ts`              | Builds the Download Dump workbook and its file name                                  |
 | `afs-digitization-v3-queue.service.ts`     | Calls FastAPI, polls, maps the result, job log                                       |
 | `afs-digitization-v3.processor.ts`         | BullMQ worker (concurrency 3)                                                        |
 | `afs-digitization-v3.constants.ts`         | Doc type maps, job and result types, limits                                          |

@@ -23,7 +23,13 @@ const ctx = { user, ip: '1.1.1.1', userAgent: 'jest' };
 const row = (rowStatus: number | null) => ({ _id: new Types.ObjectId(), rowStatus, rejectionRemark: null });
 
 describe('PmuUndoRowFormsService', () => {
-  let session: { startTransaction: jest.Mock; commitTransaction: jest.Mock; abortTransaction: jest.Mock; endSession: jest.Mock };
+  let session: {
+    startTransaction: jest.Mock;
+    commitTransaction: jest.Mock;
+    inTransaction: jest.Mock;
+    abortTransaction: jest.Mock;
+    endSession: jest.Mock;
+  };
   let eulbFormModel: { findOne: jest.Mock; db: { startSession: jest.Mock } };
   let fcFormModel: { findOne: jest.Mock; db: { startSession: jest.Mock } };
   let formHelper: { transitionForm: jest.Mock; writeUndoHistory: jest.Mock };
@@ -56,6 +62,7 @@ describe('PmuUndoRowFormsService', () => {
     session = {
       startTransaction: jest.fn(),
       commitTransaction: jest.fn().mockResolvedValue(undefined),
+      inTransaction: jest.fn().mockReturnValue(true),
       abortTransaction: jest.fn().mockResolvedValue(undefined),
       endSession: jest.fn().mockResolvedValue(undefined),
     };

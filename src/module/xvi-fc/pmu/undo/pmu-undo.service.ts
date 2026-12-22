@@ -29,7 +29,7 @@ import {
 } from 'src/schemas/xvi-fc/state/sfc-status-history.schema';
 import { PmuUndoRowFormsService } from './pmu-undo-rows.service';
 import type { PmuUndoDto } from './pmu-undo.dto';
-import { runInTransaction } from './run-in-transaction';
+import { runInTransaction } from 'src/module/xvi-fc/common/utils/run-in-transaction';
 
 export interface PmuUndoResult {
   currentFormStatus: number;
@@ -152,7 +152,7 @@ export class PmuUndoService {
     const fromStatus = form.currentFormStatus;
     const toStatus = FORM_STATUS.UNDER_REVIEW_BY_PMU;
 
-    await runInTransaction(cfg.formModel, async (session) => {
+    await runInTransaction(cfg.formModel.db, async (session) => {
       await this.eligibility.touchClaimUndoGuard(form.state, form.year, session);
       await this.eligibility.assertNoClaimLetterLocks(form.state, form.year, session);
       await this.eligibility.assertPmuDecision({ type: cfg.type, id: form._id }, fromStatus, session);

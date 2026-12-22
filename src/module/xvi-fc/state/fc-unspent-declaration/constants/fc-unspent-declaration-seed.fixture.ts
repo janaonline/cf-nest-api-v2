@@ -149,7 +149,7 @@ export function loadFcUnspentSeedDocument(): {
         label: 'Previous FC Unspent Balance',
         validations: [
           { name: 'required', validator: null, message: 'Previous FC unspent balance is required.' },
-          { name: 'min', validator: 1, message: 'Previous FC unspent balance must be at least ₹1.' },
+          { name: 'min', validator: 0, message: 'Previous FC unspent balance cannot be negative.' },
           {
             name: 'max',
             validator: 10000000000,

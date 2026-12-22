@@ -3,8 +3,23 @@ import { FORM_STATUS } from 'src/common/constants/form-status.constants';
 import {
   assertFreshFormStatus,
   isMongoDuplicateKeyError,
+  isMongoWriteConflict,
   throwXviFcConflictError,
 } from './xvi-fc-concurrent-write.util';
+
+describe('isMongoWriteConflict', () => {
+  it('matches a WriteConflict code or a TransientTransactionError label (array or Set)', () => {
+    expect(isMongoWriteConflict({ code: 112 })).toBe(true);
+    expect(isMongoWriteConflict({ errorLabels: ['TransientTransactionError'] })).toBe(true);
+    expect(isMongoWriteConflict({ errorLabels: new Set(['TransientTransactionError']) })).toBe(true);
+  });
+
+  it('ignores anything else', () => {
+    expect(isMongoWriteConflict({ code: 11000 })).toBe(false);
+    expect(isMongoWriteConflict(new Error('boom'))).toBe(false);
+    expect(isMongoWriteConflict(null)).toBe(false);
+  });
+});
 
 describe('isMongoDuplicateKeyError', () => {
   it('returns true for a MongoDB E11000 error', () => {

@@ -102,3 +102,40 @@ export const MOHUA_CLAIM_LETTERS_ULB_STATUS = {
 
 export const MOHUA_CLAIM_LETTER_ULBS_DEFAULT_LIMIT = 20;
 export const MOHUA_CLAIM_LETTER_ULBS_MAX_LIMIT = 100;
+
+/** ULB Eligibility page: 10 rows a page. Only the condition check is cached; batches are read live. */
+export const MOHUA_ULB_ELIGIBILITY_DEFAULT_LIMIT = 10;
+export const MOHUA_ULB_ELIGIBILITY_MAX_LIMIT = 50;
+export const MOHUA_ULB_ELIGIBILITY_CACHE_TTL_SECONDS = 15 * 60;
+/** The clear counter's expiry after its last bump; must stay far longer than any build. */
+export const MOHUA_ULB_ELIGIBILITY_GENERATION_TTL_SECONDS = 24 * 60 * 60;
+/** Refresh rebuilds only a cached check older than this, so repeated clicks don't re-run the whole State. */
+export const MOHUA_ULB_ELIGIBILITY_REFRESH_FLOOR_SECONDS = 60;
+
+/** The page's three buckets, in display order; together they cover every ULB once. */
+export const MOHUA_ULB_ELIGIBILITY_FILTERS = ['ELIGIBLE', 'EXEMPTION', 'INELIGIBLE'] as const;
+export type MohuaUlbEligibilityBucket = (typeof MOHUA_ULB_ELIGIBILITY_FILTERS)[number];
+
+/** Exemption request statuses the Exemption bucket covers: requested (5), returned (6), approved (7). */
+export const MOHUA_ULB_ELIGIBILITY_EXEMPTION_STATUSES: number[] = [
+  FORM_STATUS.UNDER_REVIEW_BY_MOHUA,
+  FORM_STATUS.RETURNED_BY_MOHUA,
+  FORM_STATUS.SUBMISSION_ACKNOWLEDGED_BY_MOHUA,
+];
+
+/** The `batch` filter value for ULBs held by no letter. */
+export const MOHUA_ULB_ELIGIBILITY_NOT_IN_LETTER = 'NONE';
+
+/** The failed-condition key for a ULB with no devolution allocation (the others are criterion types). */
+export const MOHUA_ULB_ELIGIBILITY_NO_ALLOCATION = 'NO_ALLOCATION';
+export const MOHUA_ULB_ELIGIBILITY_NO_ALLOCATION_LABEL = 'No ULB-wise allocation';
+
+/** Statuses of a letter that holds ULB locks: draft (2), under SO review (15), under MoHUA review (5), acknowledged (7). */
+export const MOHUA_ULB_ELIGIBILITY_LETTER_STATUSES: number[] = [
+  FORM_STATUS.IN_PROGRESS,
+  FORM_STATUS.UNDER_REVIEW_BY_SO,
+  FORM_STATUS.UNDER_REVIEW_BY_MOHUA,
+  FORM_STATUS.SUBMISSION_ACKNOWLEDGED_BY_MOHUA,
+];
+
+export const MOHUA_ULB_ELIGIBILITY_DRAFT_LABEL = 'Draft';

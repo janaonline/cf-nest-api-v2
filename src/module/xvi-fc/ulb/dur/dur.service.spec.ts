@@ -1,4 +1,4 @@
-import { ForbiddenException } from '@nestjs/common';
+import { ConflictException, ForbiddenException } from '@nestjs/common';
 import { DurService } from './dur.service';
 import { FORM_STATUS } from 'src/common/constants/form-status.constants';
 import { Scope } from 'src/module/auth/enum/roles-xvi-fc.enum';
@@ -212,22 +212,15 @@ describe('DurService', () => {
       ...extra,
     });
     const savedCount = () =>
-      mockDurModel.updateOne.mock.calls.find(([filter]) => filter['documents.docId'] === 'tiedGrant')?.[1].$set[
-        'documents.$.passedReplacementsUsed'
-      ];
+      mockDurModel.updateOne.mock.calls.find(([filter]) => filter.documents?.$elemMatch?.docId === 'tiedGrant')?.[1]
+        .$set['documents.$.passedReplacementsUsed'];
 
-    it('counts uploading over a passed document against its replacement cap', async () => {
-      mockDurModel.findById.mockReturnValue(mockQuery(durWithPassedTied({}, 2)));
+    it('refuses to replace a passed document - it is locked once it passes', async () => {
+      mockDurModel.findById.mockReturnValue(mockQuery(durWithPassedTied({}, 0)));
 
-      await service.confirmUpload(dto as any, ulbUser, null, null);
-
-      expect(savedCount()).toBe(3);
-    });
-
-    it('refuses to replace a passed document a 4th time', async () => {
-      mockDurModel.findById.mockReturnValue(mockQuery(durWithPassedTied({}, 3)));
-
-      await expect(service.confirmUpload(dto as any, ulbUser, null, null)).rejects.toThrow(/replaced 3 times/);
+      await expect(service.confirmUpload(dto as any, ulbUser, null, null)).rejects.toThrow(
+        /passed validation and is locked/,
+      );
     });
 
     it('lets the ULB replace a passed document once the State returned the DUR, and resets the count', async () => {
@@ -246,6 +239,30 @@ describe('DurService', () => {
       await service.confirmUpload(dto as any, ulbUser, null, null);
 
       expect(savedCount()).toBe(0);
+    });
+
+    it('writes the slot only while it is unchanged since the checks (compare-and-set)', async () => {
+      await service.confirmUpload(dto as any, ulbUser, null, null);
+
+      expect(mockDurModel.updateOne).toHaveBeenCalledWith(
+        {
+          _id: durId,
+          documents: { $elemMatch: { docId: 'tiedGrant', 'currentUpload.uploadId': null, processingStatus: null } },
+        },
+        expect.anything(),
+      );
+    });
+
+    it('returns 409 and writes no history or job when the slot changed meanwhile (e.g. validation passed it)', async () => {
+      mockDurModel.updateOne.mockImplementation((filter: Record<string, any>) =>
+        Promise.resolve({ modifiedCount: filter.documents?.$elemMatch ? 0 : 1 }),
+      );
+
+      const result = service.confirmUpload(dto as any, ulbUser, null, null);
+      await expect(result).rejects.toBeInstanceOf(ConflictException);
+      await expect(result).rejects.toThrow(/changed while your request was being processed/);
+      expect(mockUploadHistoryModel.create).not.toHaveBeenCalled();
+      expect(mockDurQueue.add).not.toHaveBeenCalled();
     });
   });
 
@@ -279,11 +296,20 @@ describe('DurService', () => {
       mockDurModel.findById.mockReturnValue(mockQuery(durWithUpload));
     });
 
-    it('updates both the document slot and the matching upload-history row in parallel', async () => {
+    it('updates the current upload slot (compare-and-set) and its upload-history row', async () => {
       await service.retryUpload(durId, 'tiedGrant' as any, ulbUser);
 
       expect(mockDurModel.updateOne).toHaveBeenCalledWith(
-        { _id: durId, 'documents.docId': 'tiedGrant' },
+        {
+          _id: durId,
+          documents: {
+            $elemMatch: {
+              docId: 'tiedGrant',
+              'currentUpload.uploadId': 'upload-1',
+              processingStatus: { $ne: 'PASSED' },
+            },
+          },
+        },
         expect.objectContaining({ $set: expect.objectContaining({ 'documents.$.processingStatus': 'PROCESSING' }) }),
       );
       expect(mockUploadHistoryModel.updateOne).toHaveBeenCalledWith(
@@ -299,7 +325,16 @@ describe('DurService', () => {
       await service.retryUpload(durId, 'tiedGrant' as any, ulbUser);
 
       expect(mockDurModel.updateOne).toHaveBeenCalledWith(
-        { _id: durId, 'documents.docId': 'tiedGrant' },
+        {
+          _id: durId,
+          documents: {
+            $elemMatch: {
+              docId: 'tiedGrant',
+              'currentUpload.uploadId': 'upload-1',
+              processingStatus: { $ne: 'PASSED' },
+            },
+          },
+        },
         expect.objectContaining({
           $set: expect.objectContaining({
             'documents.$.currentUpload.ocrInfo.validationStatus': null,
@@ -315,6 +350,14 @@ describe('DurService', () => {
           $set: expect.objectContaining({ 'ocrInfo.validationStatus': null, 'ocrInfo.isManualReviewRequested': false }),
         }),
       );
+    });
+
+    it('returns 409 and leaves history and the queue alone when the slot changed meanwhile', async () => {
+      mockDurModel.updateOne.mockResolvedValue({ modifiedCount: 0 });
+
+      await expect(service.retryUpload(durId, 'tiedGrant' as any, ulbUser)).rejects.toBeInstanceOf(ConflictException);
+      expect(mockUploadHistoryModel.updateOne).not.toHaveBeenCalled();
+      expect(mockDurQueue.add).not.toHaveBeenCalled();
     });
 
     it('refuses to retry a document that already passed', async () => {

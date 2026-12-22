@@ -12,9 +12,9 @@ import { FORM_STATUS } from 'src/common/constants/form-status.constants';
 import type { FieldConfig } from 'src/module/xvi-fc/common/types/field-config.type';
 import { assertStateAccess } from 'src/module/xvi-fc/common/utils/xvi-fc-state-access.util';
 import {
+  amountToIndianWords,
   formatHalfRupeesInLakh,
   formatRupeesInLakh,
-  rupeesToIndianWords,
 } from 'src/module/xvi-fc/common/utils/xvi-fc-amount-format.util';
 import { ClaimLetterBatch, ClaimLetterBatchDocument } from 'src/schemas/xvi-fc/state/claim-letter-batch.schema';
 import {
@@ -479,8 +479,9 @@ export class ClaimLetterDocumentService {
     ];
   }
 
-  /** Whole unspent rupees per ULB from the State's FC Unspent declaration; no form = empty map. */
-  private async resolveUnspentAmounts(state: Types.ObjectId, year: Types.ObjectId): Promise<Map<string, number>> {
+  /** Whole unspent rupees per ULB from the State's FC Unspent declaration; no form = empty map. MoHUA's ULB
+   *  Eligibility page reuses it. */
+  async resolveUnspentAmounts(state: Types.ObjectId, year: Types.ObjectId): Promise<Map<string, number>> {
     const form = await this.unspentFormModel
       .findOne({ state, year, formType: FC_UNSPENT_STATE_FORM_TYPE, isDeleted: false })
       .select('_id')
@@ -531,7 +532,18 @@ export class ClaimLetterDocumentService {
     const slot = (key: ClaimLetterDetailKey, opts?: { bold?: boolean; lead?: string }) =>
       slotRun(key, value(key), CLAIM_LETTER_DETAIL_PLACEHOLDERS[key], opts);
 
-    const annexureMeta: ClaimLetterAnnexure = { title: 'Annexure', columns: annexure.columns, lists: annexure.lists };
+    const annexureMeta: ClaimLetterAnnexure = {
+      title: 'Annexure',
+      // Like the page 1 note: this copy's lists are a snapshot, so say when they were generated.
+      note: para([
+        t(
+          `The Lists of Eligible and Ineligible ULBs were generated on ${annexure.asOn}. ` +
+            "A ULB's eligibility may have changed since.",
+        ),
+      ]),
+      columns: annexure.columns,
+      lists: annexure.lists,
+    };
     return {
       refNo: annexure.refNo,
       stateName: annexure.stateName,
@@ -663,7 +675,7 @@ export class ClaimLetterDocumentService {
         para(
           [
             t('The State Government hereby claims the release of '),
-            b(`₹${amountLakh} lakh (Rupees ${rupeesToIndianWords(annexure.totalClaim)} only)`),
+            b(`₹${amountLakh} lakh (Rupees ${amountToIndianWords(annexure.totalClaim)} only)`),
             t(
               ` towards basic grant (tied and untied) for the ${instalmentWord} instalment of FY ${fy}. The details of ` +
                 'the claim, including the amount claimed and the relevant compliance particulars, are furnished in the ' +

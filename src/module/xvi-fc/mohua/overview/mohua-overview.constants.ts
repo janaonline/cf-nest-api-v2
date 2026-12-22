@@ -56,7 +56,7 @@ export const MOHUA_OVERVIEW_ULB_SUBMITTED_STATUSES: ReadonlySet<number> = new Se
 /**
  * SLB has no State review step: a ULB's final submit goes straight to APPROVED_BY_STATE (8), so 8 is
  * what "submitted" means for it, and so is anything after it once a claim letter moves it on (5, 7).
- * Exempt (12) still counts. Other statuses, e.g. a draft, do not.
+ * Exempt (12) still counts. Other statuses, e.g. a draft or a Portal Admin return (4), do not.
  */
 export const MOHUA_OVERVIEW_SLB_SUBMITTED_STATUSES: ReadonlySet<number> = new Set<FormStatusType>([
   FORM_STATUS.APPROVED_BY_STATE,
@@ -104,7 +104,7 @@ export const MOHUA_OVERVIEW_STAGE = {
 export const MOHUA_OVERVIEW_FORMS = [
   { key: 'SFC_STATUS', label: 'SFC Status' },
   { key: 'ELECTED_BODIES', label: 'Elected Bodies' },
-  { key: 'DEVOLUTION', label: 'Devolution' },
+  { key: 'DEVOLUTION', label: 'ULB-wise Allocation' },
   { key: 'FC_UNSPENT', label: 'FC Unspent Disclosure' },
   { key: 'GTC', label: 'Grant Transfer Certificate' },
 ] as const;

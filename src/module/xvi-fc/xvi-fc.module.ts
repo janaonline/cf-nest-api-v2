@@ -7,6 +7,7 @@ import { AnnualAccountsModule } from './ulb/annual_accounts/annual_accounts.modu
 import { DurModule } from './ulb/dur/dur.module';
 import { SfcStatusModule } from './state/sfc-status/sfc-status.module';
 import { GtcModule } from './state/gtc/gtc.module';
+import { StateProfileModule } from './state/state-profile/state-profile.module';
 import { ElectedUrbanLocalBodiesModule } from './state/elected-urban-local-bodies/elected-urban-local-bodies.module';
 import { GrantAllocation, GrantAllocationSchema } from '../../schemas/xvi-fc/grant-allocation.schema';
 import { State, StateSchema } from '../../schemas/state.schema';
@@ -78,6 +79,8 @@ import { UlbEligibilityModule } from '../ulb-eligibility/ulb-eligibility.module'
 import { RemindersModule } from './common/reminders/reminders.module';
 import { XviFcCommonModule } from './common/xvi-fc-common.module';
 import { StateFormHistoryModule } from './common/form-history/state-form-history.module';
+import { AdminFormActionsModule } from './admin/form-actions/admin-form-actions.module';
+import { AdminWorkflowModule } from './common/admin-workflow/admin-workflow.module';
 
 @Module({
   imports: [
@@ -106,6 +109,7 @@ import { StateFormHistoryModule } from './common/form-history/state-form-history
     DurModule,
     SfcStatusModule,
     GtcModule,
+    StateProfileModule,
     forwardRef(() => ElectedUrbanLocalBodiesModule),
     SideMenuModule,
     FormJsonModule,
@@ -135,6 +139,8 @@ import { StateFormHistoryModule } from './common/form-history/state-form-history
     RemindersModule,
     XviFcCommonModule,
     StateFormHistoryModule,
+    AdminFormActionsModule,
+    AdminWorkflowModule,
   ],
   controllers: [XviFcController],
   providers: [XviFcService, UlbStateConditionsService, XviFcCacheService, XviFcCacheInterceptor, AdminActionPinService],

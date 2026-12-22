@@ -15,7 +15,8 @@ edit changes content, not workflow position.
 A history row (`ClaimLetterHistoryService.recordTransition`) is written **only** for these, in V1:
 - Draft creation (`null` → `IN_PROGRESS`, in `ClaimLetterAssemblyService.createDraftRaw`).
 - Submit (`IN_PROGRESS` → `UNDER_REVIEW_BY_SO`, 15, in `ClaimLetterSubmitService.submit`). Its row also
-  records `submittedFiles`: the signed letter as uploaded and the final claim letter (`finalClaimPdf`).
+  records `submittedFiles`: the signed letter as uploaded and the final claim letter (`finalClaimPdf`), and, for a
+  last letter submitted with ULBs left out, `ulbsLeftOut` (ADR 0010).
 - The MoHUA Section Officer's approve (`UNDER_REVIEW_BY_SO` → `UNDER_REVIEW_BY_MOHUA`, 15 → 5) and return
   (15 → `RETURNED_BY_SO`, 16), in `mohua/claim-letters`. The return's row lists every reopened form, row
   and rejected exemption in `rejectedSourceRefs`. See ADR 0007.

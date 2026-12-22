@@ -1,7 +1,10 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { HydratedDocument, Schema as MongooseSchema, Types } from 'mongoose';
 import { FileInfo, FileInfoSchema } from 'src/schemas/common/file.schema';
-import { CLAIM_LETTER_MAX_LETTERS_LIMIT } from 'src/module/xvi-fc/state/claim-letter/constants/claim-letter.constants';
+import {
+  CLAIM_LETTER_BATCH_NUMBER_VALIDATE,
+  CLAIM_LETTER_MAX_LETTERS_LIMIT,
+} from 'src/module/xvi-fc/state/claim-letter/constants/claim-letter.constants';
 import {
   ClaimLetterFinalPdf,
   ClaimLetterFinalPdfSchema,
@@ -43,6 +46,11 @@ export class ClaimLetterRejectedSourceRef {
 
   @Prop({ type: String, required: true })
   remark!: string;
+
+  // The return rejected an exemption request for this form rather than reopening it. Frozen with the return, so the
+  // State's summary doesn't depend on the ULB's SO mark staying as it was; absent on rows written before it existed.
+  @Prop({ type: Boolean, default: undefined })
+  exemption?: boolean;
 }
 
 export const ClaimLetterRejectedSourceRefSchema = SchemaFactory.createForClass(ClaimLetterRejectedSourceRef);
@@ -81,7 +89,13 @@ export class ClaimLetterBatchHistory {
   @Prop({ type: Number, enum: [1, 2], required: true })
   installment!: ClaimLetterInstallment;
 
-  @Prop({ type: Number, min: 1, max: CLAIM_LETTER_MAX_LETTERS_LIMIT, required: true })
+  @Prop({
+    type: Number,
+    min: 1,
+    max: CLAIM_LETTER_MAX_LETTERS_LIMIT,
+    validate: CLAIM_LETTER_BATCH_NUMBER_VALIDATE,
+    required: true,
+  })
   batchNumber!: ClaimLetterBatchNumber;
 
   @Prop({ type: Number, required: true })
@@ -116,6 +130,11 @@ export class ClaimLetterBatchHistory {
   // Set only on the submit transition.
   @Prop({ type: ClaimLetterSubmittedFilesSchema, default: null })
   submittedFiles?: ClaimLetterSubmittedFiles | null;
+
+  // Submit only, with the last-letter rule off: the ULBs in no letter the State confirmed leaving out (ADR 0010).
+  // No default, so other rows don't carry an empty array.
+  @Prop({ type: [MongooseSchema.Types.ObjectId], ref: 'Ulb', default: undefined })
+  ulbsLeftOut?: Types.ObjectId[];
 
   @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'User', required: true })
   changedBy!: Types.ObjectId;

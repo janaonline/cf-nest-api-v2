@@ -68,6 +68,7 @@ describe('ClaimLetterAssemblyService', () => {
   let session: {
     startTransaction: jest.Mock;
     commitTransaction: jest.Mock;
+    inTransaction: jest.Mock;
     abortTransaction: jest.Mock;
     endSession: jest.Mock;
   };
@@ -182,6 +183,7 @@ describe('ClaimLetterAssemblyService', () => {
     session = {
       startTransaction: jest.fn(),
       commitTransaction: jest.fn().mockResolvedValue(undefined),
+      inTransaction: jest.fn().mockReturnValue(true),
       abortTransaction: jest.fn().mockResolvedValue(undefined),
       endSession: jest.fn().mockResolvedValue(undefined),
     };
@@ -1297,6 +1299,16 @@ describe('ClaimLetterAssemblyService', () => {
 
     await expect(service.createDraft(baseInput())).rejects.toThrow(ConflictException);
     expect(batchModel.deleteOne).toHaveBeenCalled();
+  });
+
+  it('aborts the build when a ULB stops being eligible before its lock went in (e.g. an admin SLB return)', async () => {
+    eligibilityService.resolveUlbLevelEligibility
+      .mockResolvedValueOnce({ perUlbEligible: new Map(), perCriterion: [] }) // used to build
+      .mockResolvedValueOnce({ perUlbEligible: new Map([[ulbAId.toString(), false]]), perCriterion: [] }); // revalidation
+
+    await expect(service.createDraft(baseInput())).rejects.toThrow('Eligibility changed during assembly');
+    expect(batchModel.deleteOne).toHaveBeenCalled();
+    expect(batchModel.findOneAndUpdate).not.toHaveBeenCalled();
   });
 
   it('aborts when the persisted child count does not match the requested selection (incomplete assembly)', async () => {

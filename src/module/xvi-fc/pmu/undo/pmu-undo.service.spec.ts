@@ -22,7 +22,13 @@ const pmuUser = { _id: new Types.ObjectId().toString(), scope: Scope.PMU } as un
 const stateUser = { _id: new Types.ObjectId().toString(), scope: Scope.STATE } as unknown as AuthUser;
 
 describe('PmuUndoService', () => {
-  let session: { startTransaction: jest.Mock; commitTransaction: jest.Mock; abortTransaction: jest.Mock; endSession: jest.Mock };
+  let session: {
+    startTransaction: jest.Mock;
+    commitTransaction: jest.Mock;
+    inTransaction: jest.Mock;
+    abortTransaction: jest.Mock;
+    endSession: jest.Mock;
+  };
   let sfcModel: { findOne: jest.Mock; findOneAndUpdate: jest.Mock; db: { startSession: jest.Mock } };
   let sfcHistory: { create: jest.Mock };
   let gtcModel: { findOne: jest.Mock; findOneAndUpdate: jest.Mock; db: { startSession: jest.Mock } };
@@ -41,6 +47,7 @@ describe('PmuUndoService', () => {
     session = {
       startTransaction: jest.fn(),
       commitTransaction: jest.fn().mockResolvedValue(undefined),
+      inTransaction: jest.fn().mockReturnValue(true),
       abortTransaction: jest.fn().mockResolvedValue(undefined),
       endSession: jest.fn().mockResolvedValue(undefined),
     };

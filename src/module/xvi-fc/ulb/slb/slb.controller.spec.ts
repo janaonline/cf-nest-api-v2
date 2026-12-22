@@ -56,10 +56,11 @@ describe('SlbController', () => {
     expect(service.saveDraft).toHaveBeenCalledWith(dto, user);
   });
 
-  it('finalSubmit delegates dto and user', () => {
+  it('finalSubmit delegates dto, user and the request (IP / user agent for the log)', () => {
     const dto: SaveSlbDto = { yearId: new Types.ObjectId().toString(), data: {} };
-    controller.finalSubmit(dto, user);
-    expect(service.finalSubmit).toHaveBeenCalledWith(dto, user);
+    const req = { headers: {} } as never;
+    controller.finalSubmit(dto, user, req);
+    expect(service.finalSubmit).toHaveBeenCalledWith(dto, user, req);
   });
 
   it('listUlbSubmissions delegates dto and user', () => {

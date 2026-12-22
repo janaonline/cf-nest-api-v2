@@ -54,15 +54,19 @@ describe('FcUnspentUlbRowInputDto', () => {
     expect(allMessages(errors).length).toBeGreaterThan(0);
   });
 
+  it('rejects a negative unspentAmount', async () => {
+    const errors = await validate(build({ unspentAmount: -5 }), PIPE_OPTIONS);
+    expect(allMessages(errors).length).toBeGreaterThan(0);
+  });
+
   it('rejects a decimal unspentAmount (whole Rupees only)', async () => {
     const errors = await validate(build({ unspentAmount: 1.5 }), PIPE_OPTIONS);
     expect(allMessages(errors).length).toBeGreaterThan(0);
   });
 
-  it('rejects a zero previousFcUnspentBalance (must be at least 1)', async () => {
-    const dto = build({ previousFcUnspentBalance: 0 });
-    const errors = await validate(dto, PIPE_OPTIONS);
-    expect(allMessages(errors).length).toBeGreaterThan(0);
+  // A listed ULB has a 14th FC balance by definition, but may have no previous FC balance.
+  it('accepts a zero previousFcUnspentBalance', async () => {
+    expect(await validate(build({ previousFcUnspentBalance: 0 }), PIPE_OPTIONS)).toHaveLength(0);
   });
 
   it('rejects a negative previousFcUnspentBalance', async () => {

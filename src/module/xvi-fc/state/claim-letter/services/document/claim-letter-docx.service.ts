@@ -151,6 +151,7 @@ export class ClaimLetterDocxService {
   private annexure(doc: ClaimLetterFullDocument): (Paragraph | Table)[] {
     const out: (Paragraph | Table)[] = [
       this.para({ runs: [{ text: doc.annexure.title }] }, { align: AlignmentType.RIGHT, after: 120 }),
+      this.para(doc.annexure.note, { after: 120 }),
     ];
     doc.annexure.lists.forEach((list, i) => {
       out.push(

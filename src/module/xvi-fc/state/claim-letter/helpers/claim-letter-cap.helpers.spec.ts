@@ -23,6 +23,11 @@ describe('claim letter cap helpers (ADR 0009)', () => {
     expect(firstFreeBatchNumber(new Set([1, 2, 3]), 4)).toBe(4);
   });
 
+  it('gives no place once open letters fill the cap, even after it is lowered below their numbers', () => {
+    expect(firstFreeBatchNumber(new Set([2, 3, 4]), 3)).toBeNull();
+    expect(firstFreeBatchNumber(new Set([3, 4]), 3)).toBe(1);
+  });
+
   describe('countOpenLetters', () => {
     it('counts every open letter, and the drafts other than this one', () => {
       const letters = [
@@ -33,6 +38,16 @@ describe('claim letter cap helpers (ADR 0009)', () => {
       ];
 
       expect(countOpenLetters(letters, 'this')).toEqual({ openLetterCount: 4, otherDraftCount: 1 });
+    });
+
+    it('counts a letter still being built as open, but not as a draft that could take a ULB', () => {
+      const letters = [
+        { _id: 'this', currentFormStatus: 2, assemblyStatus: 'READY' },
+        { _id: 'building', currentFormStatus: 2, assemblyStatus: 'BUILDING' },
+        { _id: 'b', currentFormStatus: 15, assemblyStatus: 'READY' },
+      ];
+
+      expect(countOpenLetters(letters, 'this')).toEqual({ openLetterCount: 3, otherDraftCount: 0 });
     });
   });
 

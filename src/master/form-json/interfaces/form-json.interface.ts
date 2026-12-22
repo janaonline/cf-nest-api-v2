@@ -11,6 +11,7 @@ export interface IFormJson {
   data?: FieldConfig[];
   meta?: Record<string, unknown>;
   claimEligibility?: ClaimEligibilityConfig | null;
+  adminWorkflow?: Record<string, unknown> | null;
   isActive: boolean;
   createdAt: Date;
   modifiedAt: Date;

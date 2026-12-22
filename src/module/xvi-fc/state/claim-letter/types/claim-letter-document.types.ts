@@ -71,6 +71,8 @@ export interface ClaimLetterListMeta {
 
 export interface ClaimLetterAnnexure {
   title: string;
+  /** Printed above the first list: when the lists were generated (the document's `asOn`). */
+  note: ClaimLetterParagraph;
   columns: ClaimLetterColumn[];
   lists: ClaimLetterListMeta[];
 }

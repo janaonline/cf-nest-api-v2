@@ -75,6 +75,16 @@ describe('ClaimLetterHistoryService', () => {
     expect(docs[0]['submittedFiles']).toBe(submittedFiles);
   });
 
+  it('stores the ULBs a submit left out only when there are some (ADR 0010)', async () => {
+    const ulbsLeftOut = [new Types.ObjectId()];
+    await service.recordTransitions([{ ...baseInput, ulbsLeftOut }, { ...baseInput, ulbsLeftOut: [] }, baseInput]);
+
+    const [docs] = historyModel.insertMany.mock.calls[0] as [Record<string, unknown>[]];
+    expect(docs[0]['ulbsLeftOut']).toBe(ulbsLeftOut);
+    expect(docs[1]).not.toHaveProperty('ulbsLeftOut');
+    expect(docs[2]).not.toHaveProperty('ulbsLeftOut');
+  });
+
   it('writes several transitions in one insert, and nothing for none', async () => {
     await service.recordTransitions([baseInput, { ...baseInput, claimLetter: new Types.ObjectId() }]);
     await service.recordTransitions([]);

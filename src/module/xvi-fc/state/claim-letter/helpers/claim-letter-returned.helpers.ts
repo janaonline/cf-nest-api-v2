@@ -2,7 +2,11 @@ import type { Types } from 'mongoose';
 import { FORM_STATUS } from 'src/common/constants/form-status.constants';
 import type { EligibilityEvaluationResult } from 'src/module/xvi-fc/common/types/claim-eligibility.type';
 import type { ClaimLetterRejectedSourceRef } from 'src/schemas/xvi-fc/state/claim-letter-batch-history.schema';
-import { CLAIM_LETTER_FORM_NAMES } from '../constants/claim-letter.constants';
+import {
+  CLAIM_LETTER_EXEMPTION_REJECT_DEFAULT_REMARK,
+  CLAIM_LETTER_FORM_NAMES,
+  CLAIM_LETTER_RETURN_DEFAULT_REMARK,
+} from '../constants/claim-letter.constants';
 import type { ClaimLetterReturnSummary } from '../types/claim-letter.types';
 
 /**
@@ -79,7 +83,8 @@ export function failingStateFormNames(sources: readonly EligibilityEvaluationRes
   return sources.filter((s) => s.result === 'FAILED').map((s) => s.displayLabel ?? s.formType);
 }
 
-/** A returned claim ULB row, as `getDetail` reads it for the return summary. */
+/** A returned ULB's claim row, as `getDetail` reads it for the return summary: its name, and its SO mark for history
+ *  rows written before the return froze the mark onto its refs. */
 export interface ReturnedClaimUlbRow {
   ulbId: Types.ObjectId;
   ulbSnapshot?: { name?: string | null } | null;
@@ -88,18 +93,25 @@ export interface ReturnedClaimUlbRow {
 
 const formLabel = (formId: number) => CLAIM_LETTER_FORM_NAMES[formId] ?? `Form ${formId}`;
 
+/** What the writers store when the SO gave no remark, read here as no remark. */
+const PLACEHOLDER_REMARKS = new Set([CLAIM_LETTER_RETURN_DEFAULT_REMARK, CLAIM_LETTER_EXEMPTION_REJECT_DEFAULT_REMARK]);
+
 /**
  * What a return reopened, from its history refs: a ref without a ULB is a State form, one with a row is that State
  * form's row for one ULB, and one with a ULB but no row is the ULB's own form, or its exemption when the SO rejected
- * that exemption. Each ULB's name and remark come from its claim row.
+ * that exemption. The refs carry what the return decided (the exemption flag and the remark), so a mark changed in
+ * the same moment as the return can't alter the summary; a history row from before that falls back to the ULB's
+ * mark. Each ULB's name comes from its claim row.
  */
 export function buildReturnSummary(
-  refs: readonly Pick<ClaimLetterRejectedSourceRef, 'formId' | 'ulbId' | 'rowDocumentId'>[],
-  returnedRows: readonly ReturnedClaimUlbRow[],
+  refs: readonly (Pick<ClaimLetterRejectedSourceRef, 'formId' | 'ulbId' | 'rowDocumentId'> &
+    Partial<Pick<ClaimLetterRejectedSourceRef, 'remark' | 'exemption'>>)[],
+  ulbRows: readonly ReturnedClaimUlbRow[],
 ): ClaimLetterReturnSummary {
-  const rowByUlb = new Map(returnedRows.map((row) => [String(row.ulbId), row]));
+  const rowByUlb = new Map(ulbRows.map((row) => [String(row.ulbId), row]));
   const rowCountByForm = new Map<number, number>();
   const itemsByUlb = new Map<string, string[]>();
+  const remarkByUlb = new Map<string, string>();
   const stateFormIds = new Set<number>();
 
   for (const ref of refs) {
@@ -110,11 +122,15 @@ export function buildReturnSummary(
     if (ref.rowDocumentId) rowCountByForm.set(ref.formId, (rowCountByForm.get(ref.formId) ?? 0) + 1);
     const ulbId = String(ref.ulbId);
     const exemption =
-      !ref.rowDocumentId && !!rowByUlb.get(ulbId)?.soDecision?.rejectExemptionFormIds?.includes(ref.formId);
+      ref.exemption ??
+      (!ref.rowDocumentId && !!rowByUlb.get(ulbId)?.soDecision?.rejectExemptionFormIds?.includes(ref.formId));
     const item = `${formLabel(ref.formId)}${exemption ? ' exemption' : ''}`;
     const items = itemsByUlb.get(ulbId) ?? [];
     if (!items.includes(item)) items.push(item);
     itemsByUlb.set(ulbId, items);
+    if (ref.remark && !PLACEHOLDER_REMARKS.has(ref.remark) && !remarkByUlb.has(ulbId)) {
+      remarkByUlb.set(ulbId, ref.remark);
+    }
   }
 
   return {
@@ -126,7 +142,8 @@ export function buildReturnSummary(
     ulbs: [...itemsByUlb]
       .map(([ulbId, items]) => {
         const row = rowByUlb.get(ulbId);
-        return { ulbId, ulbName: row?.ulbSnapshot?.name ?? 'ULB', items, remark: row?.soDecision?.remark ?? null };
+        const remark = remarkByUlb.get(ulbId) ?? row?.soDecision?.remark ?? null;
+        return { ulbId, ulbName: row?.ulbSnapshot?.name ?? 'ULB', items, remark };
       })
       .sort((a, b) => a.ulbName.localeCompare(b.ulbName)),
   };

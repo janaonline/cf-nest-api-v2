@@ -1,4 +1,4 @@
-import { ForbiddenException, Injectable } from '@nestjs/common';
+import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { FilterQuery, Model, Types } from 'mongoose';
 import { RedisService } from 'src/core/services/redis/redis.service';
@@ -25,6 +25,8 @@ import { UlbType, UlbTypeDocument } from 'src/schemas/ulb-type.schema';
  */
 @Injectable()
 export class UlbEligibilityService {
+  private readonly logger = new Logger(UlbEligibilityService.name);
+
   constructor(
     @InjectModel(UlbType.name) private readonly ulbTypeModel: Model<UlbTypeDocument>,
     @InjectModel(Ulb.name) private readonly ulbModel: Model<UlbDocument>,
@@ -35,17 +37,30 @@ export class UlbEligibilityService {
     return `ulb-eligibility:ineligible-ulb-type-ids:${grantCycle}`;
   }
 
-  /** Cached set of `UlbType._id`s excluded from `grantCycle`. */
+  /** Cached set of `UlbType._id`s excluded from `grantCycle`. Redis is only a cache here: a failed read or write is
+   *  logged and the answer comes from MongoDB, so a Redis outage doesn't block login or the pages that list ULBs. */
   async getIneligibleUlbTypeIds(grantCycle: string): Promise<Types.ObjectId[]> {
     const key = this.cacheKey(grantCycle);
-    const cached = await this.redisService.get(key);
-    if (cached) return (JSON.parse(cached) as string[]).map((id) => new Types.ObjectId(id));
+    let redisUp = true;
+    try {
+      const cached = await this.redisService.get(key);
+      if (cached) return (JSON.parse(cached) as string[]).map((id) => new Types.ObjectId(id));
+    } catch (error) {
+      redisUp = false;
+      this.logger.warn(`Ineligible ULB type cache read failed for ${grantCycle}: ${(error as Error).message}`);
+    }
 
     const docs = await this.ulbTypeModel.find({ ineligibleForGrantCycles: grantCycle }).select('_id').lean().exec();
     const ids = docs.map((d) => d._id);
-    // No ttl passed — RedisService.set() then issues a plain SET with no expiry, so this key lives
-    // until invalidate() explicitly deletes it.
-    await this.redisService.set(key, ids.map(String));
+    if (redisUp) {
+      try {
+        // No ttl passed — RedisService.set() then issues a plain SET with no expiry, so this key lives
+        // until invalidate() explicitly deletes it.
+        await this.redisService.set(key, ids.map(String));
+      } catch (error) {
+        this.logger.warn(`Ineligible ULB type cache write failed for ${grantCycle}: ${(error as Error).message}`);
+      }
+    }
     return ids;
   }
 

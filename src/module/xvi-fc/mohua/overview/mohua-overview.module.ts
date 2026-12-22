@@ -43,6 +43,7 @@ import { MohuaUlbFormsController } from './mohua-ulb-forms.controller';
 import { MohuaUlbFormsService } from './mohua-ulb-forms.service';
 import { MohuaOverviewService } from './mohua-overview.service';
 import { MohuaOverviewUlbProgressService } from './mohua-overview-ulb-progress.service';
+import { AdminWorkflowModule } from '../../common/admin-workflow/admin-workflow.module';
 
 /** MoHUA-side cross-state overview — read-only, decoupled from the State-side form modules. */
 @Module({
@@ -65,6 +66,7 @@ import { MohuaOverviewUlbProgressService } from './mohua-overview-ulb-progress.s
       { name: XviFcBankAccount.name, schema: XviFcBankAccountSchema },
     ]),
     XviFcCommonModule,
+    AdminWorkflowModule,
   ],
   controllers: [MohuaOverviewController, MohuaStateDetailController, MohuaUlbFormsController],
   providers: [
