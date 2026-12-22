@@ -54,6 +54,23 @@ export class AfsDigitizationV3Controller {
     return this.digitizationV3Service.listStandardization(body);
   }
 
+  /**
+   * Link to one file of a standardization row, found by the row's `id`: `kind` is pdf, excel, afsPdf or afsExcel.
+   * Answers 404 when that file does not exist.
+   */
+  @Get('standardization/:id/files/:docType/:kind')
+  async standardizationFile(
+    @Param('id') id: string,
+    @Param('docType') docType: string,
+    @Param('kind') kind: string,
+    @Query('auditType') auditType: string,
+  ) {
+    return {
+      success: true,
+      data: await this.digitizationV3Service.getStandardizationFileUrl(id, docType, kind, auditType),
+    };
+  }
+
   /** Plain paginated `afs_xl_files` list with multi-select year / doc type filters. */
   @Post('files')
   @HttpCode(HttpStatus.OK)

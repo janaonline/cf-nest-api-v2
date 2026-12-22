@@ -1,6 +1,13 @@
 import { randomBytes } from 'crypto';
 import { InjectQueue } from '@nestjs/bullmq';
-import { BadRequestException, Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  NotFoundException,
+  OnModuleDestroy,
+  OnModuleInit,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Queue } from 'bullmq';
@@ -10,7 +17,7 @@ import { AFS_DIGITIZATION_V3_QUEUE } from 'src/core/constants/queues';
 import { FileTokenService } from 'src/core/file-token/file-token.service';
 import { AfsExcelFile, AfsExcelFileDocument } from 'src/schemas/afs/afs-excel-file.schema';
 import { AfsMetric, AfsMetricDocument } from 'src/schemas/afs/afs-metrics.schema';
-import { DigitizationStatuses, DigitizationV3ErrorTypes, DigitizationV3Statuses } from 'src/schemas/afs/enums';
+import { AuditType, DigitizationStatuses, DigitizationV3ErrorTypes, DigitizationV3Statuses } from 'src/schemas/afs/enums';
 import { QueueStatus } from 'src/schemas/queue.schema';
 import { AnnualAccountData, AnnualAccountDataDocument } from 'src/schemas/annual-account-data.schema';
 import { State, StateDocument } from 'src/schemas/state.schema';
@@ -63,27 +70,33 @@ interface UlbRow {
 /** The statements standardization needs, in display order */
 const STANDARDIZATION_DOC_TYPES = ['bal_sheet', 'bal_sheet_schedules', 'inc_exp', 'inc_exp_schedules'] as const;
 
+/** The files of a standardization row that `getStandardizationFileUrl` can fetch */
+const STANDARDIZATION_FILE_KINDS = ['pdf', 'excel', 'afsPdf', 'afsExcel'] as const;
+
+/** Which files exist for one statement; the files themselves are fetched by id, not linked from the list */
 interface StandardizationDocument {
   status: DigitizationV3Statuses;
-  hasPdf: boolean;
   isDuplicate: boolean;
   digitizedAt: Date | null;
   error: string | null;
-  /** The ULB's own PDF: key in our bucket and a signed link; null when there is none */
+  /** The ULB's own PDF */
+  hasPdf: boolean;
+  /** The digitized Excel (only once digitized) */
+  hasExcel: boolean;
+  /** The PDF an admin uploaded for this statement, and its digitized Excel */
+  hasAfsPdf: boolean;
+  hasAfsExcel: boolean;
+  /** Keys in our bucket of the files above (not links: open them through the fetch-by-id endpoint); null when absent */
   pdfUrl: string | null;
-  pdfUrlSigned: string | null;
-  /** The digitized Excel (only once digitized): key in our bucket and a signed link */
   excelUrl: string | null;
-  excelUrlSigned: string | null;
-  /** The PDF an admin uploaded for this statement, and its digitized Excel; null until uploaded / digitized */
   afsPdfUrl: string | null;
-  afsPdfUrlSigned: string | null;
   afsExcelUrl: string | null;
-  afsExcelUrlSigned: string | null;
 }
 
 /** One ULB for the chosen year and audit type, with the state of each of its four statements */
 interface StandardizationRow {
+  /** Annual account id: with a statement and a file kind it fetches a file. Null when the ULB has no annual account */
+  id: Types.ObjectId | null;
   ulb: Types.ObjectId;
   ulbName: string;
   ulbCode?: string;
@@ -383,8 +396,6 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
     );
 
     const byUlb = new Map<string, StandardizationRow>();
-    const sign = (url: string | null | undefined) =>
-      url ? this.fileTokenService.signFileUrl(url, 'attachment') : null;
 
     selections.forEach(({ rows, records, afsPdfs, afsRecords }, i) => {
       const docType = STANDARDIZATION_DOC_TYPES[i];
@@ -393,6 +404,7 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
         let entry = byUlb.get(key);
         if (!entry) {
           const created: StandardizationRow = {
+            id: null,
             ulb: row.ulb,
             ulbName: row.ulbName,
             ulbCode: row.ulbCode,
@@ -406,27 +418,29 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
           byUlb.set(key, created);
           entry = created;
         }
+        // The annual account is shared by every statement of the ULB; the first one found names the row
+        entry.id ??= row._id;
         const record = records.get(key);
-        const afsPdf = afsPdfs.get(key);
         const afsRecord = afsRecords.get(key);
         // An Excel is only offered for a file that is digitized (same rule as the digitization list)
-        const excelUrl = this.displayStatus(record) === DigitizationV3Statuses.DIGITIZED ? record?.excelUrl : undefined;
+        const excelUrl =
+          this.displayStatus(record) === DigitizationV3Statuses.DIGITIZED ? (record?.excelUrl ?? null) : null;
         const afsExcelUrl =
-          this.displayStatus(afsRecord) === DigitizationV3Statuses.DIGITIZED ? afsRecord?.excelUrl : undefined;
+          this.displayStatus(afsRecord) === DigitizationV3Statuses.DIGITIZED ? (afsRecord?.excelUrl ?? null) : null;
+        const afsPdfUrl = afsPdfs.get(key)?.pdfUrl ?? null;
         entry.documents[docType] = {
           status: this.displayStatus(record),
-          hasPdf: !!row.pdfUrl,
           isDuplicate: row.isDuplicate,
           digitizedAt: record?.digitizedAt ?? null,
           error: record?.error ?? null,
-          pdfUrl: row.pdfUrl,
-          pdfUrlSigned: sign(row.pdfUrl),
-          excelUrl: excelUrl ?? null,
-          excelUrlSigned: sign(excelUrl),
-          afsPdfUrl: afsPdf?.pdfUrl ?? null,
-          afsPdfUrlSigned: sign(afsPdf?.pdfUrl),
-          afsExcelUrl: afsExcelUrl ?? null,
-          afsExcelUrlSigned: sign(afsExcelUrl),
+          hasPdf: !!row.pdfUrl,
+          hasExcel: !!excelUrl,
+          hasAfsPdf: !!afsPdfUrl,
+          hasAfsExcel: !!afsExcelUrl,
+          pdfUrl: row.pdfUrl || null,
+          excelUrl,
+          afsPdfUrl,
+          afsExcelUrl,
         };
       }
     });
@@ -440,18 +454,17 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
       for (const docType of STANDARDIZATION_DOC_TYPES) {
         entry.documents[docType] ??= {
           status: DigitizationV3Statuses.NOT_DIGITIZED,
-          hasPdf: false,
           isDuplicate: false,
           digitizedAt: null,
           error: null,
+          hasPdf: false,
+          hasExcel: false,
+          hasAfsPdf: false,
+          hasAfsExcel: false,
           pdfUrl: null,
-          pdfUrlSigned: null,
           excelUrl: null,
-          excelUrlSigned: null,
           afsPdfUrl: null,
-          afsPdfUrlSigned: null,
           afsExcelUrl: null,
-          afsExcelUrlSigned: null,
         };
       }
     }
@@ -466,6 +479,50 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
       // Counts for the whole selection, ignoring the eligibility filter
       metrics: { total: all.length, eligible: eligibleCount, notEligible: all.length - eligibleCount },
     };
+  }
+
+  /**
+   * Link to one file of a standardization row, found by the row's annual account `id`. The list only says which files
+   * exist; the signed link is made here, when someone opens the file, so the list stays light.
+   */
+  async getStandardizationFileUrl(id: string, docType: string, kind: string, auditType: string) {
+    if (!Types.ObjectId.isValid(id)) throw new BadRequestException('id must be a valid id');
+    if (!(STANDARDIZATION_DOC_TYPES as readonly string[]).includes(docType)) {
+      throw new BadRequestException(`docType must be one of: ${STANDARDIZATION_DOC_TYPES.join(', ')}`);
+    }
+    if (!Object.values(AuditType).includes(auditType as AuditType)) {
+      throw new BadRequestException(`auditType must be one of: ${Object.values(AuditType).join(', ')}`);
+    }
+    if (!STANDARDIZATION_FILE_KINDS.includes(kind as (typeof STANDARDIZATION_FILE_KINDS)[number])) {
+      throw new BadRequestException(`kind must be one of: ${STANDARDIZATION_FILE_KINDS.join(', ')}`);
+    }
+
+    // docType and auditType are validated above, so they are safe to use in a field path
+    const pdfPath = `${auditType}.provisional_data.${docType}.pdf.url`;
+    const account: any = await this.annualAccountModel
+      .findById(id, { ulb: 1, [`${auditType}.year`]: 1, [pdfPath]: 1 })
+      .lean()
+      .exec();
+    if (!account) throw new NotFoundException('Annual account not found');
+
+    let key: string | undefined;
+    if (kind === 'pdf') {
+      key = account[auditType]?.provisional_data?.[docType]?.pdf?.url;
+    } else {
+      const record = await this.afsExcelFileModel
+        .findOne(
+          { ulb: account.ulb, year: account[auditType]?.year, auditType, docType },
+          { 'ulbFile.excelUrl': 1, 'afsFile.pdfUrl': 1, 'afsFile.excelUrl': 1 },
+        )
+        .lean()
+        .exec();
+      key = { excel: record?.ulbFile?.excelUrl, afsPdf: record?.afsFile?.pdfUrl, afsExcel: record?.afsFile?.excelUrl }[
+        kind
+      ];
+    }
+    if (!key) throw new NotFoundException('File not found');
+
+    return { url: this.fileTokenService.signFileUrl(key, 'attachment') };
   }
 
   /**
