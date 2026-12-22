@@ -48,6 +48,7 @@ export class AfsDigitizationV3Controller {
    * AFS Standardization list: one row per ULB for the year and audit type, with the status of its BS, BSS, IE and IES
    * statements and whether all four are digitized (eligible). Paged by ULB, not by statement.
    */
+  @Public()
   @Post('standardization/list')
   @HttpCode(HttpStatus.OK)
   listStandardization(@Body() body: AfsStandardizationQueryDto) {
