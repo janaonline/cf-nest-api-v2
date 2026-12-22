@@ -68,7 +68,7 @@ Excel re-upload / revalidate are refused while any active row is at 15, 5 or 7 (
 This decoupling (a row's domain value `electedBodyStatus` can be real and final well before
 `rowStatus`/the form's own `currentFormStatus` ever leaves draft) is exactly why
 `state/request-exemption`'s and `mohua/request-exemption`'s Elected Body eligibility gate
-(`assertElectedBodyRowNotAlreadyEligible` in both) checks `electedBodyStatus` against the live
+(`assertUlbCanFile` there, `assertElectedBodyRowNotAlreadyEligible` here) checks `electedBodyStatus` against the live
 `rowEligibleValues` config, not `rowStatus`/`currentFormStatus` the way SFC/AFS's gates do — see
 root `CLAUDE.md`'s xvi-fc/state bullet.
 

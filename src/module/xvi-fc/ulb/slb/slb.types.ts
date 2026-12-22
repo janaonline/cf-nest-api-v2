@@ -1,3 +1,4 @@
+import type { DiscretionaryExemptionStatus } from 'src/module/xvi-fc/common/services/exemption-resolver.service';
 import type { HydratedFieldConfig } from '../../common/dynamic-form-validation/dynamic-form-validation.types';
 import type { XvifcFormActor } from '../../common/types/xvifc-form-actors.type';
 
@@ -29,6 +30,9 @@ export interface SlbFormGetResponseData {
   actors: XvifcFormActor[];
   /** Set only while the form is returned (status 4): the remark the ULB must act on. */
   returnInfo: SlbReturnInfo | null;
+  /** The State's discretionary exemption request for this SLB, if any (display only). */
+  exemptionStatus: DiscretionaryExemptionStatus | null;
+  exemptionMohuaRemarks: string | null;
   meta: { version: number };
 }
 

@@ -23,6 +23,13 @@ import {
   ElectedUrbanLocalBodiesRow,
   ElectedUrbanLocalBodiesRowSchema,
 } from 'src/schemas/xvi-fc/state/elected-urban-local-bodies-row.schema';
+import { XviFcDur, XviFcDurSchema } from 'src/schemas/xvi-fc/dur.schema';
+import { SlbForm, SlbFormSchema } from 'src/schemas/xvi-fc/ulb/slb-form.schema';
+import { XviFcBankAccount, XviFcBankAccountSchema } from 'src/schemas/xvi-fc/ulb/xvi-fc-bank-account.schema';
+import {
+  XviFcUnspentStateFormRow,
+  XviFcUnspentStateFormRowSchema,
+} from 'src/schemas/xvi-fc/state/fc-unspent-state-form-row.schema';
 import { RequestExemptionController } from './request-exemption.controller';
 import { RequestExemptionService } from './request-exemption.service';
 import { RequestExemptionFormJsonConfigService } from './services/form-json/request-exemption-form-json.service';
@@ -36,6 +43,11 @@ import { RequestExemptionFormJsonConfigService } from './services/form-json/requ
       { name: XviFcSfcStatus.name, schema: XviFcSfcStatusSchema },
       { name: ElectedUrbanLocalBodiesForm.name, schema: ElectedUrbanLocalBodiesFormSchema },
       { name: ElectedUrbanLocalBodiesRow.name, schema: ElectedUrbanLocalBodiesRowSchema },
+      // Read-only, for the DUR / SLB / PFMS / FC Unspent "already met or started" checks.
+      { name: XviFcDur.name, schema: XviFcDurSchema },
+      { name: SlbForm.name, schema: SlbFormSchema },
+      { name: XviFcBankAccount.name, schema: XviFcBankAccountSchema },
+      { name: XviFcUnspentStateFormRow.name, schema: XviFcUnspentStateFormRowSchema },
       { name: State.name, schema: StateSchema },
       { name: Ulb.name, schema: UlbSchema },
     ]),

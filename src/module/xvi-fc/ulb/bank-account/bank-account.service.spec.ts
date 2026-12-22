@@ -36,6 +36,11 @@ describe('BankAccountService scope enforcement', () => {
   let formReturnedNotification: { notifyReturned: jest.Mock };
   let adcModel: { find: jest.Mock };
   let workflow: { run: jest.Mock; load: jest.Mock; refusal: jest.Mock };
+  let exemptionResolver: {
+    resolveDiscretionaryForYear: jest.Mock;
+    resolveDiscretionaryDisplay: jest.Mock;
+    assertNoLiveDiscretionary: jest.Mock;
+  };
   const originalEncryptionKey = process.env.BANK_ACCOUNT_ENCRYPTION_KEY;
   const originalHashSecret = process.env.BANK_ACCOUNT_HASH_SECRET;
 
@@ -134,6 +139,11 @@ describe('BankAccountService scope enforcement', () => {
       find: jest.fn().mockReturnValue(q([])),
     };
     workflow = { run: jest.fn(), load: jest.fn().mockResolvedValue(null), refusal: jest.fn().mockResolvedValue(null) };
+    exemptionResolver = {
+      resolveDiscretionaryForYear: jest.fn().mockResolvedValue(new Map()),
+      resolveDiscretionaryDisplay: jest.fn().mockResolvedValue({ exemptionStatus: null, exemptionMohuaRemarks: null }),
+      assertNoLiveDiscretionary: jest.fn().mockResolvedValue(undefined),
+    };
     service = new BankAccountService(
       bankAccountModel as never,
       formLogModel as never,
@@ -148,6 +158,7 @@ describe('BankAccountService scope enforcement', () => {
       adcModel as never,
       workflow as never,
       {} as never,
+      exemptionResolver as never,
     );
 
     // Default Razorpay IFSC lookup used by submitBankAccount()'s verifyIfscCode() — matches
@@ -433,7 +444,14 @@ describe('BankAccountService scope enforcement', () => {
           ulb: ulbId,
           designYear: originalYearId, // record belongs to its original submission year
           currentFormStatus: FORM_STATUS.IN_PROGRESS,
-          proofFile: { originalName: 'proof.pdf', mimeType: 'application/pdf', pages: 2, sizeKb: 1, s3Key: 'k', sha256: validSha256 },
+          proofFile: {
+            originalName: 'proof.pdf',
+            mimeType: 'application/pdf',
+            pages: 2,
+            sizeKb: 1,
+            s3Key: 'k',
+            sha256: validSha256,
+          },
         }),
       );
 
@@ -458,7 +476,14 @@ describe('BankAccountService scope enforcement', () => {
           ulb: ulbId,
           designYear: yearId,
           currentFormStatus: FORM_STATUS.IN_PROGRESS,
-          proofFile: { originalName: 'proof.pdf', mimeType: 'application/pdf', pages: 2, sizeKb: 1, s3Key: 'k', sha256: validSha256 },
+          proofFile: {
+            originalName: 'proof.pdf',
+            mimeType: 'application/pdf',
+            pages: 2,
+            sizeKb: 1,
+            s3Key: 'k',
+            sha256: validSha256,
+          },
         }),
       );
 
@@ -477,7 +502,14 @@ describe('BankAccountService scope enforcement', () => {
           ulb: ulbId,
           designYear: new Types.ObjectId(),
           currentFormStatus: FORM_STATUS.IN_PROGRESS,
-          proofFile: { originalName: 'proof.pdf', mimeType: 'application/pdf', pages: 2, sizeKb: 1, s3Key: 'k', sha256: validSha256 },
+          proofFile: {
+            originalName: 'proof.pdf',
+            mimeType: 'application/pdf',
+            pages: 2,
+            sizeKb: 1,
+            s3Key: 'k',
+            sha256: validSha256,
+          },
         }),
       );
 
@@ -521,7 +553,9 @@ describe('BankAccountService scope enforcement', () => {
       const dto = makeSubmitDto();
       formJsonConfigService.findByFormId.mockResolvedValue({ formId: 33, submissionScope: 'ONCE_EVER' });
       bankAccountModel.findOne.mockReturnValue(q(null));
-      bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) => q({ _id: new Types.ObjectId(), ...update.$set }));
+      bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) =>
+        q({ _id: new Types.ObjectId(), ...update.$set }),
+      );
       const user = makeUser({ role: UserRole.ADMIN, scope: Scope.ADMIN, accessLevel: AccessLevel.ADMIN });
 
       await service.submitBankAccount(dto, user);
@@ -532,12 +566,17 @@ describe('BankAccountService scope enforcement', () => {
     it('stores the PFMS agency details with the bank account and returns them (TS-1442)', async () => {
       const dto = makeSubmitDto();
       bankAccountModel.findOne.mockReturnValue(q(null));
-      bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) => q({ _id: new Types.ObjectId(), ...update.$set }));
+      bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) =>
+        q({ _id: new Types.ObjectId(), ...update.$set }),
+      );
       const user = makeUser({ role: UserRole.ADMIN, scope: Scope.ADMIN, accessLevel: AccessLevel.ADMIN });
 
       const result = await service.submitBankAccount(dto, user);
 
-      const [, update] = bankAccountModel.findOneAndUpdate.mock.calls[0] as [unknown, { $set: Record<string, unknown> }];
+      const [, update] = bankAccountModel.findOneAndUpdate.mock.calls[0] as [
+        unknown,
+        { $set: Record<string, unknown> },
+      ];
       expect(update.$set).toMatchObject({
         agencyUniqueId: 'MPAGY0001234',
         agencyName: 'Bhopal Municipal Corporation',
@@ -553,7 +592,9 @@ describe('BankAccountService scope enforcement', () => {
     it('never checks for a cross-year record when submissionScope is PER_YEAR or unconfigured', async () => {
       const dto = makeSubmitDto();
       // formJsonConfigService default mock resolves null (PER_YEAR/unconfigured) - see beforeEach.
-      bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) => q({ _id: new Types.ObjectId(), ...update.$set }));
+      bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) =>
+        q({ _id: new Types.ObjectId(), ...update.$set }),
+      );
       const user = makeUser({ role: UserRole.ADMIN, scope: Scope.ADMIN, accessLevel: AccessLevel.ADMIN });
 
       await service.submitBankAccount(dto, user);
@@ -613,7 +654,9 @@ describe('BankAccountService scope enforcement', () => {
       const dto = makeSubmitDto();
       formJsonConfigService.findByFormId.mockResolvedValue({ formId: 33, submissionScope: 'ONCE_EVER' });
       bankAccountModel.findOne.mockReturnValue(q(null));
-      bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) => q({ _id: new Types.ObjectId(), ...update.$set }));
+      bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) =>
+        q({ _id: new Types.ObjectId(), ...update.$set }),
+      );
       const user = makeUser({ role: UserRole.ADMIN, scope: Scope.ADMIN, accessLevel: AccessLevel.ADMIN });
 
       await service.submitBankAccount(dto, user);
@@ -673,7 +716,7 @@ describe('BankAccountService scope enforcement', () => {
       await service.listUlbBankAccounts(baseDto, stateReviewer(stateId));
 
       const lookupStage = lastPipeline().find((stage) => '$lookup' in stage) as {
-        $lookup: { pipeline: Array<{ $match: { $expr: unknown } } >} ;
+        $lookup: { pipeline: Array<{ $match: { $expr: unknown } }> };
       };
       expect(lookupStage.$lookup.pipeline[0].$match.$expr).toEqual({ $eq: ['$ulb', '$$ulbId'] });
     });
@@ -701,6 +744,97 @@ describe('BankAccountService scope enforcement', () => {
 
       const matchStage = lastPipeline().find((stage) => '$match' in stage) as { $match: { ulbType?: unknown } };
       expect(matchStage.$match.ulbType).toEqual({ $nin: [cantonmentTypeId] });
+    });
+  });
+
+  describe("State's discretionary PFMS exemption request", () => {
+    const ulbUser = () =>
+      makeUser({ role: UserRole.ULB, scope: Scope.ULB, accessLevel: AccessLevel.ADMIN, ulb: ulbId });
+
+    it('reports a pending request for the requested year before any record exists', async () => {
+      const yearId = new Types.ObjectId();
+      bankAccountModel.findOne.mockReturnValue(q(null));
+      exemptionResolver.resolveDiscretionaryDisplay.mockResolvedValue({
+        exemptionStatus: 'PENDING',
+        exemptionMohuaRemarks: null,
+      });
+
+      const result = await service.getBankAccount({ yearId: yearId.toString() }, ulbUser());
+
+      const [, requestedYear] = exemptionResolver.resolveDiscretionaryDisplay.mock.calls[0] as [
+        Types.ObjectId,
+        Types.ObjectId,
+      ];
+      expect(requestedYear.toString()).toBe(yearId.toString());
+      expect(result.data).toEqual(expect.objectContaining({ _id: null, exemptionStatus: 'PENDING' }));
+    });
+
+    it('returns no record when there is neither a form nor an exemption', async () => {
+      bankAccountModel.findOne.mockReturnValue(q(null));
+
+      const result = await service.getBankAccount({ yearId: new Types.ObjectId().toString() }, ulbUser());
+
+      expect(result.data).toBeNull();
+    });
+
+    it('refuses a submit with 409 while the request is pending or approved, and writes nothing', async () => {
+      exemptionResolver.assertNoLiveDiscretionary.mockRejectedValue(new ConflictException('pending'));
+      const user = makeUser({ role: UserRole.ADMIN, scope: Scope.ADMIN, accessLevel: AccessLevel.ADMIN });
+
+      await expect(service.submitBankAccount(makeSubmitDto(), user)).rejects.toThrow(ConflictException);
+      expect(bankAccountModel.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it('checks a request for any year when the one PFMS record covers every year (ONCE_EVER)', async () => {
+      formJsonConfigService.findByFormId.mockResolvedValue({ formId: 33, submissionScope: 'ONCE_EVER' });
+      exemptionResolver.assertNoLiveDiscretionary.mockRejectedValue(new ConflictException('pending'));
+      const user = makeUser({ role: UserRole.ADMIN, scope: Scope.ADMIN, accessLevel: AccessLevel.ADMIN });
+
+      await expect(service.submitBankAccount(makeSubmitDto(), user)).rejects.toThrow(ConflictException);
+      expect(exemptionResolver.assertNoLiveDiscretionary).toHaveBeenCalledWith(
+        expect.any(Types.ObjectId),
+        expect.any(Types.ObjectId),
+        33,
+        expect.any(String),
+        { anyYear: true },
+      );
+    });
+
+    it('lists exemptions apart from the real statuses, and filters on them', async () => {
+      const state = {
+        _id: new Types.ObjectId().toString(),
+        scope: Scope.STATE,
+        state: stateId,
+        xviFcSubrole: 'reviewer',
+      };
+      ulbModel.aggregate.mockReturnValue(
+        q([
+          {
+            data: [],
+            totalCount: [{ count: 3 }],
+            counts: [
+              { _id: FORM_STATUS.NOT_STARTED, count: 4 },
+              { _id: 'PENDING', count: 2 },
+              { _id: 'APPROVED', count: 1 },
+            ],
+          },
+        ]),
+      );
+
+      const result = await service.listUlbBankAccounts(
+        { designYearId: new Types.ObjectId().toString(), page: 1, pageSize: 20, exemptionStatus: ['PENDING'] } as never,
+        state as unknown as AuthUser,
+      );
+
+      expect(result.data?.counts[FORM_STATUS.NOT_STARTED]).toBe(4);
+      expect(result.data?.exemptionCounts).toEqual({ PENDING: 2, APPROVED: 1, REJECTED: 0 });
+      const [pipeline] = ulbModel.aggregate.mock.calls[0] as [Array<Record<string, unknown>>];
+      const facet = pipeline.find((stage) => '$facet' in stage) as {
+        $facet: { data: unknown[]; totalCount: unknown[] };
+      };
+      const filter = { $match: { $or: [{ exemptionStatus: { $in: ['PENDING'] } }] } };
+      expect(facet.$facet.data[0]).toEqual(filter);
+      expect(facet.$facet.totalCount[0]).toEqual(filter);
     });
   });
 
@@ -935,7 +1069,9 @@ describe('BankAccountService scope enforcement', () => {
     });
     const resolveSpy = jest.spyOn(service, 'resolveEffectiveUlbId');
     const submitScopeSpy = jest.spyOn(service, 'assertCanSubmitBankAccount');
-    bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) => q({ _id: new Types.ObjectId(), ...update.$set }));
+    bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) =>
+      q({ _id: new Types.ObjectId(), ...update.$set }),
+    );
 
     await service.submitBankAccount(dto, user);
 
@@ -950,7 +1086,9 @@ describe('BankAccountService scope enforcement', () => {
       scope: Scope.ADMIN,
       accessLevel: AccessLevel.ADMIN,
     });
-    bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) => q({ _id: new Types.ObjectId(), ...update.$set }));
+    bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) =>
+      q({ _id: new Types.ObjectId(), ...update.$set }),
+    );
 
     await service.submitBankAccount(dto, user);
     await service.submitBankAccount(dto, user);
@@ -972,7 +1110,9 @@ describe('BankAccountService scope enforcement', () => {
       accessLevel: AccessLevel.ADMIN,
       ulb: ulbId,
     });
-    bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) => q({ _id: new Types.ObjectId(), ...update.$set }));
+    bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) =>
+      q({ _id: new Types.ObjectId(), ...update.$set }),
+    );
 
     await service.submitBankAccount(dto, user);
 
@@ -1006,7 +1146,9 @@ describe('BankAccountService scope enforcement', () => {
       scope: Scope.ADMIN,
       accessLevel: AccessLevel.ADMIN,
     });
-    bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) => q({ _id: new Types.ObjectId(), ...update.$set }));
+    bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) =>
+      q({ _id: new Types.ObjectId(), ...update.$set }),
+    );
 
     await service.submitBankAccount(dto, user);
 
@@ -1026,7 +1168,9 @@ describe('BankAccountService scope enforcement', () => {
       scope: Scope.ADMIN,
       accessLevel: AccessLevel.ADMIN,
     });
-    bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) => q({ _id: new Types.ObjectId(), ...update.$set }));
+    bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) =>
+      q({ _id: new Types.ObjectId(), ...update.$set }),
+    );
 
     await service.submitBankAccount(dto, user);
 
@@ -1047,7 +1191,9 @@ describe('BankAccountService scope enforcement', () => {
       scope: Scope.ADMIN,
       accessLevel: AccessLevel.ADMIN,
     });
-    bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) => q({ _id: new Types.ObjectId(), ...update.$set }));
+    bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) =>
+      q({ _id: new Types.ObjectId(), ...update.$set }),
+    );
 
     await service.submitBankAccount(dto, user);
 
@@ -1068,7 +1214,9 @@ describe('BankAccountService scope enforcement', () => {
       scope: Scope.ADMIN,
       accessLevel: AccessLevel.ADMIN,
     });
-    bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) => q({ _id: new Types.ObjectId(), ...update.$set }));
+    bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) =>
+      q({ _id: new Types.ObjectId(), ...update.$set }),
+    );
 
     await service.submitBankAccount(dto, user);
 
@@ -1084,7 +1232,9 @@ describe('BankAccountService scope enforcement', () => {
       scope: Scope.ADMIN,
       accessLevel: AccessLevel.ADMIN,
     });
-    bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) => q({ _id: new Types.ObjectId(), ...update.$set }));
+    bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) =>
+      q({ _id: new Types.ObjectId(), ...update.$set }),
+    );
 
     await service.submitBankAccount(dto, user);
 
@@ -1100,7 +1250,9 @@ describe('BankAccountService scope enforcement', () => {
       scope: Scope.ADMIN,
       accessLevel: AccessLevel.ADMIN,
     });
-    bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) => q({ _id: new Types.ObjectId(), ...update.$set }));
+    bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) =>
+      q({ _id: new Types.ObjectId(), ...update.$set }),
+    );
 
     await service.submitBankAccount(dto, user);
 
@@ -1120,7 +1272,9 @@ describe('BankAccountService scope enforcement', () => {
       scope: Scope.ADMIN,
       accessLevel: AccessLevel.ADMIN,
     });
-    bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) => q({ _id: new Types.ObjectId(), ...update.$set }));
+    bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) =>
+      q({ _id: new Types.ObjectId(), ...update.$set }),
+    );
 
     const result = await service.submitBankAccount(dto, user);
 
@@ -1135,7 +1289,9 @@ describe('BankAccountService scope enforcement', () => {
       scope: Scope.ADMIN,
       accessLevel: AccessLevel.ADMIN,
     });
-    bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) => q({ _id: new Types.ObjectId(), ...update.$set }));
+    bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) =>
+      q({ _id: new Types.ObjectId(), ...update.$set }),
+    );
 
     await service.submitBankAccount(dto, user);
 
@@ -1200,7 +1356,9 @@ describe('BankAccountService scope enforcement', () => {
       scope: Scope.ADMIN,
       accessLevel: AccessLevel.ADMIN,
     });
-    bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) => q({ _id: new Types.ObjectId(), ...update.$set }));
+    bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) =>
+      q({ _id: new Types.ObjectId(), ...update.$set }),
+    );
 
     await expect(service.submitBankAccount(dto, user)).resolves.toMatchObject({
       success: true,

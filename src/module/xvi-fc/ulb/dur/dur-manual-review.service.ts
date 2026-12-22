@@ -110,6 +110,7 @@ export class DurManualReviewService {
     const dur = await this.durModel.findById(new Types.ObjectId(id)).lean().exec();
     if (!dur) throw new NotFoundException('DUR form not found');
     await this.durService.validateViewAccess(dur, user);
+    await this.durService.assertNotBlockedByExemption(dur.ulb, dur.design_year);
 
     const docSlot = dur.documents.find((d) => d.docId === docId);
     if (!docSlot?.currentUpload) throw new NotFoundException('Document not found');

@@ -43,6 +43,7 @@ describe('SlbAdminActionAdapter', () => {
   let notifications: { notifyReturnedForCorrection: jest.Mock; notifyReturnedForCorrectionBulk: jest.Mock };
   let submissionsList: { listForStatuses: jest.Mock };
   let ulbModel: { find: jest.Mock };
+  let exemptionResolver: { resolveDiscretionary: jest.Mock; resolveDiscretionaryBulk: jest.Mock };
   let adapter: SlbAdminActionAdapter;
 
   const rec: AdminFormRecord = {
@@ -85,6 +86,10 @@ describe('SlbAdminActionAdapter', () => {
     };
     submissionsList = { listForStatuses: jest.fn().mockResolvedValue([]) };
     ulbModel = { find: jest.fn(() => chain([])) };
+    exemptionResolver = {
+      resolveDiscretionary: jest.fn().mockResolvedValue(null),
+      resolveDiscretionaryBulk: jest.fn().mockResolvedValue(new Map()),
+    };
     adapter = new SlbAdminActionAdapter(
       model as never,
       logModel as never,
@@ -93,6 +98,7 @@ describe('SlbAdminActionAdapter', () => {
       notifications as never,
       submissionsList as never,
       ulbModel as never,
+      exemptionResolver as never,
     );
   });
 
@@ -140,6 +146,21 @@ describe('SlbAdminActionAdapter', () => {
         "This ULB is in a claim letter, so its SLB can't be returned now.",
       );
       expect(lockModel.find.mock.calls[0][0]).toEqual({ ulbId: rec.ulbId, year: rec.yearId });
+    });
+
+    it("blocks while the State's exemption request for the ULB's SLB is pending or approved, not once rejected", async () => {
+      exemptionResolver.resolveDiscretionary.mockResolvedValueOnce({ currentFormStatus: 5 });
+      await expect(adapter.getBlockReason('RETURN_TO_ULB', rec)).resolves.toBe(
+        "The State's request to exempt this ULB from SLB is pending MoHUA review, so its SLB can't be returned.",
+      );
+
+      exemptionResolver.resolveDiscretionary.mockResolvedValueOnce({ currentFormStatus: 7 });
+      await expect(adapter.getBlockReason('RETURN_TO_ULB', rec)).resolves.toBe(
+        "The State's request to exempt this ULB from SLB was approved by MoHUA, so its SLB can't be returned.",
+      );
+
+      exemptionResolver.resolveDiscretionary.mockResolvedValueOnce({ currentFormStatus: 6 });
+      await expect(adapter.getBlockReason('RETURN_TO_ULB', rec)).resolves.toBeNull();
     });
 
     it('still blocks on a lock whose letter is missing', async () => {
@@ -419,6 +440,28 @@ describe('SlbAdminActionAdapter', () => {
       expect(reasons.get(String(draftUlb.ulbId))).toContain("claim letter the State hasn't submitted yet");
       expect(reasons.get(String(submittedUlb.ulbId))).toContain('submitted claim letter (Installment 1, Batch 1');
       expect(reasons.has(String(freeUlb.ulbId))).toBe(false);
+    });
+
+    it('gives an exempt ULB the exemption reason in one lookup per year, and a claim-letter lock wins over it', async () => {
+      const exempt = recordOf();
+      const lockedAndExempt = recordOf();
+      const letter = oid();
+      exemptionResolver.resolveDiscretionaryBulk.mockResolvedValue(
+        new Map([
+          [String(exempt.ulbId), { currentFormStatus: 7 }],
+          [String(lockedAndExempt.ulbId), { currentFormStatus: 5 }],
+        ]),
+      );
+      lockModel.find.mockReturnValue(
+        chain([{ state: stateA, year: yearId, ulbId: lockedAndExempt.ulbId, claimLetter: letter }]),
+      );
+      batchModel.find.mockReturnValue(chain([{ _id: letter, installment: 1, batchNumber: 1, currentFormStatus: 2 }]));
+
+      const reasons = await adapter.getBlockReasons('RETURN_TO_ULB', [exempt, lockedAndExempt]);
+
+      expect(exemptionResolver.resolveDiscretionaryBulk).toHaveBeenCalledTimes(1);
+      expect(reasons.get(String(exempt.ulbId))).toContain('was approved by MoHUA');
+      expect(reasons.get(String(lockedAndExempt.ulbId))).toContain("claim letter the State hasn't submitted yet");
     });
 
     it('runs no query when no record has a State', async () => {

@@ -61,6 +61,7 @@ import { Year } from 'src/schemas/year.schema';
 import { UlbEligibilityService } from 'src/module/ulb-eligibility/ulb-eligibility.service';
 import { CANTONMENT_BOARD_XVIFC_INELIGIBLE_MESSAGE } from 'src/module/ulb-eligibility/ulb-eligibility.constants';
 import { YearAccessService } from 'src/module/xvi-fc/common/services/year-access.service';
+import { ExemptionResolverService } from 'src/module/xvi-fc/common/services/exemption-resolver.service';
 import { SlbFormJsonConfigService } from './services/slb-form-json.service';
 import { getSlbFieldsByType } from './helpers/slb-form-json.helpers';
 import type { SaveSlbDto } from './dto/save-slb.dto';
@@ -79,6 +80,8 @@ export type SlbSubmissionsListParams = Omit<SlbUlbSubmissionsQueryDto, 'sortFiel
 };
 
 type PopulatedNameRef = { _id?: Types.ObjectId; name?: string };
+
+const SLB_FORM_LABEL = 'The Service Level Benchmarks form';
 
 type SlbFormLeanDoc = {
   _id: Types.ObjectId;
@@ -117,6 +120,7 @@ export class SlbService {
     @InjectModel(User.name)
     private readonly userModel: Model<UserDocument>,
     private readonly adminWorkflowConfig: AdminWorkflowConfigService,
+    private readonly exemptionResolverService: ExemptionResolverService,
   ) {}
 
   /** Returns the SLB question config array from the DB for frontend rendering. */
@@ -161,9 +165,10 @@ export class SlbService {
       doc = await this.revalidateExemptionStubIfNeeded(doc, ulbOid, yearOid);
     }
 
-    const [fields, labelOf] = await Promise.all([
+    const [fields, labelOf, exemption] = await Promise.all([
       this.slbFormJsonConfig.loadFields(yearId),
       this.adminWorkflowConfig.getStatusLabelResolver(SLB_FORM_ID, yearId),
+      this.exemptionResolverService.resolveDiscretionaryDisplay(ulbOid, yearOid, SLB_FORM_ID),
     ]);
     const mainFields = getSlbFieldsByType(fields, 'SLB_MAIN_FORM_FIELDS');
 
@@ -172,6 +177,11 @@ export class SlbService {
     const folderPathContext: XviFcFolderPathContext = { _id: effectiveUlbId, designYear, role: 'ulb' };
     const questions = this.hydrateQuestions(mainFields, savedData, folderPathContext);
     const permissions = this.buildFormPermissions(user, effectiveUlbId, currentFormStatus);
+    // A pending or approved exemption locks the form (saveDraft / finalSubmit refuse it too).
+    if (exemption.exemptionStatus === 'PENDING' || exemption.exemptionStatus === 'APPROVED') {
+      permissions.canEdit = false;
+      permissions.canFinalSubmit = false;
+    }
     const { actors, ulbName } = this.buildActorsAndUlbName(doc);
 
     const responseData: SlbFormGetResponseData = {
@@ -189,6 +199,7 @@ export class SlbService {
       permissions,
       actors,
       returnInfo: this.buildReturnInfo(currentFormStatus, doc?.adminDecision),
+      ...exemption,
       meta: { version: 1 },
     };
 
@@ -207,6 +218,7 @@ export class SlbService {
   async saveDraft(dto: SaveSlbDto, user: AuthUser): Promise<XviFcApiResponse> {
     const effectiveUlbId = await this.resolveEffectiveUlbId(user, dto.ulbId);
     await this.assertCanSubmitSlb(user, effectiveUlbId);
+    await this.assertNotBlockedByExemption(new Types.ObjectId(effectiveUlbId), new Types.ObjectId(dto.yearId));
 
     const [fields, labelOf] = await Promise.all([
       this.slbFormJsonConfig.loadFields(dto.yearId),
@@ -293,6 +305,7 @@ export class SlbService {
   async finalSubmit(dto: SaveSlbDto, user: AuthUser, req?: Request): Promise<XviFcApiResponse> {
     const effectiveUlbId = await this.resolveEffectiveUlbId(user, dto.ulbId);
     await this.assertCanSubmitSlb(user, effectiveUlbId);
+    await this.assertNotBlockedByExemption(new Types.ObjectId(effectiveUlbId), new Types.ObjectId(dto.yearId));
 
     const [fields, labelOf] = await Promise.all([
       this.slbFormJsonConfig.loadFields(dto.yearId),
@@ -421,6 +434,7 @@ export class SlbService {
       adcId: resolveAdcScopeFilter(user),
       search: dto.search,
       status: dto.status,
+      exemptionStatus: dto.exemptionStatus,
       sortField: dto.sortField,
       sortDirection: dto.sortDirection,
       page: dto.page ?? 1,
@@ -720,6 +734,11 @@ export class SlbService {
     }
 
     throw new ForbiddenException('Access denied.');
+  }
+
+  /** Blocks a save while the State's SLB exemption request is under MoHUA review or approved (409). */
+  private async assertNotBlockedByExemption(ulb: Types.ObjectId, year: Types.ObjectId): Promise<void> {
+    await this.exemptionResolverService.assertNoLiveDiscretionary(ulb, year, SLB_FORM_ID, SLB_FORM_LABEL);
   }
 
   /** The state a new SLB document is stamped with — taken from the ULB, never from the request. */

@@ -14,6 +14,10 @@ import { ElectedUrbanLocalBodiesRow } from 'src/schemas/xvi-fc/state/elected-urb
 import { FormJsonService } from 'src/master/form-json/form-json.service';
 import { ConfigService } from '@nestjs/config';
 import { RedisService } from 'src/core/services/redis/redis.service';
+import { XviFcDur } from 'src/schemas/xvi-fc/dur.schema';
+import { SlbForm } from 'src/schemas/xvi-fc/ulb/slb-form.schema';
+import { XviFcBankAccount } from 'src/schemas/xvi-fc/ulb/xvi-fc-bank-account.schema';
+import { XviFcUnspentStateFormRow } from 'src/schemas/xvi-fc/state/fc-unspent-state-form-row.schema';
 import { RequestExemptionMohuaService } from './request-exemption-mohua.service';
 
 /** find/findById/findOne().lean().session().exec() chain mock. */
@@ -35,6 +39,37 @@ function makeSession() {
   };
 }
 
+/**
+ * The service reads every selected ULB in one `find({ <key>: { $in } })`. This answers that query from
+ * a per-ULB `findOne` mock (called once per id, with that id in place of `$in`), so each test can
+ * still describe one ULB's document, and its `findOne` assertions still hold.
+ */
+function findViaFindOne(findOne: jest.Mock, key: 'ulb' | 'ulbId') {
+  return jest.fn().mockImplementation((filter: Record<string, unknown>, projection?: unknown) => {
+    const exec = async () => {
+      const ids = (filter[key] as { $in?: unknown[] } | undefined)?.$in;
+      if (!ids) {
+        const one = await (findOne(filter, projection) as { exec: () => Promise<unknown> }).exec();
+        return one ? [one] : [];
+      }
+      const docs = await Promise.all(
+        ids.map(async (id) => {
+          const doc = (await (
+            findOne({ ...filter, [key]: id }, projection) as { exec: () => Promise<unknown> }
+          ).exec()) as Record<string, unknown> | null;
+          return doc ? { ...doc, [key]: id } : null;
+        }),
+      );
+      return docs.filter((doc) => doc !== null);
+    };
+    return {
+      sort: jest.fn().mockReturnThis(),
+      lean: jest.fn().mockReturnThis(),
+      exec: jest.fn().mockImplementation(exec),
+    };
+  });
+}
+
 describe('RequestExemptionMohuaService', () => {
   const requestId = new Types.ObjectId();
   const ulbId = new Types.ObjectId();
@@ -53,6 +88,10 @@ describe('RequestExemptionMohuaService', () => {
   let sfcStatusModel: { findOne: jest.Mock };
   let electedBodyFormModel: { findOne: jest.Mock };
   let electedBodyRowModel: { findOne: jest.Mock };
+  let durModel: { findOne: jest.Mock; find: jest.Mock };
+  let slbModel: { findOne: jest.Mock; find: jest.Mock };
+  let bankAccountModel: { findOne: jest.Mock; find: jest.Mock };
+  let unspentRowModel: { findOne: jest.Mock };
   let formJsonService: { findActiveByDesignYearAndFormId: jest.Mock };
   let session: ReturnType<typeof makeSession>;
   let connection: { startSession: jest.Mock };
@@ -100,6 +139,11 @@ describe('RequestExemptionMohuaService', () => {
     // assertElectedBodyRowNotAlreadyEligible's blocking path.
     electedBodyFormModel = { findOne: jest.fn().mockReturnValue(q(null)) };
     electedBodyRowModel = { findOne: jest.fn().mockReturnValue(q(null)) };
+    durModel = { findOne: jest.fn().mockReturnValue(q(null)), find: jest.fn() };
+    slbModel = { findOne: jest.fn().mockReturnValue(q(null)), find: jest.fn() };
+    bankAccountModel = { findOne: jest.fn().mockReturnValue(q(null)), find: jest.fn() };
+    for (const m of [durModel, slbModel, bankAccountModel]) m.find = findViaFindOne(m.findOne, 'ulb');
+    unspentRowModel = { findOne: jest.fn().mockReturnValue(q({ eligibility: false })) };
     formJsonService = {
       findActiveByDesignYearAndFormId: jest.fn().mockResolvedValue({
         claimEligibility: { evaluator: { config: { rowEligibleValues: ['Constituted', '6th Schedule'] } } },
@@ -115,6 +159,10 @@ describe('RequestExemptionMohuaService', () => {
         { provide: getModelToken(XviFcSfcStatus.name), useValue: sfcStatusModel },
         { provide: getModelToken(ElectedUrbanLocalBodiesForm.name), useValue: electedBodyFormModel },
         { provide: getModelToken(ElectedUrbanLocalBodiesRow.name), useValue: electedBodyRowModel },
+        { provide: getModelToken(XviFcDur.name), useValue: durModel },
+        { provide: getModelToken(SlbForm.name), useValue: slbModel },
+        { provide: getModelToken(XviFcBankAccount.name), useValue: bankAccountModel },
+        { provide: getModelToken(XviFcUnspentStateFormRow.name), useValue: unspentRowModel },
         { provide: getConnectionToken(), useValue: connection },
         { provide: FormJsonService, useValue: formJsonService },
         { provide: RedisService, useValue: redis },
@@ -387,6 +435,76 @@ describe('RequestExemptionMohuaService', () => {
       await service.approve(requestId.toString(), 30, mohuaUser, '127.0.0.1', 'jest');
 
       expect(sfcStatusModel.findOne).not.toHaveBeenCalled();
+    });
+
+    describe('DUR (36), SLB (32), PFMS (33)', () => {
+      const cases: [string, number, () => { findOne: jest.Mock }][] = [
+        ['DUR', 36, () => durModel],
+        ['SLB', 32, () => slbModel],
+        ['PFMS', 33, () => bankAccountModel],
+      ];
+
+      it.each(cases)('blocks approving %s once the ULB has submitted it', async (_name, formId, getModel) => {
+        exemptionModel.findById.mockReturnValue(q(pendingDoc(formId)));
+        getModel().findOne.mockReturnValue(q({ currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_STATE }));
+
+        await expect(service.approve(requestId.toString(), formId, mohuaUser, '127.0.0.1', 'jest')).rejects.toThrow(
+          ConflictException,
+        );
+        expect(exemptionModel.findOneAndUpdate).not.toHaveBeenCalled();
+      });
+
+      it.each(cases)('approves %s while the form is not started', async (_name, formId) => {
+        exemptionModel.findById.mockReturnValue(q(pendingDoc(formId)));
+
+        await service.approve(requestId.toString(), formId, mohuaUser, '127.0.0.1', 'jest');
+
+        expect(exemptionModel.findOneAndUpdate).toHaveBeenCalled();
+        expect(annualAccountModel.findOne).not.toHaveBeenCalled();
+      });
+
+      it('reads PFMS by ULB alone (one record for all years)', async () => {
+        exemptionModel.findById.mockReturnValue(q(pendingDoc(33)));
+
+        await service.approve(requestId.toString(), 33, mohuaUser, '127.0.0.1', 'jest');
+
+        expect(bankAccountModel.findOne).toHaveBeenCalledWith({ ulb: ulbId }, expect.anything());
+      });
+    });
+
+    describe('Unspent balance (25)', () => {
+      beforeEach(() => {
+        exemptionModel.findById.mockReturnValue(q(pendingDoc(25)));
+        formJsonService.findActiveByDesignYearAndFormId.mockResolvedValue({
+          claimEligibility: {
+            evaluator: {
+              config: { rowStatusField: 'eligibility', rowEligibleValues: [true], defaultWhenNoRow: 'ELIGIBLE' },
+            },
+          },
+        });
+      });
+
+      it('approves while the ULB still has an ineligible row', async () => {
+        await service.approve(requestId.toString(), 25, mohuaUser, '127.0.0.1', 'jest');
+
+        expect(exemptionModel.findOneAndUpdate).toHaveBeenCalled();
+      });
+
+      it('blocks once the State removed the row (no balance: already eligible)', async () => {
+        unspentRowModel.findOne.mockReturnValue(q(null));
+
+        await expect(service.approve(requestId.toString(), 25, mohuaUser, '127.0.0.1', 'jest')).rejects.toThrow(
+          ConflictException,
+        );
+      });
+
+      it('blocks once the row became eligible', async () => {
+        unspentRowModel.findOne.mockReturnValue(q({ eligibility: true }));
+
+        await expect(service.approve(requestId.toString(), 25, mohuaUser, '127.0.0.1', 'jest')).rejects.toThrow(
+          ConflictException,
+        );
+      });
     });
   });
 

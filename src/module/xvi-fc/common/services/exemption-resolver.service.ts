@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { ConflictException, Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { FormJsonConfigService } from 'src/master/form-json-config/form-json-config.service';
@@ -140,6 +140,88 @@ export class ExemptionResolverService {
     return result;
   }
 
+  /**
+   * Every per-ULB discretionary entry for one (year, formId), optionally of one State, keyed by ULB id.
+   * One query; the set is small (only ULBs a State filed for), so list overlays use it instead of
+   * passing every candidate ULB id.
+   */
+  async resolveDiscretionaryForYear(
+    yearId: Types.ObjectId,
+    formId: number,
+    stateId?: Types.ObjectId | null,
+  ): Promise<Map<string, DiscretionaryExemptionEntry>> {
+    const filter: Record<string, unknown> = { ulb: { $ne: null }, year: yearId, 'data.formId': formId };
+    if (stateId) filter['state'] = stateId;
+
+    const docs = await this.eligibilityExemptionModel
+      .find(filter, { ulb: 1, data: 1 })
+      .lean<LeanExemptionDoc[]>()
+      .exec();
+    const result = new Map<string, DiscretionaryExemptionEntry>();
+    for (const doc of docs) {
+      const entry = this.pickEntry(doc, formId);
+      if (entry) result.set(String(doc.ulb), entry);
+    }
+    return result;
+  }
+
+  /** The ULB page's banner fields for one (ulb, year, formId). */
+  async resolveDiscretionaryDisplay(
+    ulbId: Types.ObjectId,
+    yearId: Types.ObjectId,
+    formId: number,
+  ): Promise<DiscretionaryExemptionDisplay> {
+    const entry = await this.resolveDiscretionary(ulbId, yearId, formId);
+    return toDiscretionaryDisplay(entry);
+  }
+
+  /**
+   * Blocks a ULB write on a form while a discretionary exemption for it is under MoHUA review or
+   * approved. The target form's own status is never changed by the exemption, so this is the only
+   * block. 409, not 403: the UI logs the user out on any 403. `anyYear` is for a ONCE_EVER form (PFMS),
+   * whose one record covers every year, so a request for any year blocks it.
+   */
+  async assertNoLiveDiscretionary(
+    ulbId: Types.ObjectId,
+    yearId: Types.ObjectId,
+    formId: number,
+    formLabel: string,
+    options: { anyYear?: boolean } = {},
+  ): Promise<void> {
+    const entry = options.anyYear
+      ? await this.resolveLiveDiscretionaryAnyYear(ulbId, formId)
+      : await this.resolveDiscretionary(ulbId, yearId, formId);
+    if (entry?.currentFormStatus === DISCRETIONARY_PENDING_STATUS) {
+      throw new ConflictException(
+        `${formLabel} cannot be edited while your State's exemption request for it is pending MoHUA review.`,
+      );
+    }
+    if (entry?.currentFormStatus === DISCRETIONARY_APPROVED_STATUS) {
+      throw new ConflictException(
+        `${formLabel} is exempted by a MoHUA-approved exemption request; no submission is required.`,
+      );
+    }
+  }
+
+  /** This ULB's pending (preferred) or approved request for `formId` in any year, else null. */
+  private async resolveLiveDiscretionaryAnyYear(
+    ulbId: Types.ObjectId,
+    formId: number,
+  ): Promise<DiscretionaryExemptionEntry | null> {
+    const docs = await this.eligibilityExemptionModel
+      .find({ ulb: ulbId, 'data.formId': formId }, { ulb: 1, data: 1 })
+      .lean<LeanExemptionDoc[]>()
+      .exec();
+    const live = docs
+      .map((doc) => this.pickEntry(doc, formId))
+      .filter((entry): entry is DiscretionaryExemptionEntry => !!entry);
+    return (
+      live.find((entry) => entry.currentFormStatus === DISCRETIONARY_PENDING_STATUS) ??
+      live.find((entry) => entry.currentFormStatus === DISCRETIONARY_APPROVED_STATUS) ??
+      null
+    );
+  }
+
   private pickEntry(doc: LeanExemptionDoc | null, formId: number): DiscretionaryExemptionEntry | null {
     const entry = doc?.data.find((e) => e.formId === formId);
     if (!entry) return null;
@@ -162,3 +244,108 @@ export const DISCRETIONARY_COUNTED_STATUSES: readonly number[] = [
   DISCRETIONARY_PENDING_STATUS,
   DISCRETIONARY_APPROVED_STATUS,
 ];
+
+/** A discretionary entry's status as the ULB page and the State's ULB list show it. */
+export type DiscretionaryExemptionStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+export const DISCRETIONARY_EXEMPTION_STATUS_VALUES: readonly DiscretionaryExemptionStatus[] = [
+  'PENDING',
+  'APPROVED',
+  'REJECTED',
+];
+
+export interface DiscretionaryExemptionDisplay {
+  exemptionStatus: DiscretionaryExemptionStatus | null;
+  /** MoHUA's (or the SO's) remark, only for a rejected entry. */
+  exemptionMohuaRemarks: string | null;
+}
+
+export function toDiscretionaryDisplay(entry: DiscretionaryExemptionEntry | null): DiscretionaryExemptionDisplay {
+  switch (entry?.currentFormStatus) {
+    case DISCRETIONARY_PENDING_STATUS:
+      return { exemptionStatus: 'PENDING', exemptionMohuaRemarks: null };
+    case DISCRETIONARY_APPROVED_STATUS:
+      return { exemptionStatus: 'APPROVED', exemptionMohuaRemarks: null };
+    case DISCRETIONARY_REJECTED_STATUS:
+      return { exemptionStatus: 'REJECTED', exemptionMohuaRemarks: entry.mohuaRemarks };
+    default:
+      return { exemptionStatus: null, exemptionMohuaRemarks: null };
+  }
+}
+
+/** ULB ids per discretionary status, for a State list's overlay. */
+export interface DiscretionaryOverlayIds {
+  pending: Types.ObjectId[];
+  approved: Types.ObjectId[];
+  rejected: Types.ObjectId[];
+}
+
+export function splitDiscretionaryByStatus(entries: Map<string, DiscretionaryExemptionEntry>): DiscretionaryOverlayIds {
+  const ids: DiscretionaryOverlayIds = { pending: [], approved: [], rejected: [] };
+  const bucketOf: Record<DiscretionaryExemptionStatus, keyof DiscretionaryOverlayIds> = {
+    PENDING: 'pending',
+    APPROVED: 'approved',
+    REJECTED: 'rejected',
+  };
+  for (const [ulbId, entry] of entries) {
+    const { exemptionStatus } = toDiscretionaryDisplay(entry);
+    if (exemptionStatus) ids[bucketOf[exemptionStatus]].push(new Types.ObjectId(ulbId));
+  }
+  return ids;
+}
+
+/**
+ * Aggregation expression for a list row's `exemptionStatus`, same rule as Annual Accounts' overlay:
+ * pending and approved always show; rejected only while the ULB hasn't started the form (once it
+ * has, its real status shows). The row's real `formStatus` is never changed.
+ */
+export function discretionaryOverlayExpr(
+  ids: DiscretionaryOverlayIds,
+  ulbIdPath: string,
+  realStatusPath: string,
+): Record<string, unknown> {
+  return {
+    $switch: {
+      branches: [
+        { case: { $in: [ulbIdPath, ids.pending] }, then: 'PENDING' },
+        { case: { $in: [ulbIdPath, ids.approved] }, then: 'APPROVED' },
+        {
+          case: { $and: [{ $in: [ulbIdPath, ids.rejected] }, { $eq: [realStatusPath, FORM_STATUS.NOT_STARTED] }] },
+          then: 'REJECTED',
+        },
+      ],
+      default: null,
+    },
+  };
+}
+
+/**
+ * A list's status filter: rows without an exemption overlay by real status, plus rows with one by
+ * `exemptionStatus`. Either alone works; both together are OR-ed (one stat card can hold both).
+ * Null when nothing is filtered.
+ */
+export function statusOrExemptionMatch(
+  statuses: readonly number[] | null | undefined,
+  exemptionStatuses: readonly DiscretionaryExemptionStatus[] | null | undefined,
+): Record<string, unknown> | null {
+  const or: Record<string, unknown>[] = [];
+  if (statuses?.length) or.push({ exemptionStatus: null, formStatus: { $in: statuses } });
+  if (exemptionStatuses?.length) or.push({ exemptionStatus: { $in: exemptionStatuses } });
+  return or.length ? { $or: or } : null;
+}
+
+/** Splits a `$group` on `{ $ifNull: ['$exemptionStatus', '$formStatus'] }` into real-status and exemption counts. */
+export function splitOverlayCounts(groups: { _id: number | string; count: number }[]): {
+  byStatus: Map<number, number>;
+  exemptionCounts: Record<DiscretionaryExemptionStatus, number>;
+} {
+  const byStatus = new Map<number, number>();
+  const exemptionCounts: Record<DiscretionaryExemptionStatus, number> = { PENDING: 0, APPROVED: 0, REJECTED: 0 };
+  for (const g of groups) {
+    if (typeof g._id === 'string') {
+      if (g._id in exemptionCounts) exemptionCounts[g._id as DiscretionaryExemptionStatus] += g.count;
+    } else {
+      byStatus.set(g._id, g.count);
+    }
+  }
+  return { byStatus, exemptionCounts };
+}

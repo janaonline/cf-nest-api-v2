@@ -64,6 +64,10 @@ export class XviFcEligibilityExemptionFormLog {
   /** Present on RETURNED rows, once MoHUA-decide exists. */
   @Prop({ type: String })
   mohuaRemarks?: string;
+
+  /** On SUBMITTED rows: the submission's `batchId` (see the entry schema). */
+  @Prop({ type: MongooseSchema.Types.ObjectId, default: null })
+  batchId?: Types.ObjectId | null;
 }
 
 export const XviFcEligibilityExemptionFormLogSchema = SchemaFactory.createForClass(XviFcEligibilityExemptionFormLog);

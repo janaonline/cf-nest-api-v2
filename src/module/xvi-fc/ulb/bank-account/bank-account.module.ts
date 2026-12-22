@@ -1,9 +1,6 @@
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
-import {
-  XviFcBankAccount,
-  XviFcBankAccountSchema,
-} from 'src/schemas/xvi-fc/ulb/xvi-fc-bank-account.schema';
+import { XviFcBankAccount, XviFcBankAccountSchema } from 'src/schemas/xvi-fc/ulb/xvi-fc-bank-account.schema';
 import {
   XviFcBankAccountFormLog,
   XviFcBankAccountFormLogSchema,

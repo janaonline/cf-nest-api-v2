@@ -46,10 +46,28 @@ import {
   EulbRowDocument,
 } from 'src/schemas/xvi-fc/state/elected-urban-local-bodies-row.schema';
 import { EULB_FORM_ID } from 'src/module/xvi-fc/state/elected-urban-local-bodies/constants/elected-urban-local-bodies.constants';
+import { XviFcDur, XviFcDurDocument } from 'src/schemas/xvi-fc/dur.schema';
+import { SlbForm, SlbFormDocument } from 'src/schemas/xvi-fc/ulb/slb-form.schema';
+import { XviFcBankAccount, XviFcBankAccountDocument } from 'src/schemas/xvi-fc/ulb/xvi-fc-bank-account.schema';
+import {
+  XviFcUnspentStateFormRow,
+  XviFcUnspentStateFormRowDocument,
+} from 'src/schemas/xvi-fc/state/fc-unspent-state-form-row.schema';
+import {
+  findUlbTargetFormStatuses,
+  ULB_TARGET_FORM_IDS,
+  type UlbTargetFormModels,
+} from 'src/module/xvi-fc/common/utils/ulb-target-form-status.util';
+import {
+  isMongoDuplicateKeyError,
+  isMongoWriteConflict,
+} from 'src/module/xvi-fc/common/utils/xvi-fc-concurrent-write.util';
+import { FC_UNSPENT_FORM_ID } from 'src/module/xvi-fc/state/fc-unspent-declaration/constants/fc-unspent-declaration.constants';
 import { FormJsonService } from 'src/master/form-json/form-json.service';
 import { UlbEligibilityService } from 'src/module/ulb-eligibility/ulb-eligibility.service';
 import { CANTONMENT_BOARD_XVIFC_INELIGIBLE_MESSAGE } from 'src/module/ulb-eligibility/ulb-eligibility.constants';
 import type { ClaimEligibilityRowMatchConfig } from 'src/module/xvi-fc/common/types/claim-eligibility.type';
+import { MAX_ULBS_PER_REQUEST } from './constants/request-exemption.constants';
 import { getFieldsByType } from './helpers/request-exemption-form-json.helpers';
 import { RequestExemptionFormJsonConfigService } from './services/form-json/request-exemption-form-json.service';
 import { RequestExemptionDataDto, SaveRequestExemptionDto } from './dto/save-request-exemption.dto';
@@ -85,6 +103,16 @@ type ExemptionEntryData = {
   decidedBy: Types.ObjectId | null;
   decidedAt: Date | null;
   mohuaRemarks: string | null;
+  batchId?: Types.ObjectId | null;
+};
+
+type SanitizedSubmission = {
+  exemptionFor: 'ULB' | 'STATE';
+  /** Deduplicated, in the order sent; empty on the STATE branch. */
+  ulbs: Types.ObjectId[];
+  reasonForExemption: number[];
+  supportingDetails: string;
+  supportingFile: FileInfo | null;
 };
 
 type ExistingDocLean = {
@@ -96,12 +124,33 @@ type ExistingDocLean = {
   updatedAt: Date;
 };
 
+/** Everything the per-ULB filing checks need, loaded once for all selected ULBs (keys: ULB id). */
+type UlbFilingContext = {
+  existingByUlb: Map<string, ExistingDocLean>;
+  /** Annual Accounts sections (30/31) and DUR / SLB / PFMS (36/32/33): the ULB's own form status. */
+  formStatusByFormId: Map<number, Map<string, number>>;
+  electedBody: { eligibleValues: unknown[]; statusByUlb: Map<string, string> } | null;
+  unspent: {
+    rowField: string;
+    eligibleValues: unknown[];
+    noRowIsEligible: boolean;
+    rowByUlb: Map<string, Record<string, unknown>>;
+  } | null;
+};
+
 type ListRowLean = {
   _id: Types.ObjectId;
   ulb: Types.ObjectId | null;
   data: ExemptionEntryData[];
   createdAt: Date;
 };
+
+/** A target form's status for a "real progress" message; an automatic new-ULB stub reads clearly. */
+function describeTargetStatus(statusId: number): string {
+  return statusId === FORM_STATUS.EXEMPTED_ACKNOWLEDGED
+    ? 'already exempted automatically as a new ULB'
+    : getUlbAudienceStatusLabel(statusId);
+}
 
 @Injectable()
 export class RequestExemptionService {
@@ -122,6 +171,14 @@ export class RequestExemptionService {
     private readonly electedBodyFormModel: Model<EulbFormDocument>,
     @InjectModel(ElectedUrbanLocalBodiesRow.name)
     private readonly electedBodyRowModel: Model<EulbRowDocument>,
+    @InjectModel(XviFcDur.name)
+    private readonly durModel: Model<XviFcDurDocument>,
+    @InjectModel(SlbForm.name)
+    private readonly slbModel: Model<SlbFormDocument>,
+    @InjectModel(XviFcBankAccount.name)
+    private readonly bankAccountModel: Model<XviFcBankAccountDocument>,
+    @InjectModel(XviFcUnspentStateFormRow.name)
+    private readonly unspentRowModel: Model<XviFcUnspentStateFormRowDocument>,
     @InjectConnection()
     private readonly connection: Connection,
     private readonly fileInfoNormalizer: FileInfoNormalizerService,
@@ -206,54 +263,17 @@ export class RequestExemptionService {
       stateReasonOptions.map((option) => option.id),
     );
 
-    if (sanitized.ulb) {
-      const eligibleUlbFilter = await this.ulbEligibilityService.getEligibleUlbFilter(dto.stateId, 'XVIFC');
-      const exists = await this.ulbModel.exists({ ...eligibleUlbFilter, _id: sanitized.ulb });
-      if (!exists) {
-        throw new ForbiddenException(CANTONMENT_BOARD_XVIFC_INELIGIBLE_MESSAGE);
-      }
+    if (sanitized.exemptionFor === 'ULB') {
+      await this.assertUlbsEligible(dto.stateId, sanitized.ulbs);
     }
 
-    const existingDoc = await this.resolveExistingDocument(dto.stateId, dto.yearId, sanitized.ulb);
-
-    const existingByFormId = new Map((existingDoc?.data ?? []).map((entry) => [entry.formId, entry]));
-    const blocked = sanitized.reasonForExemption
-      .map((formId) => existingByFormId.get(formId))
-      .filter((entry): entry is ExemptionEntryData => !!entry && !canStateFinalSubmitForm(entry.currentFormStatus));
-
-    if (blocked.length > 0) {
-      const details = blocked
-        .map(
-          (entry) =>
-            `${reasonLabelById.get(entry.formId) ?? `Reason #${entry.formId}`} (${getFormStatusLabel(entry.currentFormStatus)})`,
-        )
-        .join(', ');
-      // ConflictException (409), not ForbiddenException (403) - see
-      // docs/adr/0002-eligibility-gating-and-race-window.md for why.
-      const subject = sanitized.ulb ? 'This ULB' : 'This state';
-      throw new ConflictException(
-        `${subject} already has a request for: ${details}. Check the Exemption Status list, and resubmit ` +
-          `that request if it needs revising, rather than filing a new one for the same reason.`,
-      );
-    }
-
-    if (sanitized.ulb) {
-      // Per-ULB branch: formId 30/31 map to a real Annual Accounts section; formId 23 (Elected
-      // Body) checks the ULB's current row value instead - see assertTargetFormsEligible.
-      await this.assertTargetFormsEligible(
-        sanitized.ulb,
-        dto.stateId,
-        dto.yearId,
-        sanitized.reasonForExemption,
-        reasonLabelById,
-      );
-    } else {
-      // Whole-state branch: only formId 22 (SFC Status) maps to a real target form to check today.
-      await this.assertTargetStateFormsEligible(dto.stateId, dto.yearId, sanitized.reasonForExemption, reasonLabelById);
-    }
+    // One document per ULB, or the single whole-state document (`ulb: null`).
+    const targets: (Types.ObjectId | null)[] = sanitized.exemptionFor === 'ULB' ? sanitized.ulbs : [null];
+    const existingDocs = await this.assertEveryTargetCanFile(targets, dto, sanitized, reasonLabelById);
 
     const userOid = new Types.ObjectId(user._id);
     const now = new Date();
+    const batchId = new Types.ObjectId();
 
     const newEntries: ExemptionEntryData[] = sanitized.reasonForExemption.map((formId) => ({
       formId,
@@ -265,70 +285,79 @@ export class RequestExemptionService {
       decidedBy: null,
       decidedAt: null,
       mohuaRemarks: null,
+      batchId,
     }));
-
     const submittedFormIds = new Set(sanitized.reasonForExemption);
-    const mergedData: ExemptionEntryData[] = [
-      ...(existingDoc?.data ?? []).filter((entry) => !submittedFormIds.has(entry.formId)),
-      ...newEntries,
-    ];
 
     const session = await this.connection.startSession();
-    let savedId: Types.ObjectId;
+    const savedIds: Types.ObjectId[] = [];
     try {
       session.startTransaction();
 
-      if (existingDoc) {
-        const updated = await this.model
-          .findOneAndUpdate(
-            { _id: existingDoc._id, updatedAt: existingDoc.updatedAt },
-            { $set: { data: mergedData, updatedBy: userOid } },
+      // Sequential on purpose: operations sharing one transaction's session must not run in parallel.
+      for (const [i, ulb] of targets.entries()) {
+        const existingDoc = existingDocs[i];
+        const mergedData: ExemptionEntryData[] = [
+          ...(existingDoc?.data ?? []).filter((entry) => !submittedFormIds.has(entry.formId)),
+          ...newEntries,
+        ];
+
+        if (existingDoc) {
+          const updated = await this.model
+            .findOneAndUpdate(
+              { _id: existingDoc._id, updatedAt: existingDoc.updatedAt },
+              { $set: { data: mergedData, updatedBy: userOid } },
+              { session },
+            )
+            .exec();
+          if (!updated) {
+            throw new ConflictException('This request changed while you were submitting. Reload and try again.');
+          }
+          savedIds.push(existingDoc._id);
+        } else {
+          const created = await this.model.create(
+            [
+              {
+                state: new Types.ObjectId(dto.stateId),
+                year: new Types.ObjectId(dto.yearId),
+                ulb,
+                data: mergedData,
+                createdBy: userOid,
+                updatedBy: userOid,
+                isActive: true,
+                isDeleted: false,
+              },
+            ],
             { session },
-          )
-          .exec();
-        if (!updated) {
-          throw new ConflictException('This request changed while you were submitting. Reload and try again.');
+          );
+          savedIds.push(created[0]._id);
         }
-        savedId = existingDoc._id;
-      } else {
-        const created = await this.model.create(
-          [
-            {
-              state: new Types.ObjectId(dto.stateId),
-              year: new Types.ObjectId(dto.yearId),
-              ulb: sanitized.ulb,
-              data: mergedData,
-              createdBy: userOid,
-              updatedBy: userOid,
-              isActive: true,
-              isDeleted: false,
-            },
-          ],
-          { session },
-        );
-        savedId = created[0]._id;
       }
 
       await this.formLogModel.insertMany(
-        newEntries.map((entry) => ({
-          requestId: savedId,
-          ulb: sanitized.ulb,
-          year: new Types.ObjectId(dto.yearId),
-          formId: entry.formId,
-          action: 'SUBMITTED' as const,
-          toStatus: FORM_STATUS.UNDER_REVIEW_BY_MOHUA,
-          toStatusLabel: getFormStatusLabel(FORM_STATUS.UNDER_REVIEW_BY_MOHUA),
-          actorStage: 'STATE' as const,
-          userInfo: { userId: userOid, role: user.role, ipAddress: ip ?? null, userAgent: userAgent ?? null },
-          snapshot: { supportingDetails: sanitized.supportingDetails, supportingFile: sanitized.supportingFile },
-        })),
+        targets.flatMap((ulb, i) =>
+          newEntries.map((entry) => ({
+            requestId: savedIds[i],
+            ulb,
+            year: new Types.ObjectId(dto.yearId),
+            formId: entry.formId,
+            action: 'SUBMITTED' as const,
+            toStatus: FORM_STATUS.UNDER_REVIEW_BY_MOHUA,
+            toStatusLabel: getFormStatusLabel(FORM_STATUS.UNDER_REVIEW_BY_MOHUA),
+            actorStage: 'STATE' as const,
+            userInfo: { userId: userOid, role: user.role, ipAddress: ip ?? null, userAgent: userAgent ?? null },
+            snapshot: { supportingDetails: sanitized.supportingDetails, supportingFile: sanitized.supportingFile },
+            batchId,
+          })),
+        ),
         { session },
       );
 
       await session.commitTransaction();
     } catch (err) {
       await session.abortTransaction();
-      if (this.isDuplicateKeyError(err)) {
+      // A concurrent filing for the same ULB: a create loses on the unique index, an update on a write conflict.
+      if (isMongoDuplicateKeyError(err) || isMongoWriteConflict(err)) {
         throw new ConflictException('Another request for this ULB was just filed. Reload and try again.');
       }
       throw err;
@@ -337,10 +366,115 @@ export class RequestExemptionService {
     }
 
     return xviFcSuccess('Exemption request submitted successfully.', {
-      _id: String(savedId),
+      _id: String(savedIds[0]),
+      requestIds: savedIds.map(String),
+      batchId: String(batchId),
       currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_MOHUA,
       currentFormStatusLabel: getFormStatusLabel(FORM_STATUS.UNDER_REVIEW_BY_MOHUA),
     });
+  }
+
+  /**
+   * Every named ULB must be an active, grant-eligible ULB of this state. A ULB of another state (or an
+   * unknown id) is an access violation (403); an inactive or excluded ULB of this state is a 409 naming
+   * it, since the UI logs the user out on any 403.
+   */
+  private async assertUlbsEligible(stateId: string, ulbs: Types.ObjectId[]): Promise<void> {
+    const eligibleUlbFilter = await this.ulbEligibilityService.getEligibleUlbFilter(stateId, 'XVIFC');
+    const eligibleCount = await this.ulbModel.countDocuments({ ...eligibleUlbFilter, _id: { $in: ulbs } });
+    if (eligibleCount === ulbs.length) return;
+
+    const [eligible, ownState] = await Promise.all([
+      this.ulbModel
+        .find({ ...eligibleUlbFilter, _id: { $in: ulbs } }, { _id: 1 })
+        .lean<{ _id: Types.ObjectId }[]>()
+        .exec(),
+      this.ulbModel
+        .find({ _id: { $in: ulbs }, state: new Types.ObjectId(stateId) }, { name: 1 })
+        .lean<{ _id: Types.ObjectId; name: string }[]>()
+        .exec(),
+    ]);
+    if (ownState.length !== ulbs.length) {
+      throw new ForbiddenException(CANTONMENT_BOARD_XVIFC_INELIGIBLE_MESSAGE);
+    }
+    const eligibleIds = new Set(eligible.map((ulb) => String(ulb._id)));
+    const names = ownState.filter((ulb) => !eligibleIds.has(String(ulb._id))).map((ulb) => ulb.name);
+    throw new ConflictException(
+      `These ULBs are inactive or not eligible for XVI-FC grants: ${names.join(', ')}. Remove them and submit again.`,
+    );
+  }
+
+  /**
+   * Runs every filing check for each target before anything is written, and returns each target's
+   * existing document (same order). The per-ULB checks read each form once for all ULBs, then check in
+   * memory. One ULB keeps its own 409; with several, one 409 names each blocked ULB and why.
+   */
+  private async assertEveryTargetCanFile(
+    targets: (Types.ObjectId | null)[],
+    dto: SaveRequestExemptionDto,
+    sanitized: SanitizedSubmission,
+    reasonLabelById: Map<number, string>,
+  ): Promise<(ExistingDocLean | null)[]> {
+    const reasons = sanitized.reasonForExemption;
+    if (sanitized.exemptionFor === 'STATE') {
+      const existingDoc = await this.resolveExistingDocument(dto.stateId, dto.yearId, null);
+      this.assertNoOpenRequest(existingDoc, null, reasons, reasonLabelById);
+      await this.assertTargetStateFormsEligible(dto.stateId, dto.yearId, reasons, reasonLabelById);
+      return [existingDoc];
+    }
+
+    const ulbs = targets as Types.ObjectId[];
+    const context = await this.loadUlbFilingContext(ulbs, dto.stateId, dto.yearId, reasons);
+    const failures: { ulb: Types.ObjectId; error: ConflictException }[] = [];
+    for (const ulb of ulbs) {
+      try {
+        this.assertUlbCanFile(ulb, context, reasons, reasonLabelById);
+      } catch (err) {
+        if (!(err instanceof ConflictException)) throw err;
+        failures.push({ ulb, error: err });
+      }
+    }
+    if (failures.length === 0) return ulbs.map((ulb) => context.existingByUlb.get(String(ulb)) ?? null);
+    if (ulbs.length === 1) throw failures[0].error;
+
+    const ulbInfoById = await this.resolveUlbNames(failures.map((failure) => failure.ulb));
+    const details = failures
+      .map(
+        (failure) => `${ulbInfoById.get(String(failure.ulb))?.name ?? String(failure.ulb)}: ${failure.error.message}`,
+      )
+      .join(' | ');
+    throw new ConflictException(
+      `${failures.length} of ${ulbs.length} selected ULBs can't be requested for the chosen reasons. ` +
+        `Remove them and submit again. ${details}`,
+    );
+  }
+
+  /** 409 when the target already has an open (pending or approved) request for one of these reasons. */
+  private assertNoOpenRequest(
+    existingDoc: ExistingDocLean | null,
+    ulb: Types.ObjectId | null,
+    reasonForExemption: number[],
+    reasonLabelById: Map<number, string>,
+  ): void {
+    const existingByFormId = new Map((existingDoc?.data ?? []).map((entry) => [entry.formId, entry]));
+    const blocked = reasonForExemption
+      .map((formId) => existingByFormId.get(formId))
+      .filter((entry): entry is ExemptionEntryData => !!entry && !canStateFinalSubmitForm(entry.currentFormStatus));
+    if (blocked.length === 0) return;
+
+    const details = blocked
+      .map(
+        (entry) =>
+          `${reasonLabelById.get(entry.formId) ?? `Reason #${entry.formId}`} (${getFormStatusLabel(entry.currentFormStatus)})`,
+      )
+      .join(', ');
+    // ConflictException (409), not ForbiddenException (403) - see
+    // docs/adr/0002-eligibility-gating-and-race-window.md for why.
+    const subject = ulb ? 'This ULB' : 'This state';
+    throw new ConflictException(
+      `${subject} already has a request for: ${details}. Check the Exemption Status list, and resubmit ` +
+        `that request if it needs revising, rather than filing a new one for the same reason.`,
+    );
   }
 
   /**
@@ -388,6 +522,7 @@ export class RequestExemptionService {
         currentFormStatusLabel: getFormStatusLabel(entry.currentFormStatus),
         submittedAt: entry.submittedAt ? new Date(entry.submittedAt).toISOString() : null,
         createdAt: doc.createdAt.toISOString(),
+        batchId: entry.batchId ? String(entry.batchId) : null,
       }));
     });
 
@@ -454,98 +589,178 @@ export class RequestExemptionService {
       .exec();
   }
 
-  /**
-   * Fails fast (409) if any submitted formId's own target form already has real progress. See
-   * docs/adr/0002-eligibility-gating-and-race-window.md for the fail-fast/re-verify pattern and why
-   * each formId's check is shaped differently.
-   */
-  private async assertTargetFormsEligible(
-    ulb: Types.ObjectId,
+  /** Reads, once for all `ulbs`, every document the requested reasons' checks need. */
+  private async loadUlbFilingContext(
+    ulbs: Types.ObjectId[],
     stateId: string,
     yearId: string,
     reasonForExemption: number[],
-    reasonLabelById: Map<number, string>,
-  ): Promise<void> {
+  ): Promise<UlbFilingContext> {
+    const state = new Types.ObjectId(stateId);
+    const year = new Types.ObjectId(yearId);
+    const ulbIn = { $in: ulbs };
+    const models: UlbTargetFormModels = { dur: this.durModel, slb: this.slbModel, bankAccount: this.bankAccountModel };
     const sectionFormIds = reasonForExemption.filter((formId) => formId in AFS_SECTION_TYPE_BY_FORM_ID);
-    if (sectionFormIds.length > 0) {
-      const sectionTypes = sectionFormIds.map((formId) => AFS_SECTION_TYPE_BY_FORM_ID[formId]);
-      const sectionDocs = await this.annualAccountModel
+    const ulbFormIds = reasonForExemption.filter((formId) => ULB_TARGET_FORM_IDS.includes(formId));
+
+    const [existingDocs, sectionDocs, ulbFormStatuses, electedBody, unspent] = await Promise.all([
+      this.model
+        .find({ state, year, ulb: ulbIn }, { state: 1, year: 1, ulb: 1, data: 1, updatedAt: 1 })
+        .lean<ExistingDocLean[]>()
+        .exec(),
+      sectionFormIds.length === 0
+        ? Promise.resolve([])
+        : this.annualAccountModel
+            .find(
+              {
+                ulb: ulbIn,
+                design_year: year,
+                sectionType: { $in: sectionFormIds.map((formId) => AFS_SECTION_TYPE_BY_FORM_ID[formId]) },
+              },
+              { ulb: 1, sectionType: 1, form_status_id: 1 },
+            )
+            .lean<{ ulb: Types.ObjectId; sectionType: 'audited' | 'unaudited'; form_status_id: number }[]>()
+            .exec(),
+      Promise.all(ulbFormIds.map((formId) => findUlbTargetFormStatuses(models, formId, ulbs, year))),
+      reasonForExemption.includes(EULB_FORM_ID) ? this.loadElectedBodyStatuses(ulbs, state, year, yearId) : null,
+      reasonForExemption.includes(FC_UNSPENT_FORM_ID) ? this.loadUnspentRows(ulbs, state, year, yearId) : null,
+    ]);
+
+    const formStatusByFormId = new Map<number, Map<string, number>>();
+    for (const formId of sectionFormIds) {
+      const sectionType = AFS_SECTION_TYPE_BY_FORM_ID[formId];
+      formStatusByFormId.set(
+        formId,
+        new Map(
+          sectionDocs
+            .filter((doc) => doc.sectionType === sectionType)
+            .map((doc) => [String(doc.ulb), doc.form_status_id]),
+        ),
+      );
+    }
+    ulbFormIds.forEach((formId, i) => formStatusByFormId.set(formId, ulbFormStatuses[i]));
+
+    return {
+      existingByUlb: new Map(existingDocs.map((doc) => [String(doc.ulb), doc])),
+      formStatusByFormId,
+      electedBody,
+      unspent,
+    };
+  }
+
+  /** Elected Body (23): each ULB's value on the active dataset, and the values that already count as
+   *  eligible (Elected Body's own live claim config). Null when nothing has been uploaded yet. */
+  private async loadElectedBodyStatuses(
+    ulbs: Types.ObjectId[],
+    state: Types.ObjectId,
+    year: Types.ObjectId,
+    yearId: string,
+  ): Promise<UlbFilingContext['electedBody']> {
+    const form = await this.electedBodyFormModel
+      .findOne({ state, year }, { activeDatasetVersion: 1 })
+      .lean<{ activeDatasetVersion: number }>()
+      .exec();
+    if (!form) return null;
+
+    const [rows, formJson] = await Promise.all([
+      this.electedBodyRowModel
         .find(
-          { ulb, design_year: new Types.ObjectId(yearId), sectionType: { $in: sectionTypes } },
-          { sectionType: 1, form_status_id: 1 },
+          { ulbId: { $in: ulbs }, year, datasetVersion: form.activeDatasetVersion, isActive: true },
+          { ulbId: 1, electedBodyStatus: 1 },
         )
-        .lean<{ sectionType: 'audited' | 'unaudited'; form_status_id: number }[]>()
-        .exec();
-      const statusIdBySectionType = new Map(sectionDocs.map((doc) => [doc.sectionType, doc.form_status_id]));
+        .lean<{ ulbId: Types.ObjectId; electedBodyStatus?: string }[]>()
+        .exec(),
+      this.formJsonService.findActiveByDesignYearAndFormId(yearId, EULB_FORM_ID),
+    ]);
+    const rowMatch = formJson.claimEligibility?.evaluator?.config as ClaimEligibilityRowMatchConfig | undefined;
+    return {
+      eligibleValues: rowMatch?.rowEligibleValues ?? [],
+      statusByUlb: new Map(
+        rows.filter((row) => row.electedBodyStatus).map((row) => [String(row.ulbId), row.electedBodyStatus!]),
+      ),
+    };
+  }
 
-      const ineligible = sectionFormIds
-        .map((formId) => ({ formId, statusId: statusIdBySectionType.get(AFS_SECTION_TYPE_BY_FORM_ID[formId]) }))
-        // No document at all = NOT_STARTED-equivalent = eligible; only a present, non-editable
-        // status blocks.
-        .filter(
-          (x): x is { formId: number; statusId: number } =>
-            x.statusId !== undefined && !ULB_EDITABLE_STATUS_IDS.includes(x.statusId),
-        );
-
-      if (ineligible.length > 0) {
-        const details = ineligible
-          .map(
-            (x) =>
-              `${reasonLabelById.get(x.formId) ?? `Reason #${x.formId}`} (${getUlbAudienceStatusLabel(x.statusId)})`,
-          )
-          .join(', ');
-        throw new ConflictException(
-          `This ULB already has real progress on: ${details}. An exemption can only be requested before the ` +
-            `ULB has submitted that form for state review.`,
-        );
-      }
-    }
-
-    if (reasonForExemption.includes(EULB_FORM_ID)) {
-      await this.assertElectedBodyRowNotAlreadyEligible(ulb, stateId, yearId, reasonLabelById);
-    }
+  /** FC Unspent (25): each ULB's active row in the State's declaration, read with formjson 25's own
+   *  claim config (the row field, its eligible values, and whether no row counts as eligible). */
+  private async loadUnspentRows(
+    ulbs: Types.ObjectId[],
+    state: Types.ObjectId,
+    year: Types.ObjectId,
+    yearId: string,
+  ): Promise<UlbFilingContext['unspent']> {
+    const formJson = await this.formJsonService.findActiveByDesignYearAndFormId(yearId, FC_UNSPENT_FORM_ID);
+    const rowMatch = formJson.claimEligibility?.evaluator?.config as ClaimEligibilityRowMatchConfig | undefined;
+    const rowField = rowMatch?.rowStatusField ?? 'eligibility';
+    const rows = await this.unspentRowModel
+      .find({ state, year, ulbId: { $in: ulbs }, isActive: true }, { ulbId: 1, [rowField]: 1 })
+      .lean<(Record<string, unknown> & { ulbId: Types.ObjectId })[]>()
+      .exec();
+    return {
+      rowField,
+      eligibleValues: rowMatch?.rowEligibleValues ?? [],
+      noRowIsEligible: rowMatch?.defaultWhenNoRow === 'ELIGIBLE',
+      rowByUlb: new Map(rows.map((row) => [String(row.ulbId), row])),
+    };
   }
 
   /**
-   * Elected Body (23) has no per-ULB submission-status document to check the way 30/31 do - checks
-   * the ULB's current row value against Elected Body's own live eligibility config instead. See
-   * docs/adr/0002-eligibility-gating-and-race-window.md.
+   * The filing checks for one ULB, in memory: no open request for the same reason, and each reason's
+   * target still has something to exempt (409 otherwise). See
+   * docs/adr/0002-eligibility-gating-and-race-window.md for why each reason is checked differently.
    */
-  private async assertElectedBodyRowNotAlreadyEligible(
+  private assertUlbCanFile(
     ulb: Types.ObjectId,
-    stateId: string,
-    yearId: string,
+    context: UlbFilingContext,
+    reasonForExemption: number[],
     reasonLabelById: Map<number, string>,
-  ): Promise<void> {
-    const form = await this.electedBodyFormModel
-      .findOne({ state: new Types.ObjectId(stateId), year: new Types.ObjectId(yearId) }, { activeDatasetVersion: 1 })
-      .lean<{ activeDatasetVersion: number }>()
-      .exec();
-    if (!form) return; // nothing uploaded yet - nothing to check
+  ): void {
+    const key = String(ulb);
+    this.assertNoOpenRequest(context.existingByUlb.get(key) ?? null, ulb, reasonForExemption, reasonLabelById);
 
-    const row = await this.electedBodyRowModel
-      .findOne(
-        { ulbId: ulb, year: new Types.ObjectId(yearId), datasetVersion: form.activeDatasetVersion, isActive: true },
-        { electedBodyStatus: 1 },
-      )
-      .lean<{ electedBodyStatus?: string }>()
-      .exec();
-    if (!row?.electedBodyStatus) return; // no row, or no value yet - nothing to check
-
-    const formJson = await this.formJsonService.findActiveByDesignYearAndFormId(yearId, EULB_FORM_ID);
-    const rowMatch = formJson.claimEligibility?.evaluator?.config as ClaimEligibilityRowMatchConfig | undefined;
-    const eligibleValues = rowMatch?.rowEligibleValues ?? [];
-
-    if (eligibleValues.includes(row.electedBodyStatus)) {
+    // No document at all = NOT_STARTED-equivalent = eligible; only a present, non-editable status blocks.
+    const ineligible = reasonForExemption.flatMap((formId) => {
+      const statusId = context.formStatusByFormId.get(formId)?.get(key);
+      return statusId !== undefined && !ULB_EDITABLE_STATUS_IDS.includes(statusId) ? [{ formId, statusId }] : [];
+    });
+    if (ineligible.length > 0) {
+      const details = ineligible
+        .map((x) => `${reasonLabelById.get(x.formId) ?? `Reason #${x.formId}`} (${describeTargetStatus(x.statusId)})`)
+        .join(', ');
       throw new ConflictException(
-        `This ULB's Elected Body status is already "${row.electedBodyStatus}" - ` +
+        `This ULB already has real progress on: ${details}. An exemption can only be requested before the ` +
+          `ULB has submitted that form for state review.`,
+      );
+    }
+
+    const electedBodyStatus = context.electedBody?.statusByUlb.get(key);
+    if (electedBodyStatus && context.electedBody!.eligibleValues.includes(electedBodyStatus)) {
+      throw new ConflictException(
+        `This ULB's Elected Body status is already "${electedBodyStatus}" - ` +
           `${reasonLabelById.get(EULB_FORM_ID) ?? 'Election / ULB constitution status'} can only be ` +
           `requested when the ULB's current status doesn't already meet the requirement.`,
       );
     }
+
+    if (context.unspent) {
+      const label = reasonLabelById.get(FC_UNSPENT_FORM_ID) ?? 'Unspent balance';
+      const row = context.unspent.rowByUlb.get(key);
+      if (!row && context.unspent.noRowIsEligible) {
+        throw new ConflictException(
+          `This ULB has no unspent balance in the State's declaration, so it already meets the ${label} ` +
+            `condition and there is nothing to exempt.`,
+        );
+      }
+      if (row && context.unspent.eligibleValues.includes(row[context.unspent.rowField])) {
+        throw new ConflictException(
+          `This ULB's row in the State's unspent balance declaration already meets the ${label} condition, ` +
+            `so there is nothing to exempt.`,
+        );
+      }
+    }
   }
 
-  /** Whole-state counterpart of `assertTargetFormsEligible` - only formId 22 (SFC Status) has a
+  /** Whole-state counterpart of `assertUlbCanFile` - only formId 22 (SFC Status) has a
    *  real target form to check today. See docs/adr/0002-eligibility-gating-and-race-window.md. */
   private async assertTargetStateFormsEligible(
     stateId: string,
@@ -588,24 +803,28 @@ export class RequestExemptionService {
     data: RequestExemptionDataDto,
     allowedUlbReasonFormIds: readonly number[],
     allowedStateReasonFormIds: readonly number[],
-  ): {
-    exemptionFor: 'ULB' | 'STATE';
-    ulb: Types.ObjectId | null;
-    reasonForExemption: number[];
-    supportingDetails: string;
-    supportingFile: FileInfo | null;
-  } {
+  ): SanitizedSubmission {
     const errors: XviFcValidationErrorMap = {};
     const exemptionFor: 'ULB' | 'STATE' = data.exemptionFor === 'STATE' ? 'STATE' : 'ULB';
 
-    let ulb: Types.ObjectId | null = null;
+    let ulbs: Types.ObjectId[] = [];
     let reasonForExemption: number[];
 
     if (exemptionFor === 'ULB') {
-      if (!data.ulb) {
+      // The DTO already turns one id into an array; also accept the bare string from internal callers.
+      const ulbIds = [...new Set(Array.isArray(data.ulb) ? data.ulb : data.ulb ? [data.ulb] : [])];
+      if (ulbIds.length === 0) {
         errors['ulb'] = [{ field: 'ulb', message: 'This field is required.', code: 'required' }];
+      } else if (ulbIds.length > MAX_ULBS_PER_REQUEST) {
+        errors['ulb'] = [
+          {
+            field: 'ulb',
+            message: `Select at most ${MAX_ULBS_PER_REQUEST} ULBs in one request.`,
+            code: 'maxItems',
+          },
+        ];
       } else {
-        ulb = new Types.ObjectId(data.ulb);
+        ulbs = ulbIds.map((id) => new Types.ObjectId(id));
       }
 
       reasonForExemption = data.reasonForExemption ?? [];
@@ -673,16 +892,11 @@ export class RequestExemptionService {
 
     return {
       exemptionFor,
-      ulb,
+      ulbs,
       reasonForExemption,
       supportingDetails,
       supportingFile: supportingFile ?? null,
     };
-  }
-
-  /** True for a MongoDB duplicate-key error (E11000) - the create path's race signal. */
-  private isDuplicateKeyError(err: unknown): boolean {
-    return (err as { code?: number } | null)?.code === 11000;
   }
 
   private buildFormPermissions(user: AuthUser, stateId: string): RequestExemptionPermissions {
