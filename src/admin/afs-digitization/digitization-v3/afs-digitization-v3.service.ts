@@ -69,6 +69,17 @@ interface StandardizationDocument {
   isDuplicate: boolean;
   digitizedAt: Date | null;
   error: string | null;
+  /** The ULB's own PDF: key in our bucket and a signed link; null when there is none */
+  pdfUrl: string | null;
+  pdfUrlSigned: string | null;
+  /** The digitized Excel (only once digitized): key in our bucket and a signed link */
+  excelUrl: string | null;
+  excelUrlSigned: string | null;
+  /** The PDF an admin uploaded for this statement, and its digitized Excel; null until uploaded / digitized */
+  afsPdfUrl: string | null;
+  afsPdfUrlSigned: string | null;
+  afsExcelUrl: string | null;
+  afsExcelUrlSigned: string | null;
 }
 
 /** One ULB for the chosen year and audit type, with the state of each of its four statements */
@@ -372,7 +383,10 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
     );
 
     const byUlb = new Map<string, StandardizationRow>();
-    selections.forEach(({ rows, records }, i) => {
+    const sign = (url: string | null | undefined) =>
+      url ? this.fileTokenService.signFileUrl(url, 'attachment') : null;
+
+    selections.forEach(({ rows, records, afsPdfs, afsRecords }, i) => {
       const docType = STANDARDIZATION_DOC_TYPES[i];
       for (const row of rows) {
         const key = row.ulb.toString();
@@ -393,12 +407,26 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
           entry = created;
         }
         const record = records.get(key);
+        const afsPdf = afsPdfs.get(key);
+        const afsRecord = afsRecords.get(key);
+        // An Excel is only offered for a file that is digitized (same rule as the digitization list)
+        const excelUrl = this.displayStatus(record) === DigitizationV3Statuses.DIGITIZED ? record?.excelUrl : undefined;
+        const afsExcelUrl =
+          this.displayStatus(afsRecord) === DigitizationV3Statuses.DIGITIZED ? afsRecord?.excelUrl : undefined;
         entry.documents[docType] = {
           status: this.displayStatus(record),
           hasPdf: !!row.pdfUrl,
           isDuplicate: row.isDuplicate,
           digitizedAt: record?.digitizedAt ?? null,
           error: record?.error ?? null,
+          pdfUrl: row.pdfUrl,
+          pdfUrlSigned: sign(row.pdfUrl),
+          excelUrl: excelUrl ?? null,
+          excelUrlSigned: sign(excelUrl),
+          afsPdfUrl: afsPdf?.pdfUrl ?? null,
+          afsPdfUrlSigned: sign(afsPdf?.pdfUrl),
+          afsExcelUrl: afsExcelUrl ?? null,
+          afsExcelUrlSigned: sign(afsExcelUrl),
         };
       }
     });
@@ -416,6 +444,14 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
           isDuplicate: false,
           digitizedAt: null,
           error: null,
+          pdfUrl: null,
+          pdfUrlSigned: null,
+          excelUrl: null,
+          excelUrlSigned: null,
+          afsPdfUrl: null,
+          afsPdfUrlSigned: null,
+          afsExcelUrl: null,
+          afsExcelUrlSigned: null,
         };
       }
     }

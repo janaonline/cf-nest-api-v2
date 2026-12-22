@@ -25,11 +25,14 @@ const row = (ulb: Types.ObjectId, ulbName: string, pdfUrl: string | null = 'x.pd
 /** A service whose per-statement selection is stubbed: `statuses[docType][ulb]` is that ULB's record status */
 function serviceWith(statuses: Record<string, Map<Types.ObjectId, DigitizationV3Statuses>>) {
   const service = Object.create(AfsDigitizationV3Service.prototype) as any;
+  service.fileTokenService = { signFileUrl: (url: string) => `signed:${url}` };
   service.loadSelection = jest.fn(async ({ docType }: { docType: string }) => {
     const map = statuses[docType];
     return {
       rows: [row(ulbC, 'C'), row(ulbA, 'A'), row(ulbB, 'B')],
-      records: new Map([...map].map(([ulb, status]) => [ulb.toString(), { status }])),
+      records: new Map([...map].map(([ulb, status]) => [ulb.toString(), { status, excelUrl: 'out.xlsx' }])),
+      afsPdfs: new Map(),
+      afsRecords: new Map(),
     };
   });
   return service as AfsDigitizationV3Service & { loadSelection: jest.Mock };
@@ -83,6 +86,23 @@ describe('AfsDigitizationV3Service.listStandardization', () => {
     const page2 = await service.listStandardization(query({ page: 2, limit: 2 }));
     expect(page2.data.map((r) => r.ulbName)).toEqual(['C']);
     expect(page2.totalCount).toBe(3);
+  });
+
+  it('returns the PDF and Excel paths, with signed links; the Excel only once digitized', async () => {
+    const statuses = Object.fromEntries(DOC_TYPES.map((d) => [d, allDigitized()]));
+    statuses['bal_sheet'] = new Map([[ulbA, D.FAILED], [ulbB, D.DIGITIZED], [ulbC, D.DIGITIZED]]);
+    const res = await serviceWith(statuses).listStandardization(query());
+    const [a, b] = res.data;
+
+    expect(b.documents.bal_sheet).toMatchObject({
+      pdfUrl: 'x.pdf',
+      pdfUrlSigned: 'signed:x.pdf',
+      excelUrl: 'out.xlsx',
+      excelUrlSigned: 'signed:out.xlsx',
+      afsPdfUrl: null,
+      afsExcelUrlSigned: null,
+    });
+    expect(a.documents.bal_sheet).toMatchObject({ pdfUrl: 'x.pdf', excelUrl: null, excelUrlSigned: null });
   });
 
   it('requires an audit type', async () => {
