@@ -63,6 +63,9 @@ describe('BankAccountService scope enforcement', () => {
       ulbId: dtoUlbId,
       stateId: stateId.toString(),
       designYearId,
+      agencyUniqueId: 'MPAGY0001234',
+      agencyName: 'Bhopal Municipal Corporation',
+      slsCode: 'MP2085',
       ifscCode: 'SBIN0123456',
       accountNumber: '123456789012',
       confirmAccountNumber: '123456789012',
@@ -363,6 +366,10 @@ describe('BankAccountService scope enforcement', () => {
     expect(result.data).toMatchObject({
       ulb: ulbId.toString(),
       designYear: yearId.toString(),
+      // Saved before the PFMS agency fields existed (TS-1442): returned as empty strings.
+      agencyUniqueId: '',
+      agencyName: '',
+      slsCode: '',
       ifscCode: 'SBIN0123456',
       accountNumberMasked: '********9012',
       accountNumberLast4: '9012',
@@ -508,6 +515,27 @@ describe('BankAccountService scope enforcement', () => {
       await service.submitBankAccount(dto, user);
 
       expect(bankAccountModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
+    });
+
+    it('stores the PFMS agency details with the bank account and returns them (TS-1442)', async () => {
+      const dto = makeSubmitDto();
+      bankAccountModel.findOne.mockReturnValue(q(null));
+      bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) => q({ _id: new Types.ObjectId(), ...update.$set }));
+      const user = makeUser({ role: UserRole.ADMIN, scope: Scope.ADMIN, accessLevel: AccessLevel.ADMIN });
+
+      const result = await service.submitBankAccount(dto, user);
+
+      const [, update] = bankAccountModel.findOneAndUpdate.mock.calls[0] as [unknown, { $set: Record<string, unknown> }];
+      expect(update.$set).toMatchObject({
+        agencyUniqueId: 'MPAGY0001234',
+        agencyName: 'Bhopal Municipal Corporation',
+        slsCode: 'MP2085',
+      });
+      expect(result.data).toMatchObject({
+        agencyUniqueId: 'MPAGY0001234',
+        agencyName: 'Bhopal Municipal Corporation',
+        slsCode: 'MP2085',
+      });
     });
 
     it('never checks for a cross-year record when submissionScope is PER_YEAR or unconfigured', async () => {

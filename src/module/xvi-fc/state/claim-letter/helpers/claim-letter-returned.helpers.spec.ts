@@ -64,6 +64,37 @@ describe('buildReturnSummary', () => {
     ]);
   });
 
+  it('uses what the return froze on its refs, even when the ULB mark was cleared at that moment', () => {
+    // A second SO tab set the mark back to PENDING as the return committed: the row has no soDecision any more.
+    const agra = new Types.ObjectId();
+    const summary = buildReturnSummary(
+      [
+        { ...ref(31, agra), remark: 'Not constituted', exemption: true },
+        { ...ref(33, agra), remark: 'Not constituted', exemption: false },
+      ],
+      [{ ulbId: agra, ulbSnapshot: { name: 'Agra' }, soDecision: null }],
+    );
+
+    expect(summary.ulbs).toEqual([
+      {
+        ulbId: String(agra),
+        ulbName: 'Agra',
+        items: ['Annual Accounts (Provisional) exemption', 'Bank Account'],
+        remark: 'Not constituted',
+      },
+    ]);
+  });
+
+  it('reads a placeholder remark, stored when the SO gave none, as no remark', () => {
+    const agra = new Types.ObjectId();
+    const summary = buildReturnSummary(
+      [{ ...ref(33, agra), remark: 'Returned for correction', exemption: false }],
+      [{ ulbId: agra, ulbSnapshot: { name: 'Agra' } }],
+    );
+
+    expect(summary.ulbs[0].remark).toBeNull();
+  });
+
   it('falls back to a plain name and no remark when the claim row is missing', () => {
     const ulb = new Types.ObjectId();
 

@@ -234,3 +234,83 @@ describe('FormReturnedNotificationService.notifyClaimLetterReturned', () => {
     expect(sent().map((m) => m.to)).toEqual(['a@state.gov']);
   });
 });
+
+describe('FormReturnedNotificationService.notifyReturnedForCorrectionBulk', () => {
+  const [ulbA, ulbB, ulbC] = [new Types.ObjectId(), new Types.ObjectId(), new Types.ObjectId()];
+  const template = { subject: 'Returned: {{formName}}', body: '{{ulbName}}|{{formName}}|{{returnReasonBlock}}' };
+
+  let userModel: { find: jest.Mock };
+  let ulbModel: { find: jest.Mock };
+  let emailTemplates: { findBySlug: jest.Mock };
+  let emailQueue: { addEmailJob: jest.Mock };
+  let service: FormReturnedNotificationService;
+  const sent = () =>
+    emailQueue.addEmailJob.mock.calls.map(([job]) => job as { to: string; subject: string; html: string });
+  const userFilter = (call: number) => (userModel.find.mock.calls[call] as [Record<string, unknown>])[0];
+
+  beforeEach(() => {
+    userModel = {
+      find: jest
+        .fn()
+        // Nodal officers first: only A has one.
+        .mockReturnValueOnce(q([{ ulb: ulbA, email: 'nodal-a@ulb.gov' }]))
+        // Then the primary ULB users of the rest: B has an accountant email, C has none.
+        .mockReturnValueOnce(q([{ ulb: ulbB, accountantEmail: 'acct-b@ulb.gov' }, { ulb: ulbC }])),
+    };
+    ulbModel = {
+      find: jest.fn().mockReturnValue(
+        q([
+          { _id: ulbA, name: 'Khowai' },
+          { _id: ulbB, name: '<b>Melaghar</b>' },
+        ]),
+      ),
+    };
+    emailTemplates = { findBySlug: jest.fn().mockResolvedValue(template) };
+    emailQueue = { addEmailJob: jest.fn().mockResolvedValue(undefined) };
+    const config = { get: jest.fn((key: string) => (key === 'CLIENT_URL' ? 'https://app.test' : undefined)) };
+
+    service = new FormReturnedNotificationService(
+      userModel as never,
+      ulbModel as never,
+      {} as never,
+      emailTemplates as never,
+      emailQueue as never,
+      config as never,
+      {} as never,
+    );
+  });
+
+  it('sends each ULB the single-return email, reading template, recipients and names in batched queries', async () => {
+    await service.notifyReturnedForCorrectionBulk({
+      ulbIds: [ulbA, ulbB, ulbC],
+      formName: 'Service Level Benchmarks',
+      note: 'Fix <i>coverage</i>',
+    });
+
+    expect(emailTemplates.findBySlug).toHaveBeenCalledTimes(1);
+    expect(ulbModel.find).toHaveBeenCalledTimes(1);
+    expect(userModel.find).toHaveBeenCalledTimes(2);
+    expect(userFilter(0)).toMatchObject({ ulb: { $in: [ulbA, ulbB, ulbC] }, isNodalOfficer: true });
+    expect(userFilter(1)).toMatchObject({ ulb: { $in: [ulbB, ulbC] }, role: Role.ULB });
+
+    // C has no recipient, so it is skipped; the others get their own name and the escaped remark.
+    expect(sent().map((job) => job.to)).toEqual(['nodal-a@ulb.gov', 'acct-b@ulb.gov']);
+    expect(sent()[0].html).toBe(
+      'Khowai|Service Level Benchmarks|<div class="reason-box"><p><strong>Remarks:</strong> Fix &lt;i&gt;coverage&lt;/i&gt;</p></div>',
+    );
+    expect(sent()[1].html).toContain('&lt;b&gt;Melaghar&lt;/b&gt;');
+  });
+
+  it('keeps going when one email fails to queue, and never throws', async () => {
+    emailQueue.addEmailJob.mockRejectedValueOnce(new Error('queue down'));
+    await expect(
+      service.notifyReturnedForCorrectionBulk({ ulbIds: [ulbA, ulbB], formName: 'SLB', note: null }),
+    ).resolves.toBeUndefined();
+    expect(emailQueue.addEmailJob).toHaveBeenCalledTimes(2);
+
+    emailTemplates.findBySlug.mockRejectedValue(new Error('template not found'));
+    await expect(
+      service.notifyReturnedForCorrectionBulk({ ulbIds: [ulbA], formName: 'SLB', note: null }),
+    ).resolves.toBeUndefined();
+  });
+});

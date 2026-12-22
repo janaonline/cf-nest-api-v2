@@ -107,10 +107,21 @@ export const MOHUA_CLAIM_LETTER_ULBS_MAX_LIMIT = 100;
 export const MOHUA_ULB_ELIGIBILITY_DEFAULT_LIMIT = 10;
 export const MOHUA_ULB_ELIGIBILITY_MAX_LIMIT = 50;
 export const MOHUA_ULB_ELIGIBILITY_CACHE_TTL_SECONDS = 15 * 60;
+/** The clear counter's expiry after its last bump; must stay far longer than any build. */
+export const MOHUA_ULB_ELIGIBILITY_GENERATION_TTL_SECONDS = 24 * 60 * 60;
 /** Refresh rebuilds only a cached check older than this, so repeated clicks don't re-run the whole State. */
 export const MOHUA_ULB_ELIGIBILITY_REFRESH_FLOOR_SECONDS = 60;
 
-export const MOHUA_ULB_ELIGIBILITY_FILTERS = ['ELIGIBLE', 'INELIGIBLE'] as const;
+/** The page's three buckets, in display order; together they cover every ULB once. */
+export const MOHUA_ULB_ELIGIBILITY_FILTERS = ['ELIGIBLE', 'EXEMPTION', 'INELIGIBLE'] as const;
+export type MohuaUlbEligibilityBucket = (typeof MOHUA_ULB_ELIGIBILITY_FILTERS)[number];
+
+/** Exemption request statuses the Exemption bucket covers: requested (5), returned (6), approved (7). */
+export const MOHUA_ULB_ELIGIBILITY_EXEMPTION_STATUSES: number[] = [
+  FORM_STATUS.UNDER_REVIEW_BY_MOHUA,
+  FORM_STATUS.RETURNED_BY_MOHUA,
+  FORM_STATUS.SUBMISSION_ACKNOWLEDGED_BY_MOHUA,
+];
 
 /** The `batch` filter value for ULBs held by no letter. */
 export const MOHUA_ULB_ELIGIBILITY_NOT_IN_LETTER = 'NONE';

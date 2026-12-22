@@ -1,4 +1,4 @@
-import type { Model, Types } from 'mongoose';
+import type { ClientSession, Model, Types } from 'mongoose';
 import { FORM_STATUS } from 'src/common/constants/form-status.constants';
 import { throwXviFcValidationError } from 'src/module/xvi-fc/common/response/xvi-fc-response.util';
 import type { DevolutionFormulaRowDocument } from 'src/schemas/xvi-fc/state/devolution-formula-row.schema';
@@ -47,8 +47,11 @@ export async function assertNoFrozenDfRows(
 export async function assertNoClaimLockedUlbs(
   lockModel: Model<ClaimLetterUlbLockDocument>,
   scope: { state: Types.ObjectId; year: Types.ObjectId; installment: number },
+  session?: ClientSession,
 ): Promise<void> {
-  const locked = await lockModel.countDocuments({ ...scope, lockState: { $in: ['ACTIVE', 'ACKNOWLEDGED'] } }).exec();
+  let query = lockModel.countDocuments({ ...scope, lockState: { $in: ['ACTIVE', 'ACKNOWLEDGED'] } });
+  if (session) query = query.session(session);
+  const locked = await query.exec();
   if (!locked) return;
   throwXviFcValidationError({
     excelFile: [

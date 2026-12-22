@@ -1,4 +1,11 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { InjectModel } from '@nestjs/mongoose';
 import { createHash } from 'crypto';
@@ -59,10 +66,12 @@ import {
   type BulkDecisionResult,
 } from 'src/module/xvi-fc/common/utils/xvi-fc-decision.util';
 import {
+  DOCUMENT_CHANGED_MESSAGE,
   isAwaitingManualReviewDecision,
   isUploadBlocked,
   nextPassedReplacements,
   PASSED_REPLACEMENTS_EXHAUSTED_MESSAGE,
+  unchangedSlotMatch,
   UPLOAD_BLOCKED_MESSAGE,
 } from 'src/common/utils/manual-review-cooldown.util';
 import { ConfirmDurUploadDto } from './dto/confirm-dur-upload.dto';
@@ -380,8 +389,11 @@ export class DurService {
       { $set: { financialYear: DUR_REPORTING_FINANCIAL_YEAR } },
     );
 
-    await this.durModel.updateOne(
-      { _id: dur._id, 'documents.docId': dto.docId },
+    // Compare-and-set: write only over the slot exactly as the checks above read it, so an upload
+    // that changed meanwhile (validation passed it, a concurrent upload replaced it) is never
+    // overwritten. Before the history row and the job, so a 409 leaves neither behind.
+    const written = await this.durModel.updateOne(
+      { _id: dur._id, documents: { $elemMatch: unchangedSlotMatch(dto.docId, docSlot) } },
       {
         $set: {
           'documents.$.currentUpload': currentUpload,
@@ -392,6 +404,7 @@ export class DurService {
         },
       },
     );
+    if (written.modifiedCount === 0) throw new ConflictException(DOCUMENT_CHANGED_MESSAGE);
 
     await this.uploadHistoryModel.create({
       durId: dur._id,
@@ -462,32 +475,42 @@ export class DurService {
       manualReviewRequestedAt: null,
     };
     const retryAt = new Date();
-    await Promise.all([
-      this.durModel.updateOne(
-        { _id: dur._id, 'documents.docId': docId },
-        {
-          $set: {
-            'documents.$.processingStatus': 'PROCESSING',
-            'documents.$.currentUpload.retryValidationAt': retryAt,
-            ...Object.fromEntries(
-              Object.entries(resetOcrInfo).map(([k, v]) => [`documents.$.currentUpload.ocrInfo.${k}`, v]),
-            ),
+    // Slot first, conditional on it still holding this not-passed upload (compare-and-set); the
+    // history row and the job follow only once that held.
+    const retried = await this.durModel.updateOne(
+      {
+        _id: dur._id,
+        documents: {
+          $elemMatch: {
+            docId,
+            'currentUpload.uploadId': docSlot.currentUpload.uploadId,
+            processingStatus: { $ne: 'PASSED' },
           },
-          $inc: { 'documents.$.currentUpload.retryValidationCount': 1 },
         },
-      ),
-      this.uploadHistoryModel.updateOne(
-        { uploadId: docSlot.currentUpload.uploadId },
-        {
-          $set: {
-            processingStatus: 'PROCESSING',
-            retryValidationAt: retryAt,
-            ...Object.fromEntries(Object.entries(resetOcrInfo).map(([k, v]) => [`ocrInfo.${k}`, v])),
-          },
-          $inc: { retryValidationCount: 1 },
+      },
+      {
+        $set: {
+          'documents.$.processingStatus': 'PROCESSING',
+          'documents.$.currentUpload.retryValidationAt': retryAt,
+          ...Object.fromEntries(
+            Object.entries(resetOcrInfo).map(([k, v]) => [`documents.$.currentUpload.ocrInfo.${k}`, v]),
+          ),
         },
-      ),
-    ]);
+        $inc: { 'documents.$.currentUpload.retryValidationCount': 1 },
+      },
+    );
+    if (retried.modifiedCount === 0) throw new ConflictException(DOCUMENT_CHANGED_MESSAGE);
+    await this.uploadHistoryModel.updateOne(
+      { uploadId: docSlot.currentUpload.uploadId },
+      {
+        $set: {
+          processingStatus: 'PROCESSING',
+          retryValidationAt: retryAt,
+          ...Object.fromEntries(Object.entries(resetOcrInfo).map(([k, v]) => [`ocrInfo.${k}`, v])),
+        },
+        $inc: { retryValidationCount: 1 },
+      },
+    );
 
     await this.enqueueValidationJob({
       uploadId: docSlot.currentUpload.uploadId,

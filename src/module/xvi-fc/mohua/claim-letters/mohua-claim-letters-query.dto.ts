@@ -2,9 +2,11 @@ import { Transform, Type } from 'class-transformer';
 import { IsBoolean, IsIn, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min } from 'class-validator';
 import {
   MOHUA_CLAIM_LETTER_ULBS_MAX_LIMIT,
+  MOHUA_ULB_ELIGIBILITY_EXEMPTION_STATUSES,
   MOHUA_ULB_ELIGIBILITY_FILTERS,
   MOHUA_ULB_ELIGIBILITY_LETTER_STATUSES,
   MOHUA_ULB_ELIGIBILITY_MAX_LIMIT,
+  type MohuaUlbEligibilityBucket,
 } from './mohua-claim-letters.constants';
 
 export class GetMohuaClaimLetterUlbsQueryDto {
@@ -37,7 +39,13 @@ export class GetMohuaUlbEligibilityQueryDto {
 
   @IsOptional()
   @IsIn(MOHUA_ULB_ELIGIBILITY_FILTERS)
-  eligibility?: (typeof MOHUA_ULB_ELIGIBILITY_FILTERS)[number];
+  eligibility?: MohuaUlbEligibilityBucket;
+
+  /** An exemption request status: 5 requested, 6 returned, 7 approved. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsIn(MOHUA_ULB_ELIGIBILITY_EXEMPTION_STATUSES)
+  exemptionStatus?: number;
 
   /** A batch number (1-10) or NONE for ULBs in no letter. */
   @IsOptional()

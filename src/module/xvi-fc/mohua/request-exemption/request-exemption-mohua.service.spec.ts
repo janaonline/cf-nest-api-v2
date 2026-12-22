@@ -12,6 +12,8 @@ import { XviFcSfcStatus } from 'src/schemas/xvi-fc/state/sfc-status.schema';
 import { ElectedUrbanLocalBodiesForm } from 'src/schemas/xvi-fc/state/elected-urban-local-bodies-form.schema';
 import { ElectedUrbanLocalBodiesRow } from 'src/schemas/xvi-fc/state/elected-urban-local-bodies-row.schema';
 import { FormJsonService } from 'src/master/form-json/form-json.service';
+import { ConfigService } from '@nestjs/config';
+import { RedisService } from 'src/core/services/redis/redis.service';
 import { RequestExemptionMohuaService } from './request-exemption-mohua.service';
 
 /** find/findById/findOne().lean().session().exec() chain mock. */
@@ -54,6 +56,7 @@ describe('RequestExemptionMohuaService', () => {
   let formJsonService: { findActiveByDesignYearAndFormId: jest.Mock };
   let session: ReturnType<typeof makeSession>;
   let connection: { startSession: jest.Mock };
+  let redis: { del: jest.Mock; incr: jest.Mock; expire: jest.Mock };
 
   function pendingDoc(formId: number, overrides: Record<string, unknown> = {}) {
     return {
@@ -79,6 +82,11 @@ describe('RequestExemptionMohuaService', () => {
   beforeEach(async () => {
     session = makeSession();
     connection = { startSession: jest.fn().mockResolvedValue(session) };
+    redis = {
+      del: jest.fn().mockResolvedValue(undefined),
+      incr: jest.fn().mockResolvedValue(1),
+      expire: jest.fn().mockResolvedValue(undefined),
+    };
 
     exemptionModel = {
       findById: jest.fn().mockReturnValue(q(pendingDoc(30))),
@@ -109,10 +117,46 @@ describe('RequestExemptionMohuaService', () => {
         { provide: getModelToken(ElectedUrbanLocalBodiesRow.name), useValue: electedBodyRowModel },
         { provide: getConnectionToken(), useValue: connection },
         { provide: FormJsonService, useValue: formJsonService },
+        { provide: RedisService, useValue: redis },
+        { provide: ConfigService, useValue: { get: () => 'test' } },
       ],
     }).compile();
 
     service = module.get(RequestExemptionMohuaService);
+  });
+
+  describe("the State's ULB Eligibility check", () => {
+    const key = `mohuaUlbEligibility:v2:test:${String(stateId)}:${String(yearId)}:1`;
+
+    it('is cleared after a decision made on its own commits, bumping its generation so no older build caches', async () => {
+      await service.approve(requestId.toString(), 30, mohuaUser, '127.0.0.1', 'jest');
+      expect(redis.del).toHaveBeenCalledWith(key);
+      expect(redis.incr).toHaveBeenCalledWith(`${key}:gen`);
+      expect(session.commitTransaction.mock.invocationCallOrder[0]).toBeLessThan(redis.del.mock.invocationCallOrder[0]);
+
+      redis.del.mockClear();
+      await service.reject(requestId.toString(), 30, 'Not justified', mohuaUser, '127.0.0.1', 'jest');
+      expect(redis.del).toHaveBeenCalledWith(key);
+    });
+
+    it("is left to the SO's approve or return inside its transaction, which clears it after commit", async () => {
+      const soSession = makeSession();
+      await service.approve(requestId.toString(), 30, mohuaUser, '127.0.0.1', 'jest', soSession as never);
+      expect(redis.del).not.toHaveBeenCalled();
+      expect(redis.incr).not.toHaveBeenCalled();
+    });
+
+    it('never fails the decision when Redis does', async () => {
+      redis.del.mockRejectedValue(new Error('Redis down'));
+      await expect(service.approve(requestId.toString(), 30, mohuaUser, '127.0.0.1', 'jest')).resolves.toBeDefined();
+    });
+
+    it('does not wait for Redis: the decision answers while Redis hangs', async () => {
+      const never = new Promise<never>(() => undefined);
+      redis.del.mockReturnValue(never);
+      redis.incr.mockReturnValue(never);
+      await expect(service.approve(requestId.toString(), 30, mohuaUser, '127.0.0.1', 'jest')).resolves.toBeDefined();
+    });
   });
 
   describe('approve', () => {

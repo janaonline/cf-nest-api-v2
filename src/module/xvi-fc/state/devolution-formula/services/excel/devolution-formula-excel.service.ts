@@ -419,6 +419,18 @@ export class DevolutionFormulaExcelService {
     try {
       session.startTransaction();
 
+      // The checks above ran before the file was read. Again inside the transaction: a submit or a claim lock (which
+      // needs the form approved first) since then is refused here, and one after this read conflicts with the form
+      // write below.
+      const current = await this.formModel
+        .findOne(formFilter)
+        .select('currentFormStatus')
+        .session(session)
+        .lean<{ currentFormStatus?: number } | null>()
+        .exec();
+      if (current) assertCanStateEditForm(current.currentFormStatus ?? FORM_STATUS.NOT_STARTED);
+      await assertNoClaimLockedUlbs(this.claimLetterUlbLockModel, formFilter, session);
+
       const updatedForm = await this.formModel
         .findOneAndUpdate(
           formFilter,

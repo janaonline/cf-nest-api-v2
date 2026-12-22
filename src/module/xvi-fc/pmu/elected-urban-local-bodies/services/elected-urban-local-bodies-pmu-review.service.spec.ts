@@ -543,6 +543,31 @@ describe('ElectedUrbanLocalBodiesPmuReviewService', () => {
       expect(transitions[0].rejectionRemark).toBe('Dates inconsistent with registry.');
     });
 
+    it('passes "Mark ineligible" on to the parent write (TS-1490)', async () => {
+      domainService['getActiveRows'] = jest
+        .fn()
+        .mockResolvedValue([makeRow({ rowStatus: FORM_STATUS.UNDER_REVIEW_BY_PMU })]);
+
+      await service.rejectCompleteForm(
+        stateOid.toString(),
+        yearOid.toString(),
+        'Not eligible.',
+        pmuUser,
+        '127.0.0.1',
+        'jest',
+        true,
+      );
+
+      expect(domainService['transitionParent']).toHaveBeenCalledWith(
+        formOid,
+        FORM_STATUS.RETURNED_BY_PMU,
+        'Not eligible.',
+        userOid,
+        mockSession,
+        true,
+      );
+    });
+
     it('transitions the parent to RETURNED_BY_PMU and writes PMU_REJECT history atomically', async () => {
       domainService['getActiveRows'] = jest
         .fn()
@@ -563,6 +588,7 @@ describe('ElectedUrbanLocalBodiesPmuReviewService', () => {
         'Fix this.',
         userOid,
         mockSession,
+        false,
       );
       expect(domainService['insertParentHistory']).toHaveBeenCalledWith(
         expect.objectContaining({ _id: formOid }),

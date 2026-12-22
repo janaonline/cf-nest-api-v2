@@ -262,6 +262,7 @@ export class DevolutionFormulaPmuReviewService {
     user: AuthUser,
     ip: string,
     userAgent: string,
+    markIneligible = false,
   ): Promise<XviFcApiResponse<DevolutionFormulaPmuSubmitData>> {
     assertPmuReviewerAccess(user);
 
@@ -289,6 +290,7 @@ export class DevolutionFormulaPmuReviewService {
       userOid,
       ip,
       userAgent,
+      markIneligible,
     );
 
     void this.formReturnedNotification.notifyStateFormReturned({
@@ -329,9 +331,11 @@ export class DevolutionFormulaPmuReviewService {
     userOid: Types.ObjectId,
     ip: string,
     userAgent: string,
+    markIneligible = false,
   ): Promise<void> {
     const setFields: Record<string, unknown> = { currentFormStatus: toStatus, updatedBy: userOid };
     if (rejectionRemarks !== undefined) setFields['rejectionRemarks'] = rejectionRemarks;
+    if (markIneligible) setFields['markedIneligible'] = true;
 
     await this.pmuReviewHelper.transitionForm<DevolutionFormulaFormDocument>({
       formModel: this.formModel,

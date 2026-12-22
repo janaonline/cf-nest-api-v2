@@ -48,6 +48,10 @@ npm run migrate:xvifc-rejection-remarks   # Renames the 5 State forms' return re
                                           # Devolution, FC Unspent, GTC): moves `pmuRemarks` and, on Devolution/FC Unspent,
                                           # `mohuaRemarks` into it, then unsets both (scripts/migrate-xvifc-rejection-remarks.ts).
                                           # Run it with the deploy that renames the field. Re-runnable; `-- --dry-run` counts only
+npm run migrate:xvifc-pfms-agency-fields  # TS-1442: adds Agency Unique ID / Agency Name / SLS Code mapped to at the top of every active
+                                          # Bank Account (PFMS) formjson 33 (left column; IFSC/account fields move to the right column),
+                                          # from PFMS_AGENCY_FIELDS (scripts/add-xvifc-pfms-agency-fields.ts). Re-runnable; `-- --dry-run`
+                                          # reports only; clears the no-TTL FormJson cache unless `-- --no-cache-clear`
 npm run seed:xvifc-pmu-doe-menu           # Gives the MOHUA_PMU and DOE roles their sidebar rows (Overview, Profile > People
                                           # and Roles, Support) for every MoHUA menu year (scripts/seed-xvifc-pmu-doe-menu.ts).
                                           # Idempotent; `-- --dry-run` reports, `-- --year <id>` limits to one year. The side
@@ -83,7 +87,8 @@ src/
 │                        # Board exclusion from 'XVIFC') — consumed by both module/auth (login-time gate)
 │                        # and module/xvi-fc (write-path guards, list/template/count filters). Its
 │                        # ineligible-UlbType-id cache is Redis-backed (RedisService) and purely
-│                        # event-driven — no TTL — cleared only by admin/ulb-types's CRUD (below).
+│                        # event-driven — no TTL — cleared only by admin/ulb-types's CRUD (below). A Redis
+│                        # error is logged and the answer comes from MongoDB, so an outage doesn't block login.
 │                        # `ulb-eligibility.constants.ts` holds the user-facing ineligibility message
 │                        # every call site throws — do not retype the literal string; the frontend
 │                        # (login.component.ts) matches on it verbatim to redirect instead of showing
@@ -100,15 +105,25 @@ src/
 │   │                    # ($addToSet/$pull) so concurrent admins never overwrite each other; a raw PATCH form-json/:id keeps
 │   │                    # stored exemptStateIds for entries that omit the field. Copying a formjson to start a new year copies
 │   │                    # its exemptions too — review them on the Document Exemptions page for the new year
+│   │                    # Bank Account (PFMS, formId 33) also stores the PFMS agency details (TS-1442): agencyUniqueId / slsCode (saved upper case,
+│   │                    # no spaces) and agencyName, required on every submit; forms submitted earlier keep them empty until support fills them
 │   │                    # `GET xvi-fc/form-status/:ulbId/:yearId` also returns `stateConditions` — the State-filed SFC answer, Elected
 │   │                    # Body status, FC Unspent Yes/No (per ULB; the amount is not sent) and ULB-wise allocation for that one ULB (`ulb-state-conditions.service.ts`). Each
-│   │                    # entry is `visible: false` with no value until PMU has approved all 5 State forms (each in `ULB_VISIBLE_STATE_FORM_STATUSES`:
-│   │                    # 15, 5 and 7; a whole-State SFC exemption counts for SFC); a ULB user may only read its own ULB
+│   │                    # entry is `visible: false` with no value until PMU has acted on all 5 State forms (approved 15/5/7 or returned 14/16/6,
+│   │                    # `ULB_PMU_DECIDED_STATE_FORM_STATUSES`; a whole-State SFC exemption counts for SFC); then each form on its own:
+│   │                    # approved -> `visible` with its value, returned -> `returned` (+ `ineligible` if PMU ticked it); a ULB user may only
+│   │                    # read its own ULB.
+│   │                    # `stateConditions.ineligibleForms` (TS-1490) lists the State forms PMU returned with "Mark ineligible" ticked
+│   │                    # (`markedIneligible` on the form, still at 14 or a draft at 2; an exempt SFC is left out), with PMU's remark; not gated by `visible`, shown on every ULB's
+│   │                    # Conditions page until the State resubmits
 │   ├── state/           # sfc-status, elected-urban-local-bodies, devolution-formula, fc-unspent-declaration, gtc, dashboard,
 │   │                    # notifications (read-only feed for the State navbar bell + sidebar dots: the 5 State
 │   │                    # forms' raw status via MohuaStateConditionsService + a count of ULB forms awaiting
 │   │                    # State review + a count of claim letters MoHUA returned (16/6) with no letter submitted
 │   │                    # in the same slot since; stateless, nothing stored),
+│   │                    # state-profile (the State's own department details + PFMS SLS Code on its `states` document,
+│   │                    # `xviFcProfile` + top-level `slsCode`: GET/PUT xvi-fc/state-profile[/department|/pfms]; STATE scope only, state from the token;
+│   │                    # save needs MANAGE_USERS = the State Admin; shown on the State Team & Roles page; not yet used by the claim letter),
 │   │                    # request-exemption (discretionary STATE→MoHUA exemption requests, formId 34 — see
 │   │                    # master/form-json-config/CLAUDE.md's formId registry). Two branches share one collection
 │   │                    # (xvifc_eligibility_exemptions): per-ULB (`ulb` a real ObjectId, one document per
@@ -150,8 +165,10 @@ src/
 │   │                    # state's first-claim status, installment allocation (half of basic + performance from grantAllocation) and amount claimed, plus a national `overview` (total allocation; claims submitted / under SO review / approved = 5+7 / returned, each with claims, states and amount — released isn't tracked yet); .../state/:stateId/:yearId/:installment — one
 │   │                    # state's letters; .../letter/:id and .../letter/:id/ulbs; .../ulb-eligibility/:stateId/:yearId/:installment — every ULB of a
 │   │                    # State, live: the letter's condition columns (a failed ULB form shows its own status), Eligible / Ineligible (a failed
-│   │                    # ULB condition or no devolution allocation; a failed State condition is a banner) and the letter holding it. The
-│   │                    # condition check is cached 15 min in Redis (`mohuaUlbEligibility:*`, refresh=true rebuilds once the copy is over a minute old; Redis errors fall back to no cache); locks and letters are read
+│   │                    # ULB condition or no devolution allocation; a failed State condition is a banner; the page's toggle adds an
+│   │                    # Exemption bucket for ULBs with an exemption request, see mohua/claim-letters/CLAUDE.md) and the letter holding it. The
+│   │                    # condition check is cached 15 min in Redis (`mohuaUlbEligibility:*`, refresh=true rebuilds once the copy is over a minute old; cleared when
+│   │                    # the SO approves or returns a letter or MoHUA decides an exemption; Redis errors fall back to no cache); locks and letters are read
 │   │                    # live; search, filters and paging run in memory (MohuaUlbEligibilityService). Lists letters at status 15 (under SO review), 16 (returned by the SO),
 │   │                    # 5 (under MoHUA review), 6 (returned by MoHUA) and 7 (acknowledged, read-only) that are READY, not abandoned and not superseded — MOHUA_CLAIM_LETTERS_LISTED_STATUSES;
 │   │                    # each letter row and the letter detail carry its `batchNumber` (1 to formjson 26 `meta.maxClaimLetters`, default 3) and `returnedWith` (the letter whose State-form return also returned it, ADR 0009). A state's letters response also carries a
@@ -179,15 +196,18 @@ src/
 │   │                    # sent back as `affectedLetterIds`; a changed set is a 409) and clears its drafts' signed letters, all in one transaction.
 │   │                    # om (Office Memorandum, one per claim letter the SO verified: GET xvi-fc/mohua/om/:yearId/:installment lists
 │   │                    # States and their verified letters; .../letter/:id/document + PATCH .../draft (the "No." and "Dated" boxes);
-│   │                    # POST .../letter/:id/generate numbers it OM/<STATE>/<FY>/<n>, freezes its content and returns one PDF: the OM, the claim letter's ULB lists (frozen with the OM), then the
-│   │                    # claim letter's annexures from its frozen final PDF; GET :omId/pdf; PUT :omId/signed-file (PDF, 5 MB); GET history/:yearId/:installment. The GETs are open to MoHUA, DoE and
-│   │                    # PMU (read-only monitoring) and ADMIN; draft, generate and the signed upload are MoHUA's. The SO's approve copies
+│   │                    # POST .../letter/:id/generate numbers it OM/<STATE>/<FY>/<n>, freezes its content, keeps the SO's edited text (PUT .../letter/:id/document saves edits to the draft or generated OM, POST .../letter/:id/document/reset restores the system text, both until the signed upload);
+│   │                    # GET :omId/pdf returns one PDF: the edited OM, the claim letter's ULB lists (frozen with the OM), then the
+│   │                    # claim letter's annexures from its frozen final PDF; PUT :omId/signed-file (PDF, 5 MB); GET history/:yearId/:installment. The GETs are open to MoHUA, DoE and
+│   │                    # PMU (read-only monitoring) and ADMIN; draft, generate, edits and the signed upload are MoHUA's. The SO's approve copies
 │   │                    # the letter's ULBs into xvifc_om_ulbs; rows A-K come from the claim letter's own document — see mohua/om/CLAUDE.md)
 │   ├── admin/form-actions/ # Portal Admin (ADMIN scope only) actions on ULB forms, driven by `formjsons.adminWorkflow`
 │   │                    # (read + validated by common/admin-workflow) and bounded by a per-form adapter. SLB only today: "Return to ULB"
 │   │                    # moves 8 -> 4 (shown "Returned"), blocked while the ULB is in any claim letter (draft too), logged in
-│   │                    # xvifc_slb_form_logs. GET :yearId/forms, GET :formId/:yearId/ulbs, GET/POST :formId/:yearId/ulb/:ulbId.
-│   │                    # See admin/form-actions/CLAUDE.md and its ADR 0001
+│   │                    # xvifc_slb_form_logs. GET :yearId/forms, GET :formId/:yearId/ulbs, GET/POST :formId/:yearId/ulb/:ulbId,
+│   │                    # plus bulk: GET :formId/:yearId/bulk-preview (a State's eligible/excluded ULBs) and POST
+│   │                    # :formId/:yearId/bulk (ticked ULBs or a State; ineligible ones skipped with a reason, rows share a
+│   │                    # batchId). See admin/form-actions/CLAUDE.md and its ADRs 0001-0002
 │   ├── side-menu/, cache/, common/ # XviFcCacheService/Interceptor, form-actors, form-status-access helpers,
 │   │                     # YearAccessService (dynamic year access/exemption for new ULBs - see below),
 │   │                     # XviFcUlbOptionsService/Controller (GET xvi-fc/ulb-options?stateId=&yearId= - a

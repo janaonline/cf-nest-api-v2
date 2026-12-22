@@ -27,11 +27,28 @@ import {
 
 /**
  * State-form statuses that count as "approved by PMU": PMU approved it (under SO review, 15) or it went further (under
- * MoHUA review 5, acknowledged 7). The ULB sees the State's data only once **all five** State forms (SFC, Elected
- * Body, Devolution, FC Unspent, GTC) are here; until then every value reads "Awaiting State Upload", so nothing PMU
- * hasn't approved reaches the browser. A whole-State SFC exemption (under review or approved) counts as SFC done.
+ * MoHUA review 5, acknowledged 7). An approved form's value reaches the ULB, but only once PMU has acted on all five
+ * forms (see ULB_PMU_DECIDED_STATE_FORM_STATUSES). A whole-State SFC exemption (under review or approved) counts as SFC
+ * approved.
  */
 export const ULB_VISIBLE_STATE_FORM_STATUSES: readonly number[] = [...MOHUA_STATE_FORM_APPROVED_STATUSES];
+
+/** Returned to the State for correction: by PMU (14), the SO (16) or MoHUA (6). */
+export const ULB_RETURNED_STATE_FORM_STATUSES: readonly number[] = [
+  FORM_STATUS.RETURNED_BY_PMU,
+  FORM_STATUS.RETURNED_BY_SO,
+  FORM_STATUS.RETURNED_BY_MOHUA,
+];
+
+/**
+ * PMU has acted on the form: approved (or further) or returned. Until all five State forms (SFC, Elected Body,
+ * Devolution, FC Unspent, GTC) are here, every row reads "Awaiting State Upload" and no value is sent; after that each
+ * form shows its own outcome - its value if approved, `returned` (and `ineligible`) if not.
+ */
+export const ULB_PMU_DECIDED_STATE_FORM_STATUSES: readonly number[] = [
+  ...ULB_VISIBLE_STATE_FORM_STATUSES,
+  ...ULB_RETURNED_STATE_FORM_STATUSES,
+];
 
 /** Shown as the SFC value when the State is exempt from SFC rather than filing it. */
 const SFC_EXEMPTED_VALUE = 'Exempted';
@@ -44,7 +61,12 @@ const FC_UNSPENT_NO = 'No';
 export interface UlbStateCondition {
   form_status: string;
   form_status_id: number;
+  /** PMU has acted on all five State forms and approved this one. */
   visible: boolean;
+  /** PMU has acted on all five State forms and this one went back to the State (14/16/6). */
+  returned: boolean;
+  /** `returned` and PMU ticked "Mark ineligible" (TS-1490). */
+  ineligible: boolean;
   /** Text answer (SFC, Elected Body, FC Unspent Yes / No). */
   value: string | null;
   /** Whole rupees (ULB-wise allocation). */
@@ -56,17 +78,31 @@ export interface UlbStateConditions {
   electedBody: UlbStateCondition;
   devolution: UlbStateCondition;
   fcUnspent: UlbStateCondition;
+  /**
+   * State forms PMU returned with "Mark ineligible" ticked (TS-1490), until the State resubmits (still at 14, or a
+   * draft at 2). An exempt SFC Status is left out. Not gated by `visible`.
+   */
+  ineligibleForms: UlbIneligibleStateForm[];
 }
 
-type LeanForm = { _id: Types.ObjectId; currentFormStatus?: number; activeDatasetVersion?: number };
-type LeanUnspentForm = LeanForm & { isFcUnspent?: boolean | null };
-type LeanSfc = { currentFormStatus?: number; data?: Record<string, unknown> };
+/** One State form PMU marked ineligible, with PMU's remark; shown to every ULB of the State. */
+export interface UlbIneligibleStateForm {
+  formName: string;
+  remarks: string | null;
+}
+
+/** Fields every State form carries for the "marked ineligible" notice. */
+type IneligibleFields = { currentFormStatus?: number; markedIneligible?: boolean; rejectionRemarks?: string | null };
+type LeanForm = IneligibleFields & { _id: Types.ObjectId; activeDatasetVersion?: number; isFcUnspent?: boolean | null };
+type LeanSfc = IneligibleFields & { data?: Record<string, unknown> };
+
+const INELIGIBLE_FIELDS = 'markedIneligible rejectionRemarks';
 
 /**
  * What the State has filed for one ULB — SFC, Elected Body, FC Unspent and the ULB-wise allocation —
  * for the ULB's "Conditions" page. Read-only; every row lookup is scoped to the one ULB so no other
- * ULB's figure is ever returned. All four show together, and only once PMU has approved all five
- * State forms (see ULB_VISIBLE_STATE_FORM_STATUSES).
+ * ULB's figure is ever returned. Nothing shows until PMU has acted on all five State forms; then each
+ * shows its own outcome (see ULB_PMU_DECIDED_STATE_FORM_STATUSES).
  */
 @Injectable()
 export class UlbStateConditionsService {
@@ -88,7 +124,7 @@ export class UlbStateConditionsService {
     const [sfcForm, ebForm, dfForm, unspentForm, gtcForm, sfcExemption] = await Promise.all([
       this.sfcModel
         .findOne({ ...live, formType: SFC_STATUS_FORM_TYPE, isActive: true, isDeleted: { $ne: true } })
-        .select('currentFormStatus data')
+        .select(`currentFormStatus data ${INELIGIBLE_FIELDS}`)
         .lean<LeanSfc>()
         .exec(),
       this.findForm(this.ebFormModel, { ...live, formType: EULB_FORM_TYPE, isActive: true, isDeleted: { $ne: true } }),
@@ -101,7 +137,7 @@ export class UlbStateConditionsService {
       this.unspentFormModel
         .findOne({ ...live, formType: FC_UNSPENT_STATE_FORM_TYPE, isDeleted: false })
         .select('_id currentFormStatus isFcUnspent')
-        .lean<LeanUnspentForm>()
+        .lean<LeanForm>()
         .exec(),
       this.findForm(this.gtcModel, {
         ...live,
@@ -112,24 +148,40 @@ export class UlbStateConditionsService {
       resolveSfcExemptionStatus(this.exemptionResolver, stateId, yearId),
     ]);
 
-    const approved = (status: number | undefined) =>
-      status !== undefined && ULB_VISIBLE_STATE_FORM_STATUSES.includes(status);
+    const approved = (form: IneligibleFields | null) => inStatuses(ULB_VISIBLE_STATE_FORM_STATUSES, form);
+    const decided = (form: IneligibleFields | null) => inStatuses(ULB_PMU_DECIDED_STATE_FORM_STATUSES, form);
     const sfcExempt = sfcExemption !== null;
-    // One gate for all four values: every State form approved by PMU (SFC may be exempt instead).
-    const visible =
-      (approved(sfcForm?.currentFormStatus) || sfcExempt) &&
-      approved(ebForm?.currentFormStatus) &&
-      approved(dfForm?.currentFormStatus) &&
-      approved(unspentForm?.currentFormStatus) &&
-      approved(gtcForm?.currentFormStatus);
+    // Nothing shows until PMU has acted on every State form (SFC may be exempt instead); then each form on its own.
+    const pmuDone =
+      (decided(sfcForm) || sfcExempt) && decided(ebForm) && decided(dfForm) && decided(unspentForm) && decided(gtcForm);
+    const show = (form: IneligibleFields | null) => pmuDone && approved(form);
+    const withOutcome = (condition: UlbStateCondition, form: IneligibleFields | null): UlbStateCondition => {
+      const returned = pmuDone && !condition.visible && inStatuses(ULB_RETURNED_STATE_FORM_STATUSES, form);
+      return { ...condition, returned, ineligible: returned && isMarkedIneligible(form) };
+    };
 
     const [sfcStatus, electedBody, devolution, fcUnspent] = await Promise.all([
-      this.sfc(sfcForm, yearId, visible, sfcExempt),
-      this.electedBody(ebForm, ulbId, visible),
-      this.devolution(dfForm, ulbId, visible),
-      this.fcUnspent(unspentForm, ulbId, visible),
+      this.sfc(sfcForm, yearId, pmuDone && (approved(sfcForm) || sfcExempt), sfcExempt).then((c) =>
+        withOutcome(c, sfcForm),
+      ),
+      this.electedBody(ebForm, ulbId, show(ebForm)).then((c) => withOutcome(c, ebForm)),
+      this.devolution(dfForm, ulbId, show(dfForm)).then((c) => withOutcome(c, dfForm)),
+      this.fcUnspent(unspentForm, ulbId, show(unspentForm)).then((c) => withOutcome(c, unspentForm)),
     ]);
-    return { sfcStatus, electedBody, devolution, fcUnspent };
+    const ineligibleForms = (
+      [
+        ['SFC Status', sfcForm],
+        ['Elected Body Status', ebForm],
+        ['ULB-wise Allocation', dfForm],
+        ['14th FC Unspent Balance', unspentForm],
+        ['Grant Transfer Certificate', gtcForm],
+      ] as const
+    )
+      // An approved or pending SFC exemption replaces the SFC answer, so its old return is no longer a warning.
+      .filter(([formName, form]) => isMarkedIneligible(form) && !(formName === 'SFC Status' && sfcExempt))
+      .map(([formName, form]) => ({ formName, remarks: form?.rejectionRemarks?.trim() || null }));
+
+    return { sfcStatus, electedBody, devolution, fcUnspent, ineligibleForms };
   }
 
   private async sfc(
@@ -192,7 +244,7 @@ export class UlbStateConditionsService {
    * otherwise (a nil declaration, the ULB not listed, or no amount). The amount itself is never sent to the ULB.
    */
   private async fcUnspent(
-    form: LeanUnspentForm | null,
+    form: LeanForm | null,
     ulbId: Types.ObjectId,
     visible: boolean,
   ): Promise<UlbStateCondition> {
@@ -209,7 +261,11 @@ export class UlbStateConditionsService {
   }
 
   private findForm<T>(model: Model<T>, filter: FilterQuery<T>): Promise<LeanForm | null> {
-    return model.findOne(filter).select('_id currentFormStatus activeDatasetVersion').lean<LeanForm>().exec();
+    return model
+      .findOne(filter)
+      .select(`_id currentFormStatus activeDatasetVersion isFcUnspent ${INELIGIBLE_FIELDS}`)
+      .lean<LeanForm>()
+      .exec();
   }
 
   /** Status fields plus `visible`; no form yet reads as NO_STATUS, i.e. "Awaiting State Upload". */
@@ -219,10 +275,27 @@ export class UlbStateConditionsService {
       form_status: getFormStatusKey(status),
       form_status_id: status,
       visible,
+      returned: false,
+      ineligible: false,
       value: null,
       amount: null,
     };
   }
+}
+
+function inStatuses(statuses: readonly number[], form: IneligibleFields | null): boolean {
+  return form?.currentFormStatus !== undefined && statuses.includes(form.currentFormStatus);
+}
+
+/**
+ * PMU returned the form with "Mark ineligible" ticked and the State hasn't resubmitted yet: still at 14, or saved as a
+ * draft (2). The flag is reset by PMU's next decision, so a draft with it set is always that return being revised.
+ */
+function isMarkedIneligible(form: IneligibleFields | null): boolean {
+  return (
+    form?.markedIneligible === true &&
+    (form.currentFormStatus === FORM_STATUS.RETURNED_BY_PMU || form.currentFormStatus === FORM_STATUS.IN_PROGRESS)
+  );
 }
 
 /** True when the State filed an SFC answer that PMU approved, so it can be shown rather than "Exempted". */

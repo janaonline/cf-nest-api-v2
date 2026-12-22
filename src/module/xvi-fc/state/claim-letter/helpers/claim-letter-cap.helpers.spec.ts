@@ -39,6 +39,16 @@ describe('claim letter cap helpers (ADR 0009)', () => {
 
       expect(countOpenLetters(letters, 'this')).toEqual({ openLetterCount: 4, otherDraftCount: 1 });
     });
+
+    it('counts a letter still being built as open, but not as a draft that could take a ULB', () => {
+      const letters = [
+        { _id: 'this', currentFormStatus: 2, assemblyStatus: 'READY' },
+        { _id: 'building', currentFormStatus: 2, assemblyStatus: 'BUILDING' },
+        { _id: 'b', currentFormStatus: 15, assemblyStatus: 'READY' },
+      ];
+
+      expect(countOpenLetters(letters, 'this')).toEqual({ openLetterCount: 3, otherDraftCount: 0 });
+    });
   });
 
   describe('isLastDraft', () => {

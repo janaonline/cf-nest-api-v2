@@ -42,6 +42,7 @@ describe('MohuaClaimLettersService', () => {
   let exemptionModel: { find: jest.Mock };
   let exemptionService: { approve: jest.Mock; reject: jest.Mock };
   let omUlbModel: { countDocuments: jest.Mock; insertMany: jest.Mock; find: jest.Mock };
+  let omModel: { findOne: jest.Mock };
   let grantAllocationModel: { find: jest.Mock };
   let lockModel: { deleteMany: jest.Mock };
   let fileTokens: { signFileUrlForSession: jest.Mock };
@@ -58,6 +59,7 @@ describe('MohuaClaimLettersService', () => {
   };
   let undoEligibility: { touchClaimUndoGuard: jest.Mock };
   let returnNotifications: { notifyClaimLetterReturned: jest.Mock };
+  let ulbEligibility: { clearCache: jest.Mock };
   let history: { recordTransition: jest.Mock; recordTransitions: jest.Mock; findLatestRejection: jest.Mock };
   let session: {
     startTransaction: jest.Mock;
@@ -159,6 +161,8 @@ describe('MohuaClaimLettersService', () => {
     };
 
     returnNotifications = { notifyClaimLetterReturned: jest.fn().mockResolvedValue(undefined) };
+    ulbEligibility = { clearCache: jest.fn() };
+    omModel = { findOne: jest.fn().mockReturnValue(q(null)) };
     service = new MohuaClaimLettersService(
       stateModel as never,
       yearModel as never,
@@ -177,6 +181,8 @@ describe('MohuaClaimLettersService', () => {
       omUlbModel as never,
       returnNotifications as never,
       undoEligibility as never,
+      ulbEligibility as never,
+      omModel as never,
     );
   });
 
@@ -469,6 +475,19 @@ describe('MohuaClaimLettersService', () => {
       });
       expect(detail.state).toEqual({ id: String(tripura._id), name: 'Tripura' });
       expect(detail.batchNumber).toBe(1);
+      expect(detail.om).toBeNull();
+    });
+
+    it("carries the letter's OM once it is generated", async () => {
+      omModel.findOne.mockReturnValue(q({ status: 'GENERATED', refNo: 'OM/TR/2026-27/1' }));
+
+      const detail = await service.getClaimLetter(String(batchId));
+
+      expect(detail.om).toEqual({ status: 'GENERATED', refNo: 'OM/TR/2026-27/1' });
+      expect(omModel.findOne).toHaveBeenCalledWith({
+        claimLetter: batchId,
+        status: { $in: ['GENERATED', 'SIGNED_UPLOADED'] },
+      });
     });
 
     it("under SO review, offers SFC and GTC as the dialog shows them and lists the State's other letters there", async () => {
@@ -716,6 +735,19 @@ describe('MohuaClaimLettersService', () => {
       expect(result.id).toBe(String(batchId));
     });
 
+    it("clears the State's ULB Eligibility check once the approval commits, and not when it fails", async () => {
+      await service.approve(String(batchId), 3, undefined, approver);
+      expect(ulbEligibility.clearCache).toHaveBeenCalledWith(String(tripura._id), yearId);
+      expect(session.commitTransaction.mock.invocationCallOrder[0]).toBeLessThan(
+        ulbEligibility.clearCache.mock.invocationCallOrder[0],
+      );
+
+      ulbEligibility.clearCache.mockClear();
+      session.commitTransaction.mockRejectedValueOnce(new Error('write conflict'));
+      await expect(service.approve(String(batchId), 3, undefined, approver)).rejects.toThrow();
+      expect(ulbEligibility.clearCache).not.toHaveBeenCalled();
+    });
+
     it("takes the State's guard first in the transaction, so it can't interleave with a return or submit (ADR 0009)", async () => {
       const order: string[] = [];
       undoEligibility.touchClaimUndoGuard.mockImplementation(() => order.push('guard'));
@@ -944,6 +976,14 @@ describe('MohuaClaimLettersService', () => {
     beforeEach(() => {
       batchModel.findOne.mockReturnValue(q(batch({ currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_SO })));
       batchUlbModel.find.mockReturnValue(q([returnedUlb]));
+    });
+
+    it("clears the State's ULB Eligibility check once the return commits", async () => {
+      await service.returnForCorrection(String(batchId), dto(), so);
+      expect(ulbEligibility.clearCache).toHaveBeenCalledWith(String(tripura._id), yearId);
+      expect(session.commitTransaction.mock.invocationCallOrder[0]).toBeLessThan(
+        ulbEligibility.clearCache.mock.invocationCallOrder[0],
+      );
     });
 
     it('closes the letter (16, slot freed), releases its locks, reopens each marked ULB and the picked State items, in one transaction', async () => {
@@ -1397,7 +1437,11 @@ describe('MohuaClaimLettersService', () => {
         );
         expect(history.recordTransition).toHaveBeenCalledWith(
           expect.objectContaining({
-            rejectedSourceRefs: [{ formId: 23, formDocumentId, rowDocumentId: null, ulbId, remark: 'No election' }],
+            // Flagged as an exemption rejection on the history row itself, so the State's summary never depends on
+            // the ULB's SO mark staying as it was.
+            rejectedSourceRefs: [
+              { formId: 23, formDocumentId, rowDocumentId: null, ulbId, remark: 'No election', exemption: true },
+            ],
           }),
           session,
         );

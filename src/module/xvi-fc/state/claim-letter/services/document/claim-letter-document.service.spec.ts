@@ -453,6 +453,15 @@ describe('ClaimLetterDocumentService', () => {
       });
     });
 
+    it('notes above the lists when they were generated, the same time the letter stamps', async () => {
+      const { data } = await service.getDocument(claimLetterId, stateUser);
+      expect(data!.asOn).toMatch(/^\d{2} [A-Z][a-z]{2} \d{4}, \d{2}:\d{2}$/);
+      expect(data!.annexure.note.runs.map((run) => run.text).join('')).toBe(
+        `The Lists of Eligible and Ineligible ULBs were generated on ${data!.asOn}. ` +
+          "A ULB's eligibility may have changed since.",
+      );
+    });
+
     it('lists this proposal A-Z and State-wide ineligible ULBs with the cell rules applied', async () => {
       const eligible = await service.getDocumentUlbs(claimLetterId, 'ELIGIBLE', 1, stateUser);
       const ineligible = await service.getDocumentUlbs(claimLetterId, 'INELIGIBLE', 1, stateUser);

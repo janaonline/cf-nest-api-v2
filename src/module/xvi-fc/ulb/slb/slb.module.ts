@@ -5,6 +5,7 @@ import { SlbForm, SlbFormSchema } from 'src/schemas/xvi-fc/ulb/slb-form.schema';
 import { SlbFormLog, SlbFormLogSchema } from 'src/schemas/xvi-fc/ulb/slb-form-log.schema';
 import { ClaimLetterBatch, ClaimLetterBatchSchema } from 'src/schemas/xvi-fc/state/claim-letter-batch.schema';
 import { ClaimLetterUlbLock, ClaimLetterUlbLockSchema } from 'src/schemas/xvi-fc/state/claim-letter-ulb-lock.schema';
+import { State, StateSchema } from 'src/schemas/state.schema';
 import { Ulb, UlbSchema } from 'src/schemas/ulb.schema';
 import { Adc, AdcSchema } from 'src/schemas/adc.schema';
 import { User, UserSchema } from 'src/schemas/user/user.schema';
@@ -27,6 +28,8 @@ import { SlbSubmissionsListService } from './services/slb-submissions-list.servi
       { name: Adc.name, schema: AdcSchema },
       { name: Year.name, schema: YearSchema },
       { name: User.name, schema: UserSchema },
+      // Read-only: the ULB-wise list leaves out UT ULBs.
+      { name: State.name, schema: StateSchema },
       // Read-only, for the admin return's claim-letter guard.
       { name: ClaimLetterUlbLock.name, schema: ClaimLetterUlbLockSchema },
       { name: ClaimLetterBatch.name, schema: ClaimLetterBatchSchema },

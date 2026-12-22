@@ -1,4 +1,4 @@
-import { FORM_STATUS, getFormStatusLabel } from 'src/common/constants/form-status.constants';
+import { FORM_STATUS } from 'src/common/constants/form-status.constants';
 import { MohuaUlbFormsService } from './mohua-ulb-forms.service';
 
 describe('MohuaUlbFormsService.get', () => {
@@ -8,7 +8,7 @@ describe('MohuaUlbFormsService.get', () => {
   ) => {
     const progress = { loadUlbFormStatuses: jest.fn().mockResolvedValue(codes) };
     const adminWorkflowConfig = {
-      getStatusLabelResolver: jest.fn().mockResolvedValue((s: number) => slbLabels[s] ?? getFormStatusLabel(s)),
+      getStatusLabels: jest.fn().mockResolvedValue(slbLabels),
     };
     return { service: new MohuaUlbFormsService(progress as never, adminWorkflowConfig as never), progress };
   };
@@ -63,5 +63,16 @@ describe('MohuaUlbFormsService.get', () => {
 
     expect(forms.pfms.submitted).toBe(false);
     expect(forms.slb.submitted).toBe(false);
+  });
+
+  it("shows a missing SLB with the configured status-1 label, still not submitted; other forms keep 'Not started'", async () => {
+    const empty = { audited: null, unaudited: null, pfms: null, slb: null, dur: null };
+
+    const { forms } = await build(empty, { [FORM_STATUS.NOT_STARTED]: 'Yet to start' }).service.get('ulb1', 'year1');
+    const { forms: unconfigured } = await build(empty).service.get('ulb1', 'year1');
+
+    expect(forms.slb).toEqual({ statusCode: null, statusLabel: 'Yet to start', submitted: false });
+    expect(forms.dur.statusLabel).toBe('Not started');
+    expect(unconfigured.slb.statusLabel).toBe('Not started');
   });
 });

@@ -27,7 +27,7 @@ import type { AuthUser } from 'src/module/auth/auth-user.interface';
 
 function q<T>(value: T) {
   const chain: Record<string, unknown> = {};
-  for (const m of ['lean', 'select', 'sort', 'skip', 'limit', 'populate']) {
+  for (const m of ['lean', 'select', 'sort', 'skip', 'limit', 'populate', 'session']) {
     chain[m] = jest.fn().mockReturnValue(chain);
   }
   chain['exec'] = jest.fn().mockResolvedValue(value);
@@ -262,6 +262,57 @@ describe('DevolutionFormulaExcelService — safe dataset replace', () => {
     }).compile();
 
     service = module.get<DevolutionFormulaExcelService>(DevolutionFormulaExcelService);
+  });
+
+  describe('re-checks inside the replace transaction, since the file is read after the first checks', () => {
+    const upload = () =>
+      service.validateExcel(
+        {
+          stateId: stateOid.toString(),
+          yearId: YEAR_ID,
+          installment: 1,
+          excelFile: {
+            originalName: 'test.xlsx',
+            path: 'state/path/test.xlsx',
+            mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            sizeKb: 1,
+            createdAt: '2026-01-01T00:00:00.000Z',
+          },
+        },
+        adminUser,
+      );
+
+    beforeEach(() => {
+      mockS3Service.getBuffer.mockResolvedValue(
+        makeXlsxBuffer([['C001', 'Alpha City', 500_000, 300_000, 200_000, 'population']]),
+      );
+    });
+
+    it('refuses, replacing nothing, when the form was submitted meanwhile', async () => {
+      const read = q(mockExistingForm);
+      // Only the read inside the transaction carries the session: there the form is already with PMU (13).
+      (read['session'] as jest.Mock).mockReturnValue(q({ currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_PMU }));
+      mockFormModel.findOne.mockReturnValue(read);
+
+      await expect(upload()).rejects.toThrow();
+
+      expect(mockFormModel.findOneAndUpdate).not.toHaveBeenCalled();
+      expect(mockSession.abortTransaction).toHaveBeenCalled();
+    });
+
+    it('refuses, replacing nothing, when a claim letter locked a ULB meanwhile', async () => {
+      mockFormModel.findOne.mockReturnValue(q(mockExistingForm));
+      mockClaimLetterUlbLockModel.countDocuments.mockReturnValueOnce(q(0)).mockReturnValueOnce(q(1));
+
+      await expect(upload()).rejects.toMatchObject({
+        response: expect.objectContaining({
+          errors: { excelFile: [expect.objectContaining({ code: 'ulbsInClaimLetters' })] },
+        }) as unknown,
+      });
+
+      expect(mockFormModel.findOneAndUpdate).not.toHaveBeenCalled();
+      expect(mockSession.abortTransaction).toHaveBeenCalled();
+    });
   });
 
   it('aborts the transaction (no commit, no manual reactivation) when insertMany fails on an existing form', async () => {

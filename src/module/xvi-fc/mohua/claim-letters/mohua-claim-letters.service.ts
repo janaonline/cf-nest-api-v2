@@ -17,6 +17,7 @@ import { assertValidFormStatusTransition } from 'src/common/utils/form-status-tr
 import type { AuthUser } from 'src/module/auth/auth-user.interface';
 import {
   CLAIM_LETTER_APPROVED_STATUSES,
+  CLAIM_LETTER_EXEMPTION_REJECT_DEFAULT_REMARK,
   CLAIM_LETTER_FORM_NAMES,
 } from 'src/module/xvi-fc/state/claim-letter/constants/claim-letter.constants';
 import type { ClaimLetterStateFormReturn } from 'src/schemas/xvi-fc/state/claim-letter-batch.schema';
@@ -42,6 +43,7 @@ import { XviFcEligibilityExemption } from 'src/schemas/xvi-fc/state/xvi-fc-eligi
 import type { ClaimLetterReturnedSource } from 'src/module/xvi-fc/state/claim-letter/services/form-status/claim-letter-form-status.service';
 import { RequestExemptionMohuaService } from '../request-exemption/request-exemption-mohua.service';
 import { OmUlb } from 'src/schemas/xvi-fc/mohua/om-ulb.schema';
+import { OM_STATUS, Om, type OmStatus } from 'src/schemas/xvi-fc/mohua/om.schema';
 import { copyClaimLetterUlbsToOm, findOmUlbsHeldElsewhere } from '../om/om-ulbs.helper';
 import { isMongoDuplicateKeyError } from 'src/module/xvi-fc/common/utils/xvi-fc-concurrent-write.util';
 import type { ReturnMohuaClaimLetterDto } from './mohua-claim-letters-return.dto';
@@ -69,6 +71,7 @@ import {
   stateFormNotReturnableMessage,
 } from './mohua-claim-letters.constants';
 import type { GetMohuaClaimLetterUlbsQueryDto } from './mohua-claim-letters-query.dto';
+import { MohuaUlbEligibilityService } from './mohua-ulb-eligibility.service';
 import type {
   MohuaClaimLetterDetail,
   MohuaClaimLetterListItem,
@@ -185,6 +188,8 @@ export class MohuaClaimLettersService {
     @InjectModel(OmUlb.name) private readonly omUlbModel: Model<OmUlb>,
     private readonly returnNotifications: FormReturnedNotificationService,
     private readonly undoEligibility: PmuUndoEligibilityService,
+    private readonly ulbEligibility: MohuaUlbEligibilityService,
+    @InjectModel(Om.name) private readonly omModel: Model<Om>,
   ) {}
 
   /**
@@ -492,6 +497,8 @@ export class MohuaClaimLettersService {
       await session.endSession();
     }
 
+    // The exemptions approved with the letter change the State's ULB Eligibility page.
+    this.ulbEligibility.clearCache(String(batch.state), String(batch.year));
     return this.getClaimLetter(claimLetterId);
   }
 
@@ -584,6 +591,7 @@ export class MohuaClaimLettersService {
       rowDocumentId: null,
       ulbId: null,
       remark: stateExemptionRemark,
+      exemption: true,
     }));
     const decision = buildDecisionRecord('RETURNED', stateRemark, user, ip ?? null, userAgent ?? null);
     const now = decision.decidedAt;
@@ -706,6 +714,8 @@ export class MohuaClaimLettersService {
       await session.endSession();
     }
 
+    // Reopened forms and returned exemptions change the State's ULB Eligibility page.
+    this.ulbEligibility.clearCache(String(batch.state), String(batch.year));
     // After commit only: an email never decides whether the return happened.
     await this.notifyReturned(batch, stateRemark, dto.stateFormIds, returnedUlbs, {
       letters: cascaded,
@@ -965,6 +975,7 @@ export class MohuaClaimLettersService {
       stateForms,
       others,
       rowReturns,
+      om,
     ] = await Promise.all([
       this.stateModel.findById(batch.state).select('name').lean<{ name: string }>().exec(),
       this.batchUlbModel
@@ -1024,6 +1035,12 @@ export class MohuaClaimLettersService {
             'soDecision.rowFormIds.0': { $exists: true },
           })
         : Promise.resolve(0),
+      // So the letter page can say "OM generated" instead of offering Generate OM again.
+      this.omModel
+        .findOne({ claimLetter: batch._id, status: { $in: [OM_STATUS.GENERATED, OM_STATUS.SIGNED_UPLOADED] } })
+        .select('status refNo')
+        .lean<{ status: OmStatus; refNo: string | null }>()
+        .exec(),
     ]);
 
     // The final claim letter PDF (the letter with its annexures merged); older letters fall back to the uploaded signed copy.
@@ -1070,6 +1087,7 @@ export class MohuaClaimLettersService {
       otherLettersUnderReview: others.map((other) => ({ id: String(other._id), number: other.fileBaseName })),
       returnedRowUlbCount: rowReturns,
       returnedWith: toReturnedWith(batch.returnedWith),
+      om: om ? { status: om.status as 'GENERATED' | 'SIGNED_UPLOADED', refNo: om.refNo } : null,
     };
   }
 
@@ -1226,7 +1244,8 @@ export class MohuaClaimLettersService {
             formDocumentId: exemption.formDocumentId ?? exemption.exemptionId,
             rowDocumentId: null,
             ulbId,
-            remark: remark || 'Exemption rejected',
+            remark: remark || CLAIM_LETTER_EXEMPTION_REJECT_DEFAULT_REMARK,
+            exemption: true,
           },
         });
       }

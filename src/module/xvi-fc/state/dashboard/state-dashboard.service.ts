@@ -322,8 +322,16 @@ export class StateDashboardService {
         .exec(),
       this.bankAccountModel
         .find({ ulb: { $in: ulbIds }, designYear: yearObjectId })
-        .select({ _id: 0, ulb: 1, currentFormStatus: 1 })
-        .lean<Array<{ ulb: Types.ObjectId; currentFormStatus?: number | null }>>()
+        .select({ _id: 0, ulb: 1, currentFormStatus: 1, agencyUniqueId: 1, agencyName: 1, slsCode: 1 })
+        .lean<
+          Array<{
+            ulb: Types.ObjectId;
+            currentFormStatus?: number | null;
+            agencyUniqueId?: string;
+            agencyName?: string;
+            slsCode?: string;
+          }>
+        >()
         .exec(),
       this.slbFormModel
         .find({ ulb: { $in: ulbIds }, year: yearObjectId })
@@ -347,6 +355,10 @@ export class StateDashboardService {
     const bankAccountByUlb = new Map(
       bankAccountRecords.map((r) => [r.ulb.toString(), r.currentFormStatus ?? FORM_STATUS.NOT_STARTED]),
     );
+    // PFMS agency details (TS-1442); blank for forms submitted before they were added.
+    const pfmsAgencyByUlb = new Map(
+      bankAccountRecords.map((r) => [r.ulb.toString(), [r.agencyUniqueId ?? '', r.agencyName ?? '', r.slsCode ?? '']]),
+    );
     const slbByUlb = new Map(slbRecords.map((r) => [r.ulb.toString(), r.currentFormStatus ?? FORM_STATUS.NOT_STARTED]));
     const durByUlb = new Map(durRecords.map((r) => [r.ulb.toString(), r.currentFormStatus ?? FORM_STATUS.NOT_STARTED]));
 
@@ -361,6 +373,9 @@ export class StateDashboardService {
       'Audited Statements',
       'Provisional Statements',
       'PFMS Bank Account',
+      'PFMS Agency Unique ID',
+      'PFMS Agency Name',
+      'PFMS SLS Code',
       'SLB Form',
       'Detailed Utilisation Report',
     ];
@@ -373,6 +388,7 @@ export class StateDashboardService {
         getFormStatusLabel(auditedByUlb.get(id) ?? FORM_STATUS.NOT_STARTED),
         getFormStatusLabel(provisionalByUlb.get(id) ?? FORM_STATUS.NOT_STARTED),
         getFormStatusLabel(bankAccountByUlb.get(id) ?? FORM_STATUS.NOT_STARTED),
+        ...(pfmsAgencyByUlb.get(id) ?? ['', '', '']),
         slbLabelOf(slbByUlb.get(id) ?? FORM_STATUS.NOT_STARTED),
         getFormStatusLabel(durByUlb.get(id) ?? FORM_STATUS.NOT_STARTED),
       ];
@@ -398,7 +414,13 @@ export class StateDashboardService {
     fyLabel: string,
     now: Date,
   ): Promise<Buffer> {
-    const WIDTH_BY_HEADER: Record<string, number> = { 'ULB Name': 32, State: 18, 'Census Code': 16, 'SLB Form': 16 };
+    const WIDTH_BY_HEADER: Record<string, number> = {
+      'ULB Name': 32,
+      State: 18,
+      'Census Code': 16,
+      'SLB Form': 16,
+      'PFMS Agency Name': 32,
+    };
     const columnWidths = headers.map((h) => WIDTH_BY_HEADER[h] ?? 20);
     const lastColLetter = String.fromCharCode('A'.charCodeAt(0) + columnWidths.length - 1);
 

@@ -46,6 +46,7 @@ function fullDocument(overrides: Partial<ClaimLetterFullDocument> = {}): ClaimLe
     },
     annexure: {
       title: 'Annexure',
+      note: p('The Lists of Eligible and Ineligible ULBs were generated on 27 Oct 2026, 15:30.'),
       columns: [
         { header: 'S. No.', kind: 'serial' },
         { header: 'ULB Name', kind: 'name' },
@@ -193,6 +194,16 @@ describe('ClaimLetterDocxService', () => {
     expect(xml).toContain('617.28');
     expect(xml).toContain('w:orient="landscape"');
     expect(xml).toContain('<w:t xml:space="preserve">Nil</w:t>');
+  });
+
+  it('prints the generated-on note between the annexure title and the first list', async () => {
+    const xml = await documentXml(service, fullDocument());
+    const at = (text: string) => xml.indexOf(text);
+
+    expect(at('The Lists of Eligible and Ineligible ULBs were generated on 27 Oct 2026, 15:30.')).toBeGreaterThan(
+      at('>Annexure<'),
+    );
+    expect(at('1. List of Eligible ULBs')).toBeGreaterThan(at('The Lists of Eligible and Ineligible ULBs'));
   });
 
   it('prints a slot lead only before a filled value and skips an empty slot', async () => {
