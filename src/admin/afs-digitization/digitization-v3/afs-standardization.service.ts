@@ -5,6 +5,7 @@ import { InjectModel } from '@nestjs/mongoose';
 import { AxiosError } from 'axios';
 import { Model, Types } from 'mongoose';
 import { firstValueFrom } from 'rxjs';
+import { AuditType } from 'src/schemas/afs/enums';
 import { Ulb, UlbDocument } from 'src/schemas/ulb.schema';
 import { Year, YearDocument } from 'src/schemas/year.schema';
 
@@ -55,9 +56,21 @@ export class AfsStandardizationService {
    * `statementJobs` is the digitization job of each statement (FastAPI doc type -> job id): the tables of exactly those
    * jobs are standardized. Two statements may name the same job when the ULB uploaded one PDF for both.
    */
-  async start(ulbId: string, yearId: string, statementJobs: Record<string, string>): Promise<{ jobId: string }> {
+  async start(
+    ulbId: string,
+    yearId: string,
+    auditType: string,
+    statementJobs: Record<string, string>,
+    annualAccountsId?: string,
+  ): Promise<{ jobId: string }> {
+    if (!Object.values(AuditType).includes(auditType as AuditType)) {
+      throw new BadRequestException(`auditType must be one of: ${Object.values(AuditType).join(', ')}`);
+    }
     if (!Types.ObjectId.isValid(ulbId)) throw new BadRequestException('ulbId must be a valid id');
     if (!Types.ObjectId.isValid(yearId)) throw new BadRequestException('yearId must be a valid id');
+    if (annualAccountsId && !Types.ObjectId.isValid(annualAccountsId)) {
+      throw new BadRequestException('annualAccountsId must be a valid id');
+    }
     const [ulb, year] = await Promise.all([
       this.ulbModel.findById(ulbId, { name: 1, state: 1 }).lean().exec(),
       this.yearModel.findById(yearId, { year: 1 }).lean().exec(),
@@ -76,6 +89,11 @@ export class AfsStandardizationService {
         this.http.post<{ job_id: string }>(
           `${this.baseUrl()}/jobs`,
           {
+            // With the ULB and year ids it keys the standardized data FastAPI stores in the main database
+            ulb_id: ulbId,
+            year_id: yearId,
+            audit_type: auditType,
+            ...(annualAccountsId && { annual_accounts_id: annualAccountsId }),
             ulb_name: ulb.name,
             financial_year: year.year,
             // The ULB's own state, so FastAPI need not guess it from the name
