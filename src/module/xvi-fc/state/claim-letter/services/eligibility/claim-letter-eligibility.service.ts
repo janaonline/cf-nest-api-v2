@@ -8,6 +8,7 @@ import {
   DISCRETIONARY_PENDING_STATUS,
   DISCRETIONARY_REJECTED_STATUS,
 } from 'src/module/xvi-fc/common/services/exemption-resolver.service';
+import { isAutomaticExemption } from 'src/module/xvi-fc/common/types/claim-eligibility.type';
 import type {
   ClaimEligibilityEvaluationLevel,
   ClaimEligibilityOwnerLevel,
@@ -89,11 +90,11 @@ export interface ClaimLetterFailedCriterion {
   shortLabel: string;
 }
 
-/** A discretionary exemption worth flagging on a ULB's row: one under MoHUA review (it counts), or a
- *  rejected one the ULB now fails on. `label` is the criterion's short label. */
+/** An exemption worth flagging on a ULB's row: a request under MoHUA review (it counts), a rejected one the ULB
+ *  now fails on, or an automatic one for a new ULB. `label` is the criterion's short label. */
 export interface ClaimLetterExemptionNote {
   label: string;
-  status: 'UNDER_REVIEW' | 'REJECTED';
+  status: 'UNDER_REVIEW' | 'REJECTED' | 'AUTOMATIC';
 }
 
 /** The batch a ULB is locked in; null only when that batch could not be read. */
@@ -132,7 +133,7 @@ export interface ClaimLetterUlbLevelEligibility {
   rowTalliesByFormId: Map<number, UlbEligibilityTally>;
   /** The criteria each ULB is INELIGIBLE on, so the picker can name the blocking form. */
   perUlbFailedCriteria: Map<string, ClaimLetterFailedCriterion[]>;
-  /** Exemptions under review or rejected, by ULB, for the row badges. */
+  /** Exemptions under review, rejected or automatic, by ULB, for the row badges. */
   perUlbExemptionNotes: Map<string, ClaimLetterExemptionNote[]>;
   /** FORM_AND_ROW row evidence by formId, then ulbId; assembly snapshots it on each child. Not cached:
    *  always empty from the `*ForDisplay` methods. */
@@ -428,6 +429,11 @@ export class ClaimLetterEligibilityService {
         else perUlbFailedCriteria.set(ulbId, [failedCriterion]);
       }
 
+      const addNote = (ulbId: string, status: ClaimLetterExemptionNote['status']) => {
+        const notes = perUlbExemptionNotes.get(ulbId);
+        if (notes) notes.push({ label: shortLabel, status });
+        else perUlbExemptionNotes.set(ulbId, [{ label: shortLabel, status }]);
+      };
       for (const [ulbId, status] of discretionaryExemptionStatusByUlbId) {
         const bucket = perUlb.get(ulbId);
         const noteStatus =
@@ -436,11 +442,11 @@ export class ClaimLetterEligibilityService {
             : status === DISCRETIONARY_REJECTED_STATUS && bucket === 'INELIGIBLE'
               ? 'REJECTED'
               : null;
-        if (!noteStatus) continue;
-        const note: ClaimLetterExemptionNote = { label: shortLabel, status: noteStatus };
-        const notes = perUlbExemptionNotes.get(ulbId);
-        if (notes) notes.push(note);
-        else perUlbExemptionNotes.set(ulbId, [note]);
+        if (noteStatus) addNote(ulbId, noteStatus);
+      }
+      // Never both on one form: the evaluator records a request that counts instead of the automatic exemption.
+      for (const [ulbId, evidence] of formEvidenceByUlbId ?? rowEvidenceByUlbId ?? []) {
+        if (isAutomaticExemption(evidence.exemptionKind)) addNote(ulbId, 'AUTOMATIC');
       }
 
       if (config.ownerLevel === 'ULB') {

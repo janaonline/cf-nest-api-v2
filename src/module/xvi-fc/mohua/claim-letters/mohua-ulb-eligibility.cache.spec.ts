@@ -8,7 +8,7 @@ import {
 
 const STATE = '64a1f0c2e4b0a1b2c3d4e5f6';
 const YEAR = '64a1f0c2e4b0a1b2c3d4e5f7';
-const KEY = `mohuaUlbEligibility:v3:test:${STATE}:${YEAR}:1`;
+const KEY = `mohuaUlbEligibility:v4:test:${STATE}:${YEAR}:1`;
 
 describe('MoHUA ULB eligibility cache', () => {
   let redis: { get: jest.Mock; del: jest.Mock; incr: jest.Mock; expire: jest.Mock };

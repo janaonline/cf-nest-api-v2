@@ -7,6 +7,7 @@ import type { ClaimLetterColumn, ClaimLetterParagraph, ClaimLetterRun } from '..
 export const FC_UNSPENT_CRITERION_TYPE = 'FC_UNSPENT_STATE';
 const EXEMPTION_REQUESTED = 'Exemption requested';
 const EXEMPTED = 'Exempted';
+const AUTO_EXEMPTED = 'Auto Exempted';
 const IST_OFFSET_MS = 330 * 60 * 1000;
 const NBSP = ' ';
 
@@ -160,8 +161,9 @@ export function discretionaryExemptionText(status: number | undefined): string |
  *    (14th FC: amount + " (Exemption requested)" or " (Exempted)").
  * 2. 14th FC: unspent amount in lakh if above 0, else "Nil".
  * 3. Row-level criterion with a row: the value as entered, + " (pending review)" if not accepted.
- * 4. Row-level criterion without a row: "Yes" when exempt, else "Not submitted".
- * 5. Others: ELIGIBLE / EXEMPTED "Yes", INELIGIBLE "No".
+ * 4. Row-level criterion without a row: "Auto Exempted" when exempt, else "Not submitted".
+ * 5. Others: ELIGIBLE "Yes", EXEMPTED "Auto Exempted", INELIGIBLE "No".
+ * In 4 and 5 only an automatic new-ULB exemption can still be EXEMPTED; requests are answered in 1.
  */
 export function buildAnnexureCell(criterion: ClaimLetterCriterionDetail, ulbId: string, unspentRupees: number): string {
   const exemption = discretionaryExemptionText(criterion.discretionaryExemptions.get(ulbId));
@@ -178,7 +180,8 @@ export function buildAnnexureCell(criterion: ClaimLetterCriterionDetail, ulbId: 
       const value = String(evidence.rowValue);
       return evidence.rowAccepted === false ? `${value} (pending review)` : value;
     }
-    return bucket === 'EXEMPTED' ? 'Yes' : 'Not submitted';
+    return bucket === 'EXEMPTED' ? AUTO_EXEMPTED : 'Not submitted';
   }
-  return bucket === 'ELIGIBLE' || bucket === 'EXEMPTED' ? 'Yes' : 'No';
+  if (bucket === 'EXEMPTED') return AUTO_EXEMPTED;
+  return bucket === 'ELIGIBLE' ? 'Yes' : 'No';
 }

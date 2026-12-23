@@ -467,6 +467,64 @@ describe('ClaimLetterEligibilityService', () => {
       expect(result.perUlbEligible.get(ulbB)).toBe(false);
     });
 
+    it('notes an automatic new-ULB exemption, with or without its record, apart from a request', async () => {
+      const evidence = (exemptionKind: string | null, statusAtEvaluation: number | null = null) => ({
+        bucket: 'EXEMPTED',
+        formDocumentId: null,
+        statusAtEvaluation,
+        exemptionId: null,
+        exemptionStatus: null,
+        exemptionKind,
+      });
+      const provisional = ulbOwnedSource();
+      provisional.claimEligibility = { ...provisional.claimEligibility!, shortLabel: 'Provisional FS' };
+      const exempt = new Map([
+        [ulbA, 'EXEMPTED' as const],
+        [ulbB, 'EXEMPTED' as const],
+        [ulbC, 'EXEMPTED' as const],
+      ]);
+      const tally = { eligible: 0, ineligible: 0, exempted: 3, exemptedUnderReview: 0, total: 3 };
+      formJsonService.findEnabledClaimEligibilitySources.mockResolvedValue([ulbOwnedSource(), provisional]);
+      evaluatorService.evaluateUlbBulk
+        // SLB: A by its record, B by its own list with no record (and an old rejected request), C by a request.
+        .mockResolvedValueOnce({
+          perUlb: exempt,
+          tally,
+          formEvidenceByUlbId: new Map([
+            [ulbA, evidence('AUTO_NEW_ULB_STUB', 12)],
+            [ulbB, evidence('AUTO_NEW_ULB_NO_DOCUMENT')],
+            [ulbC, evidence('DISCRETIONARY_ULB')],
+          ]),
+          discretionaryExemptionStatusByUlbId: new Map([
+            [ulbB, 6],
+            [ulbC, 5],
+          ]),
+        })
+        // Provisional: A has a request under review.
+        .mockResolvedValueOnce({
+          perUlb: new Map([[ulbA, 'EXEMPTED']]),
+          tally,
+          formEvidenceByUlbId: new Map([[ulbA, evidence('DISCRETIONARY_ULB')]]),
+          discretionaryExemptionStatusByUlbId: new Map([[ulbA, 5]]),
+        });
+
+      const result = await service.resolveUlbLevelEligibility(stateId, designYearId, 1, [ulbA, ulbB, ulbC]);
+
+      expect(result.perUlbExemptionNotes).toEqual(
+        new Map([
+          [
+            ulbA,
+            [
+              { label: 'SLB', status: 'AUTOMATIC' },
+              { label: 'Provisional FS', status: 'UNDER_REVIEW' },
+            ],
+          ],
+          [ulbB, [{ label: 'SLB', status: 'AUTOMATIC' }]],
+          [ulbC, [{ label: 'SLB', status: 'UNDER_REVIEW' }]],
+        ]),
+      );
+    });
+
     it('every expected ULB defaults to eligible when there are no qualifying sources at all', async () => {
       formJsonService.findEnabledClaimEligibilitySources.mockResolvedValue([devolutionSource()]); // STATE/FORM only
 
@@ -552,7 +610,7 @@ describe('ClaimLetterEligibilityService', () => {
         rowTalliesByFormId: [],
         perUlbFailedCriteria: [],
         perUlbExemptionNotes: [
-          [ulbA, [{ label: 'Audited Accounts', status: 'UNDER_REVIEW' }]],
+          [ulbA, [{ label: 'Audited Accounts', status: 'AUTOMATIC' }]],
           [ulbB, [{ label: 'Audited Accounts', status: 'REJECTED' }]],
         ],
       };
@@ -561,7 +619,7 @@ describe('ClaimLetterEligibilityService', () => {
       const result = await service.resolveUlbLevelEligibilityForDisplay(stateId, designYearId, 1, [ulbA]);
 
       expect(result.perUlbExemptionNotes).toEqual(
-        new Map([[ulbA, [{ label: 'Audited Accounts', status: 'UNDER_REVIEW' }]]]),
+        new Map([[ulbA, [{ label: 'Audited Accounts', status: 'AUTOMATIC' }]]]),
       );
     });
 
@@ -956,7 +1014,8 @@ describe('ClaimLetterEligibilityService', () => {
     const ulbB = new Types.ObjectId();
 
     it("counts the batch's ULBs that rely on an exemption still under MoHUA review", async () => {
-      const find = jest.fn().mockReturnValue(q([{ ulbId: ulbA }, { ulbId: ulbB }]));
+      const ulbC = new Types.ObjectId();
+      const find = jest.fn().mockReturnValue(q([{ ulbId: ulbA }, { ulbId: ulbB }, { ulbId: ulbC }]));
       Object.assign(batchUlbModel, { find });
       redis.get.mockResolvedValue(
         JSON.stringify({
@@ -970,6 +1029,7 @@ describe('ClaimLetterEligibilityService', () => {
           perUlbExemptionNotes: [
             [String(ulbA), [{ label: 'Audited Accounts', status: 'UNDER_REVIEW' }]],
             [String(ulbB), [{ label: 'Audited Accounts', status: 'REJECTED' }]],
+            [String(ulbC), [{ label: 'Audited Accounts', status: 'AUTOMATIC' }]],
           ],
         }),
       );

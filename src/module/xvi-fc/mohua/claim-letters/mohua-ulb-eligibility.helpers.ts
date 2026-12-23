@@ -1,4 +1,5 @@
 import { FORM_STATUS, getFormStatusLabel, isReturnedFormStatus } from 'src/common/constants/form-status.constants';
+import { isAutomaticExemption } from 'src/module/xvi-fc/common/types/claim-eligibility.type';
 import type { ClaimLetterCriterionDetail } from 'src/module/xvi-fc/state/claim-letter/services/eligibility/claim-letter-eligibility.service';
 import {
   buildAnnexureCell,
@@ -78,18 +79,24 @@ export function buildLiveConditionCell(
   return { text: returned ? `${text} (${EXEMPTION_RETURNED.toLowerCase()})` : text, amount: null };
 }
 
-/** Distinct exemption request statuses for one ULB across the conditions, ascending; others (e.g. a draft) and a
- *  returned request whose condition now passes are left out. */
+/** Exempt from this condition as a new ULB, with no request. */
+function isAutomaticallyExempt(criterion: ClaimLetterCriterionDetail, ulbId: string): boolean {
+  return isAutomaticExemption((criterion.formEvidence.get(ulbId) ?? criterion.rowEvidence.get(ulbId))?.exemptionKind);
+}
+
+/** Distinct exemption statuses for one ULB across the conditions, ascending: its requests' (others, e.g. a draft, and a
+ *  returned request whose condition now passes are left out), and 12 when any condition is automatically exempt. */
 export function ulbExemptionStatuses(criteria: readonly ClaimLetterCriterionDetail[], ulbId: string): number[] {
   const statuses = new Set<number>();
   for (const c of criteria) {
     const status = liveExemptionStatus(c, ulbId);
     if (status !== undefined && MOHUA_ULB_ELIGIBILITY_EXEMPTION_STATUSES.includes(status)) statuses.add(status);
+    if (isAutomaticallyExempt(c, ulbId)) statuses.add(FORM_STATUS.EXEMPTED_ACKNOWLEDGED);
   }
   return [...statuses].sort((a, b) => a - b);
 }
 
-/** Any exemption request puts a ULB under Exemption only, so the three buckets add up to the total. */
+/** Any exemption, requested or automatic, puts a ULB under Exemption only, so the three buckets add up to the total. */
 export function rowBucket(
   row: Pick<MohuaUlbEligibilityBuildRow, 'eligible' | 'exemptionStatuses'>,
 ): MohuaUlbEligibilityBucket {

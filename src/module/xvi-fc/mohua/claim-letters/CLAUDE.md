@@ -13,10 +13,11 @@ can read it (`assertViewScope`), the same as the other claim letter reads.
   otherwise). A failed State condition is returned as `stateGate`, a banner, not as every ULB being ineligible. Being
   in a letter is the `batch` cell, not ineligibility. This differs from the State's ULB picker on purpose.
 - **Buckets:** the page's toggle splits the ULBs three ways that add up to the total (`rowBucket`): a ULB with any
-  discretionary exemption request (5 requested, 6 returned, 7 approved; `exemptionStatuses` on the row, read from each
-  criterion's `discretionaryExemptions`, no extra query) is under **Exemption** only, the rest under Eligible or
+  exemption (`exemptionStatuses` on the row, no extra query: a discretionary request at 5 requested, 6 returned or 7
+  approved, read from each criterion's `discretionaryExemptions`; 12 for a new ULB's automatic one, read from the
+  evidence's `exemptionKind`) is under **Exemption** only, the rest under Eligible or
   Ineligible. `counts.buckets` feeds the toggle; `counts.eligible` / `ineligible` stay the claimable figures the summary
-  prints. `exemptionStatus` filters within the bucket. Automatic new-ULB exemptions are not requests and stay out of it.
+  prints. `exemptionStatus` filters within the bucket ("Auto" on the page is 12, added 2026-12-23).
   A returned request counts only while that condition still fails (`liveExemptionStatus`, the same rule as the State
   claim letter's row note): it is tagged in its cell ("(exemption returned)"), which the letter never prints. Once the
   ULB's own data passes, the ULB is a plain Eligible row; the request stays 6 for good, as history.
@@ -28,8 +29,8 @@ can read it (`assertViewScope`), the same as the other claim letter reads.
   and headers drop the "(₹ lakh)" the letter prints. The letter itself is unchanged.
 - **Cache:** the condition check runs over the whole State (filters, counts and totals need every row) with the fresh
   `resolveUlbLevelEligibility`, because cell text needs `perCriterion`. It is cached 15 minutes in Redis
-  (`mohuaUlbEligibility:v3:<env>:<state>:<year>:<inst>`, ids lower-cased; bump the version when the cached row shape
-  or cell text changes, as v3 did for "Returned"). The key, its env part and the clear live only in
+  (`mohuaUlbEligibility:v4:<env>:<state>:<year>:<inst>`, ids lower-cased; bump the version when the cached row shape
+  or cell text changes, as v4 did for "Auto Exempted"). The key, its env part and the clear live only in
   `mohua-ulb-eligibility.cache.ts`. `refresh=true` rebuilds
   it, but only once the cached copy is over a minute old (`MOHUA_ULB_ELIGIBILITY_REFRESH_FLOOR_SECONDS`), so repeated
   clicks don't re-run the State. `asOn` is stamped when the build starts, so a copy is never newer than its data. Builds

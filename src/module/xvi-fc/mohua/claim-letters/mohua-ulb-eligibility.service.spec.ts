@@ -13,7 +13,7 @@ import type { MohuaUlbEligibilityBuild } from './mohua-claim-letters.types';
 
 const STATE = new Types.ObjectId().toString();
 const YEAR = new Types.ObjectId().toString();
-const CACHE_KEY = `mohuaUlbEligibility:v3:test:${STATE}:${YEAR}:1`;
+const CACHE_KEY = `mohuaUlbEligibility:v4:test:${STATE}:${YEAR}:1`;
 const LETTER_1 = new Types.ObjectId();
 const LETTER_3 = new Types.ObjectId();
 
@@ -513,6 +513,55 @@ describe('MohuaUlbEligibilityService', () => {
       [{ eligibility: 'INELIGIBLE' }, ['Hapur']],
       [{ eligibility: 'EXEMPTION', exemptionStatus: FORM_STATUS.RETURNED_BY_MOHUA }, ['Mau']],
       [{ exemptionStatus: FORM_STATUS.SUBMISSION_ACKNOWLEDGED_BY_MOHUA }, []],
+    ])('filters by %o', async (query, names) => {
+      expect((await get(query as never)).items.map((i) => i.name)).toEqual(names);
+    });
+  });
+
+  describe('automatic exemptions (new ULBs)', () => {
+    const AUTO = FORM_STATUS.EXEMPTED_ACKNOWLEDGED;
+
+    /** Audited accounts: Agra is exempt by its stub, Etah by its own list with no document, and Mau has an old
+     *  rejected request behind its stub. Hapur filed. Etah also has an Elected Body request with MoHUA. */
+    beforeEach(() => {
+      const [audited, elected] = criteria({
+        ...AUDITED_EVIDENCE,
+        [U1]: ['EXEMPTED', AUTO],
+        [U2]: ['EXEMPTED', null],
+        [U4]: ['EXEMPTED', AUTO],
+      });
+      audited.formEvidence.get(U1)!.exemptionKind = 'AUTO_NEW_ULB_STUB';
+      audited.formEvidence.get(U2)!.exemptionKind = 'AUTO_NEW_ULB_NO_DOCUMENT';
+      audited.formEvidence.get(U4)!.exemptionKind = 'AUTO_NEW_ULB_STUB';
+      audited.discretionaryExemptions = new Map([[U4, FORM_STATUS.RETURNED_BY_MOHUA]]);
+      elected.buckets.set(U2, 'EXEMPTED');
+      elected.discretionaryExemptions = new Map([[U2, FORM_STATUS.UNDER_REVIEW_BY_MOHUA]]);
+      // Agra also misses a condition, so it is exempt from one form but not claimable.
+      elected.buckets.set(U1, 'INELIGIBLE');
+      eligibility.resolveUlbLevelEligibility.mockResolvedValue({ perCriterion: [audited, elected] });
+    });
+
+    it('says "Auto Exempted" and lists each ULB in the Exemption bucket, claimable or not', async () => {
+      const { items, counts } = await get();
+      const rows = new Map(items.map((i) => [i.name, [i.cells[0], i.exemptionStatuses, i.eligible]]));
+      expect(rows.get('Agra (East)')).toEqual(['Auto Exempted', [AUTO], false]);
+      expect(rows.get('Etah')).toEqual(['Auto Exempted', [FORM_STATUS.UNDER_REVIEW_BY_MOHUA, AUTO], true]);
+      expect(rows.get('Mau')).toEqual(['Auto Exempted', [AUTO], true]);
+      expect(rows.get('Hapur')).toEqual(['Yes', [], false]);
+
+      const { buckets, total } = counts;
+      expect(buckets).toEqual({ eligible: 0, exemption: 3, ineligible: 1 });
+      expect(buckets.eligible + buckets.exemption + buckets.ineligible).toBe(total);
+      expect(counts.exemptionStatuses).toEqual([
+        { status: FORM_STATUS.UNDER_REVIEW_BY_MOHUA, count: 1 },
+        { status: AUTO, count: 3 },
+      ]);
+    });
+
+    it.each([
+      [{ eligibility: 'EXEMPTION', exemptionStatus: AUTO }, ['Agra (East)', 'Etah', 'Mau']],
+      [{ eligibility: 'EXEMPTION', exemptionStatus: FORM_STATUS.UNDER_REVIEW_BY_MOHUA }, ['Etah']],
+      [{ cell: ['AUDITED:Auto Exempted'] }, ['Agra (East)', 'Etah', 'Mau']],
     ])('filters by %o', async (query, names) => {
       expect((await get(query as never)).items.map((i) => i.name)).toEqual(names);
     });
