@@ -77,8 +77,8 @@ export class AfsDigitizationV3Controller {
   /** Starts standardizing a ULB-year: its digitized tables are stamped with Chart of Accounts codes into an Excel. */
   @Post('standardization/jobs')
   @HttpCode(HttpStatus.ACCEPTED)
-  async startStandardization(@Body() body: { ulbName: string; financialYear: string; jobIds: string[] }) {
-    return { success: true, data: await this.standardizationService.start(body?.ulbName, body?.financialYear, body?.jobIds) };
+  async startStandardization(@Body() body: { ulbId: string; yearId: string; statementJobs: Record<string, string> }) {
+    return { success: true, data: await this.standardizationService.start(body?.ulbId, body?.yearId, body?.statementJobs) };
   }
 
   /** Status of one standardization job; once it has stopped, also its coverage and the Excel link. */
