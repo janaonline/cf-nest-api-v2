@@ -19,6 +19,13 @@ import {
   ElectedUrbanLocalBodiesRow,
   ElectedUrbanLocalBodiesRowSchema,
 } from 'src/schemas/xvi-fc/state/elected-urban-local-bodies-row.schema';
+import { XviFcDur, XviFcDurSchema } from 'src/schemas/xvi-fc/dur.schema';
+import { SlbForm, SlbFormSchema } from 'src/schemas/xvi-fc/ulb/slb-form.schema';
+import { XviFcBankAccount, XviFcBankAccountSchema } from 'src/schemas/xvi-fc/ulb/xvi-fc-bank-account.schema';
+import {
+  XviFcUnspentStateFormRow,
+  XviFcUnspentStateFormRowSchema,
+} from 'src/schemas/xvi-fc/state/fc-unspent-state-form-row.schema';
 import { RequestExemptionMohuaController } from './request-exemption-mohua.controller';
 import { RequestExemptionMohuaService } from './request-exemption-mohua.service';
 
@@ -31,6 +38,11 @@ import { RequestExemptionMohuaService } from './request-exemption-mohua.service'
       { name: XviFcSfcStatus.name, schema: XviFcSfcStatusSchema },
       { name: ElectedUrbanLocalBodiesForm.name, schema: ElectedUrbanLocalBodiesFormSchema },
       { name: ElectedUrbanLocalBodiesRow.name, schema: ElectedUrbanLocalBodiesRowSchema },
+      // Read-only, for the DUR / SLB / PFMS / FC Unspent checks before approving.
+      { name: XviFcDur.name, schema: XviFcDurSchema },
+      { name: SlbForm.name, schema: SlbFormSchema },
+      { name: XviFcBankAccount.name, schema: XviFcBankAccountSchema },
+      { name: XviFcUnspentStateFormRow.name, schema: XviFcUnspentStateFormRowSchema },
     ]),
     FormJsonModule,
   ],

@@ -13,7 +13,7 @@ write path can race with a decision being made about an exemption that concerns 
 
 ## Decision
 
-**Fail fast at filing, re-verify at decision.** `RequestExemptionService.assertTargetFormsEligible`
+**Fail fast at filing, re-verify at decision.** `RequestExemptionService.assertUlbCanFile`
 (per-ULB) and `assertTargetStateFormsEligible` (whole-state) run at `finalSubmit` time so a doomed request
 never sits in MoHUA's queue in the first place. `RequestExemptionMohuaService.assertSectionStillEligible`
 re-runs the equivalent check at decide time, since real time can pass between filing and decision.
@@ -26,7 +26,7 @@ form:**
 - **SFC Status, formId 22, whole-state only** (`STATE_FORM_IDS_WITH_REAL_PROGRESS_CHECK`): a real
   `XviFcSfcStatus` document exists and its `currentFormStatus` is no longer in `STATE_EDITABLE_STATUS_IDS`.
   Same no-document-is-eligible convention.
-- **Elected Body, formId 23** (`assertElectedBodyRowNotAlreadyEligible`): there is no per-ULB
+- **Elected Body, formId 23** (`assertUlbCanFile` / MoHUA's `assertElectedBodyRowNotAlreadyEligible`): there is no per-ULB
   submission-status document to check the way 30/31 have — Elected Body's row-level domain value
   (`electedBodyStatus`) and its submission-workflow status (`rowStatus`) move independently. So this
   check asks a different question: not "has this been submitted for review" but "does the ULB's current
@@ -35,6 +35,14 @@ form:**
   nothing to excuse. The set of values that count as "already eligible" is read live from Elected Body's
   own `claimEligibility.evaluator.config.rowEligibleValues` (via `FormJsonService`), not a second
   hardcoded list, so an admin's edit to that config changes this gate with no code deploy.
+- **DUR 36, SLB 32, PFMS 33** (`ULB_TARGET_FORM_IDS`, read by `findUlbTargetFormStatuses` in
+  `common/utils/ulb-target-form-status.util.ts` at both filing and decision): the AFS rule on each form's own
+  document. PFMS has one document per ULB (`ONCE_EVER`), so it is found by `{ulb}` alone; the request is
+  still per year, but the ULB's PFMS write is blocked by a pending or approved request for any year
+  (`assertNoLiveDiscretionary`'s `anyYear`), since that one record covers them all.
+- **FC Unspent balance 25** (`assertUlbCanFile` / MoHUA's `assertUnspentRowNotAlreadyEligible`): the Elected Body rule on the ULB's
+  active `xvifc_unspent_state_form_rows` row, with `rowStatusField` / `rowEligibleValues` /
+  `defaultWhenNoRow` read live from formjson 25. No row means no unspent balance, so nothing to exempt.
 
 **409, never 403, for an exemption-block response.** Every place this module (and its outbound
 dependents, below) blocks on an exemption uses `ConflictException`, never `ForbiddenException`. The
@@ -46,7 +54,9 @@ the UI already disables the button first).
 **Stale permissions are corrected post-hoc.** Two consuming forms' own permission builders are
 status-only and have no exemption awareness, so each overrides its response after the fact when the
 relevant exemption is `PENDING` or `APPROVED`: `SfcStatusService.getForm` sets `canEdit`/`canFinalSubmit`
-to `false`; `AnnualAccountsService.getProcessingStatus` sets `canUpload` to `false`.
+to `false`; `AnnualAccountsService.getProcessingStatus` sets `canUpload` to `false`; `SlbService.getForm` sets
+`canEdit`/`canFinalSubmit` to `false`. DUR and PFMS return `exemptionStatus` and the UI locks itself; their write
+paths refuse with 409 either way (`ExemptionResolverService.assertNoLiveDiscretionary`).
 
 **The SFC `finalSubmit` race window.** A TOCTOU gap existed between `SfcStatusService.finalSubmit`
 loading/validating a submission and actually writing it — MoHUA could approve an exemption for that ULB's
@@ -58,8 +68,8 @@ assessed separately and found to already have a near-minimal window (a single no
 
 ## Consumers
 
-- **Inside this module**: `RequestExemptionService.assertTargetFormsEligible` /
-  `assertTargetStateFormsEligible` / `assertElectedBodyRowNotAlreadyEligible` (filing-time checks).
+- **Inside this module**: `RequestExemptionService.assertUlbCanFile` / `assertTargetStateFormsEligible`
+  (filing-time checks).
 - **Outside this module**:
   - `RequestExemptionMohuaService` (`mohua/request-exemption/`) — `assertSectionStillEligible`,
     decide-time re-verification of the same checks.
@@ -67,6 +77,8 @@ assessed separately and found to already have a near-minimal window (a single no
     `finalSubmit`, see the race-window fix above), `getForm`'s permission override.
   - `AnnualAccountsService` (`ulb/annual_accounts/`) — `assertNotBlockedByPendingExemption`,
     `getProcessingStatus`'s permission override.
+  - `DurService` / `DurManualReviewService`, `SlbService`, `BankAccountService` — `assertNoLiveDiscretionary`
+    on every ULB write path; `SlbAdminActionAdapter` refuses the Portal Admin's "Return to ULB" the same way.
 
 ## Consequences
 

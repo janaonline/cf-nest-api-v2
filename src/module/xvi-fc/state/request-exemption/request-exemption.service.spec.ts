@@ -2,6 +2,8 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { Types } from 'mongoose';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 import { FORM_STATUS } from 'src/common/constants/form-status.constants';
 import type { AuthUser } from 'src/module/auth/auth-user.interface';
 import { Scope, UserRole } from 'src/module/auth/enum/roles-xvi-fc.enum';
@@ -20,6 +22,10 @@ import { ElectedUrbanLocalBodiesForm } from 'src/schemas/xvi-fc/state/elected-ur
 import { ElectedUrbanLocalBodiesRow } from 'src/schemas/xvi-fc/state/elected-urban-local-bodies-row.schema';
 import { FormJsonService } from 'src/master/form-json/form-json.service';
 import { UlbEligibilityService } from 'src/module/ulb-eligibility/ulb-eligibility.service';
+import { XviFcDur } from 'src/schemas/xvi-fc/dur.schema';
+import { SlbForm } from 'src/schemas/xvi-fc/ulb/slb-form.schema';
+import { XviFcBankAccount } from 'src/schemas/xvi-fc/ulb/xvi-fc-bank-account.schema';
+import { XviFcUnspentStateFormRow } from 'src/schemas/xvi-fc/state/fc-unspent-state-form-row.schema';
 import { RequestExemptionService } from './request-exemption.service';
 import { SaveRequestExemptionDto } from './dto/save-request-exemption.dto';
 import { RequestExemptionFormJsonConfigService } from './services/form-json/request-exemption-form-json.service';
@@ -28,6 +34,10 @@ const REASON_OPTIONS_FIXTURE = [
   { id: 23, label: 'Election / ULB constitution status' },
   { id: 30, label: 'Audited Financial Statement' },
   { id: 31, label: 'Provisional Financial Statement' },
+  { id: 36, label: 'Detailed Utilisation Report' },
+  { id: 25, label: 'Unspent balance' },
+  { id: 32, label: 'Service Level Benchmarks' },
+  { id: 33, label: 'PFMS' },
 ];
 
 const STATE_REASON_OPTIONS_FIXTURE = [{ id: 22, label: 'Non-fulfilment of State Finance Commission requirements' }];
@@ -77,6 +87,37 @@ function findChain<T>(value: T) {
     lean: jest.fn().mockReturnThis(),
     exec: jest.fn().mockResolvedValue(value),
   };
+}
+
+/**
+ * The service reads every selected ULB in one `find({ <key>: { $in } })`. This answers that query from
+ * a per-ULB `findOne` mock (called once per id, with that id in place of `$in`), so each test can
+ * still describe one ULB's document, and its `findOne` assertions still hold.
+ */
+function findViaFindOne(findOne: jest.Mock, key: 'ulb' | 'ulbId') {
+  return jest.fn().mockImplementation((filter: Record<string, unknown>, projection?: unknown) => {
+    const exec = async () => {
+      const ids = (filter[key] as { $in?: unknown[] } | undefined)?.$in;
+      if (!ids) {
+        const one = await (findOne(filter, projection) as { exec: () => Promise<unknown> }).exec();
+        return one ? [one] : [];
+      }
+      const docs = await Promise.all(
+        ids.map(async (id) => {
+          const doc = (await (
+            findOne({ ...filter, [key]: id }, projection) as { exec: () => Promise<unknown> }
+          ).exec()) as Record<string, unknown> | null;
+          return doc ? { ...doc, [key]: id } : null;
+        }),
+      );
+      return docs.filter((doc) => doc !== null);
+    };
+    return {
+      sort: jest.fn().mockReturnThis(),
+      lean: jest.fn().mockReturnThis(),
+      exec: jest.fn().mockImplementation(exec),
+    };
+  });
 }
 
 function makeSession() {
@@ -148,11 +189,15 @@ describe('RequestExemptionService', () => {
   let model: { findOne: jest.Mock; findOneAndUpdate: jest.Mock; create: jest.Mock; find: jest.Mock };
   let formLogModel: { insertMany: jest.Mock };
   let stateModel: { findById: jest.Mock };
-  let ulbModel: { find: jest.Mock; exists: jest.Mock };
+  let ulbModel: { find: jest.Mock; countDocuments: jest.Mock };
   let annualAccountModel: { find: jest.Mock };
   let sfcStatusModel: { findOne: jest.Mock };
   let electedBodyFormModel: { findOne: jest.Mock };
-  let electedBodyRowModel: { findOne: jest.Mock };
+  let electedBodyRowModel: { findOne: jest.Mock; find: jest.Mock };
+  let durModel: { findOne: jest.Mock; find: jest.Mock };
+  let slbModel: { findOne: jest.Mock; find: jest.Mock };
+  let bankAccountModel: { findOne: jest.Mock; find: jest.Mock };
+  let unspentRowModel: { findOne: jest.Mock; find: jest.Mock };
   let fileInfoNormalizer: { normalizeInboundFileInfo: jest.Mock };
   let formJsonConfig: { loadFields: jest.Mock; loadReasonOptions: jest.Mock };
   let formJsonService: { findActiveByDesignYearAndFormId: jest.Mock };
@@ -166,19 +211,23 @@ describe('RequestExemptionService', () => {
       findOne: jest.fn().mockReturnValue(q(null)),
       findOneAndUpdate: jest.fn().mockReturnValue({ exec: jest.fn().mockResolvedValue({}) }),
       create: jest.fn(),
-      find: jest.fn().mockReturnValue(findChain([])),
+      find: jest.fn(),
     };
+    // The per-ULB path reads existing documents with one `find`; `list()` tests override `find` directly.
+    model.find.mockImplementation(findViaFindOne(model.findOne, 'ulb'));
     formLogModel = {
       insertMany: jest.fn().mockResolvedValue([]),
     };
     stateModel = {
       findById: jest.fn().mockReturnValue(q({ name: 'Test State' })),
     };
-    // exists() resolves truthy by default - no existing test exercises a cross-state/ineligible ULB.
-    // The dedicated describe block below overrides this to exercise the guard's blocking path.
+    // countDocuments() reports every requested ULB as eligible by default. The dedicated describe
+    // block below overrides this to exercise the guard's blocking path.
     ulbModel = {
       find: jest.fn().mockReturnValue(q([])),
-      exists: jest.fn().mockResolvedValue({ _id: new Types.ObjectId() }),
+      countDocuments: jest
+        .fn()
+        .mockImplementation((filter: { _id: { $in: unknown[] } }) => Promise.resolve(filter._id.$in.length)),
     };
     // Empty by default - no existing Annual Accounts section documents means every formId 30/31
     // reason is eligible (no-document = NOT_STARTED-equivalent). Individual tests override this to
@@ -198,9 +247,16 @@ describe('RequestExemptionService', () => {
     electedBodyFormModel = {
       findOne: jest.fn().mockReturnValue(q(null)),
     };
-    electedBodyRowModel = {
-      findOne: jest.fn().mockReturnValue(q(null)),
-    };
+    electedBodyRowModel = { findOne: jest.fn().mockReturnValue(q(null)), find: jest.fn() };
+    electedBodyRowModel.find = findViaFindOne(electedBodyRowModel.findOne, 'ulbId');
+    // No DUR / SLB / PFMS document by default: not started, so eligible.
+    durModel = { findOne: jest.fn().mockReturnValue(q(null)), find: jest.fn() };
+    slbModel = { findOne: jest.fn().mockReturnValue(q(null)), find: jest.fn() };
+    bankAccountModel = { findOne: jest.fn().mockReturnValue(q(null)), find: jest.fn() };
+    for (const m of [durModel, slbModel, bankAccountModel]) m.find = findViaFindOne(m.findOne, 'ulb');
+    // An ineligible FC Unspent row by default (the real use case for an exemption).
+    unspentRowModel = { findOne: jest.fn().mockReturnValue(q({ eligibility: false })), find: jest.fn() };
+    unspentRowModel.find = findViaFindOne(unspentRowModel.findOne, 'ulbId');
     fileInfoNormalizer = {
       normalizeInboundFileInfo: jest.fn().mockReturnValue({ file: null, errors: [] }),
     };
@@ -235,6 +291,10 @@ describe('RequestExemptionService', () => {
         { provide: getModelToken(XviFcSfcStatus.name), useValue: sfcStatusModel },
         { provide: getModelToken(ElectedUrbanLocalBodiesForm.name), useValue: electedBodyFormModel },
         { provide: getModelToken(ElectedUrbanLocalBodiesRow.name), useValue: electedBodyRowModel },
+        { provide: getModelToken(XviFcDur.name), useValue: durModel },
+        { provide: getModelToken(SlbForm.name), useValue: slbModel },
+        { provide: getModelToken(XviFcBankAccount.name), useValue: bankAccountModel },
+        { provide: getModelToken(XviFcUnspentStateFormRow.name), useValue: unspentRowModel },
         { provide: getConnectionToken(), useValue: connection },
         { provide: FileInfoNormalizerService, useValue: fileInfoNormalizer },
         { provide: RequestExemptionFormJsonConfigService, useValue: formJsonConfig },
@@ -534,7 +594,7 @@ describe('RequestExemptionService', () => {
 
     it('blocks (409) filing for a formId whose target Annual Accounts section already has real progress', async () => {
       annualAccountModel.find.mockReturnValue(
-        findChain([{ sectionType: 'audited', form_status_id: FORM_STATUS.UNDER_REVIEW_BY_STATE }]),
+        findChain([{ ulb: ulbOid, sectionType: 'audited', form_status_id: FORM_STATUS.UNDER_REVIEW_BY_STATE }]),
       );
 
       await expect(
@@ -565,7 +625,7 @@ describe('RequestExemptionService', () => {
 
     it('allows filing for formId 30/31 when the target section is still ULB-editable (e.g. IN_PROGRESS)', async () => {
       annualAccountModel.find.mockReturnValue(
-        findChain([{ sectionType: 'audited', form_status_id: FORM_STATUS.IN_PROGRESS }]),
+        findChain([{ ulb: ulbOid, sectionType: 'audited', form_status_id: FORM_STATUS.IN_PROGRESS }]),
       );
       model.create.mockResolvedValue([{ _id: new Types.ObjectId() }]);
 
@@ -592,6 +652,111 @@ describe('RequestExemptionService', () => {
       expect(annualAccountModel.find).not.toHaveBeenCalled();
     });
 
+    describe('new per-ULB reasons: DUR (36), SLB (32), PFMS (33)', () => {
+      const submit = (reasonForExemption: number[]) =>
+        service.finalSubmit(
+          makeDto({ data: { ...validData, reasonForExemption } }),
+          stateReviewer,
+          '127.0.0.1',
+          'jest',
+        );
+
+      it.each([
+        ['DUR', 36, () => durModel],
+        ['SLB', 32, () => slbModel],
+        ['PFMS', 33, () => bankAccountModel],
+      ])('blocks (409) %s once the ULB has submitted it', async (_name, formId, getModel) => {
+        getModel().findOne.mockReturnValue(q({ currentFormStatus: FORM_STATUS.APPROVED_BY_STATE }));
+
+        await expect(submit([formId])).rejects.toThrow(/real progress/);
+        expect(model.create).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['DUR', 36, () => durModel],
+        ['SLB', 32, () => slbModel],
+        ['PFMS', 33, () => bankAccountModel],
+      ])('allows %s while the form is not started or still editable', async (_name, formId, getModel) => {
+        getModel().findOne.mockReturnValue(q({ currentFormStatus: FORM_STATUS.RETURNED_BY_STATE }));
+        model.create.mockResolvedValue([{ _id: new Types.ObjectId() }]);
+
+        await expect(submit([formId])).resolves.toBeDefined();
+        expect(model.create).toHaveBeenCalled();
+      });
+
+      it('reads DUR by the year, SLB by year and form type, and PFMS by ULB alone (one record for all years)', async () => {
+        model.create.mockResolvedValue([{ _id: new Types.ObjectId() }]);
+
+        await submit([36, 32, 33]);
+
+        expect(durModel.findOne).toHaveBeenCalledWith({ ulb: ulbOid, design_year: yearOid }, expect.anything());
+        expect(slbModel.findOne).toHaveBeenCalledWith(
+          { ulb: ulbOid, year: yearOid, formType: 'SLB', isDeleted: false },
+          expect.anything(),
+        );
+        expect(bankAccountModel.findOne).toHaveBeenCalledWith({ ulb: ulbOid }, expect.anything());
+      });
+
+      it('names an automatic new-ULB exemption plainly instead of "Exempted"', async () => {
+        durModel.findOne.mockReturnValue(q({ currentFormStatus: FORM_STATUS.EXEMPTED_ACKNOWLEDGED }));
+
+        await expect(submit([36])).rejects.toThrow(/already exempted automatically as a new ULB/);
+      });
+
+      it('does not read the DUR / SLB / PFMS forms for other reasons', async () => {
+        model.create.mockResolvedValue([{ _id: new Types.ObjectId() }]);
+
+        await submit([30]);
+
+        expect(durModel.findOne).not.toHaveBeenCalled();
+        expect(slbModel.findOne).not.toHaveBeenCalled();
+        expect(bankAccountModel.findOne).not.toHaveBeenCalled();
+      });
+    });
+
+    describe("Unspent balance (25), checked by the ULB's row like Elected Body", () => {
+      const submit = () =>
+        service.finalSubmit(
+          makeDto({ data: { ...validData, reasonForExemption: [25] } }),
+          stateReviewer,
+          '127.0.0.1',
+          'jest',
+        );
+
+      beforeEach(() => {
+        formJsonService.findActiveByDesignYearAndFormId.mockResolvedValue({
+          claimEligibility: {
+            evaluator: {
+              config: { rowStatusField: 'eligibility', rowEligibleValues: [true], defaultWhenNoRow: 'ELIGIBLE' },
+            },
+          },
+        });
+      });
+
+      it('allows filing when the ULB has an ineligible (unspent balance) row', async () => {
+        model.create.mockResolvedValue([{ _id: new Types.ObjectId() }]);
+
+        await expect(submit()).resolves.toBeDefined();
+        expect(unspentRowModel.find).toHaveBeenCalledWith(
+          { state: stateOid, year: yearOid, ulbId: { $in: [ulbOid] }, isActive: true },
+          { ulbId: 1, eligibility: 1 },
+        );
+      });
+
+      it('blocks (409) when the ULB has no row: it already meets the condition', async () => {
+        unspentRowModel.findOne.mockReturnValue(q(null));
+
+        await expect(submit()).rejects.toThrow(/no unspent balance/);
+      });
+
+      it('blocks (409) when the row is already eligible, reading rowEligibleValues live', async () => {
+        unspentRowModel.findOne.mockReturnValue(q({ eligibility: true }));
+
+        await expect(submit()).rejects.toThrow(ConflictException);
+        expect(formJsonService.findActiveByDesignYearAndFormId).toHaveBeenCalledWith(yearOid.toString(), 25);
+      });
+    });
+
     describe('ULB grant-cycle eligibility and state ownership (Cantonment Board / cross-state exclusion)', () => {
       it("checks the named ULB against the caller's state eligibility filter before filing", async () => {
         model.create.mockResolvedValue([{ _id: new Types.ObjectId() }]);
@@ -599,24 +764,28 @@ describe('RequestExemptionService', () => {
         await service.finalSubmit(makeDto(), stateReviewer, '127.0.0.1', 'jest');
 
         expect(ulbEligibilityService.getEligibleUlbFilter).toHaveBeenCalledWith(stateOid.toString(), 'XVIFC');
-        expect(ulbModel.exists).toHaveBeenCalledWith(
-          expect.objectContaining({ state: stateOid, isActive: true, _id: ulbOid }),
+        expect(ulbModel.countDocuments).toHaveBeenCalledWith(
+          expect.objectContaining({ state: stateOid, isActive: true, _id: { $in: [ulbOid] } }),
         );
       });
 
-      it('rejects filing for a Cantonment Board (or any other XVIFC-ineligible) ULB', async () => {
-        ulbModel.exists.mockResolvedValue(null);
+      it('rejects (409, naming it) a Cantonment Board or inactive ULB of this state', async () => {
+        ulbModel.countDocuments.mockResolvedValue(0);
+        // First the eligible ULBs (none), then this state's ULBs among those named.
+        ulbModel.find.mockReturnValueOnce(q([])).mockReturnValueOnce(q([{ _id: ulbOid, name: 'Ambala Cantt' }]));
 
-        await expect(service.finalSubmit(makeDto(), stateReviewer, '127.0.0.1', 'jest')).rejects.toThrow(
-          ForbiddenException,
-        );
+        const error = await service.finalSubmit(makeDto(), stateReviewer, '127.0.0.1', 'jest').catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(ConflictException);
+        expect((error as ConflictException).message).toContain('not eligible for XVI-FC grants: Ambala Cantt');
+        expect(ulbModel.find).toHaveBeenCalledWith({ _id: { $in: [ulbOid] }, state: stateOid }, { name: 1 });
         expect(model.create).not.toHaveBeenCalled();
       });
 
       it("rejects filing for a ULB that's eligible but belongs to another state", async () => {
-        // getEligibleUlbFilter is state-scoped, so a cross-state ulb simply never matches the filter -
-        // exists() correctly returns null the same way it would for an ineligible-type ULB.
-        ulbModel.exists.mockResolvedValue(null);
+        // getEligibleUlbFilter is state-scoped, so a cross-state ulb never matches it, and it isn't
+        // among this state's ULBs either (ulbModel.find answers [] by default): an access violation.
+        ulbModel.countDocuments.mockResolvedValue(0);
 
         await expect(service.finalSubmit(makeDto(), stateReviewer, '127.0.0.1', 'jest')).rejects.toThrow(
           ForbiddenException,
@@ -629,7 +798,7 @@ describe('RequestExemptionService', () => {
 
         await service.finalSubmit(makeDto({ data: validStateData }), stateReviewer, '127.0.0.1', 'jest');
 
-        expect(ulbModel.exists).not.toHaveBeenCalled();
+        expect(ulbModel.countDocuments).not.toHaveBeenCalled();
       });
     });
 
@@ -989,9 +1158,309 @@ describe('RequestExemptionService', () => {
       expect(session.abortTransaction).toHaveBeenCalled();
       expect(session.commitTransaction).not.toHaveBeenCalled();
     });
+
+    describe('several ULBs in one submission', () => {
+      const ulbA = new Types.ObjectId();
+      const ulbB = new Types.ObjectId();
+      const ulbC = new Types.ObjectId();
+      const multiDto = (ulbs: unknown, reasons: number[] = [36, 32]) =>
+        makeDto({ data: { ...validData, ulb: ulbs, reasonForExemption: reasons } as never });
+
+      it('writes one document per ULB in one transaction, sharing a batchId across entries and log rows', async () => {
+        const createdIds = [new Types.ObjectId(), new Types.ObjectId(), new Types.ObjectId()];
+        createdIds.forEach((id) => model.create.mockResolvedValueOnce([{ _id: id }]));
+
+        const result = await service.finalSubmit(
+          multiDto([ulbA.toString(), ulbB.toString(), ulbC.toString()]),
+          stateReviewer,
+          '127.0.0.1',
+          'jest',
+        );
+
+        expect(connection.startSession).toHaveBeenCalledTimes(1);
+        expect(model.create).toHaveBeenCalledTimes(3);
+        [ulbA, ulbB, ulbC].forEach((ulb, i) =>
+          expect(model.create).toHaveBeenNthCalledWith(
+            i + 1,
+            [
+              expect.objectContaining({
+                ulb,
+                data: [expect.objectContaining({ formId: 36 }), expect.objectContaining({ formId: 32 })],
+              }),
+            ],
+            { session },
+          ),
+        );
+
+        const batchId = result.data?.batchId;
+        expect(batchId).toEqual(expect.any(String));
+        const createdEntries = model.create.mock.calls.flatMap(
+          (call: [{ data: { batchId: Types.ObjectId }[] }[]]) => call[0][0].data,
+        );
+        expect(createdEntries.every((e) => String(e.batchId) === batchId)).toBe(true);
+
+        const [[logRows]] = formLogModel.insertMany.mock.calls as [[{ batchId: Types.ObjectId }[]]];
+        expect(logRows).toHaveLength(6); // 3 ULBs x 2 reasons
+        expect(logRows.every((row) => String(row.batchId) === batchId)).toBe(true);
+        expect(result.data?.requestIds).toEqual(createdIds.map(String));
+        expect(result.data?._id).toBe(String(createdIds[0]));
+        expect(session.commitTransaction).toHaveBeenCalledTimes(1);
+      });
+
+      it('updates a ULB that already has a document and creates the others, in the same transaction', async () => {
+        const existingId = new Types.ObjectId();
+        const existingUpdatedAt = new Date('2026-01-15T00:00:00.000Z');
+        model.findOne.mockImplementation((filter: { ulb: Types.ObjectId | null }) =>
+          q(
+            String(filter.ulb) === String(ulbA)
+              ? {
+                  _id: existingId,
+                  state: stateOid,
+                  year: yearOid,
+                  ulb: ulbA,
+                  data: [entry({ formId: 23 })],
+                  updatedAt: existingUpdatedAt,
+                }
+              : null,
+          ),
+        );
+        model.create.mockResolvedValue([{ _id: new Types.ObjectId() }]);
+
+        await service.finalSubmit(multiDto([ulbA.toString(), ulbB.toString()]), stateReviewer, '127.0.0.1', 'jest');
+
+        expect(model.findOneAndUpdate).toHaveBeenCalledWith(
+          { _id: existingId, updatedAt: existingUpdatedAt },
+          {
+            $set: {
+              data: [
+                expect.objectContaining({ formId: 23 }),
+                expect.objectContaining({ formId: 36 }),
+                expect.objectContaining({ formId: 32 }),
+              ],
+              updatedBy: new Types.ObjectId(stateReviewer._id),
+            },
+          },
+          { session },
+        );
+        expect(model.create).toHaveBeenCalledTimes(1);
+        expect(model.create).toHaveBeenCalledWith([expect.objectContaining({ ulb: ulbB })], { session });
+      });
+
+      it('drops a ULB selected twice', async () => {
+        model.create.mockResolvedValue([{ _id: new Types.ObjectId() }]);
+
+        await service.finalSubmit(
+          multiDto([ulbA.toString(), ulbA.toString(), ulbB.toString()]),
+          stateReviewer,
+          '127.0.0.1',
+          'jest',
+        );
+
+        expect(model.create).toHaveBeenCalledTimes(2);
+      });
+
+      it(`rejects more than ${50} ULBs with a field error`, async () => {
+        const tooMany = Array.from({ length: 51 }, () => new Types.ObjectId().toString());
+
+        await expect(service.finalSubmit(multiDto(tooMany), stateReviewer, '127.0.0.1', 'jest')).rejects.toThrow(
+          BadRequestException,
+        );
+        expect(connection.startSession).not.toHaveBeenCalled();
+      });
+
+      it('saves nothing when one ULB is blocked, and names that ULB and the reason in one 409', async () => {
+        // ulbB has already submitted its DUR; ulbA and ulbC are fine.
+        durModel.findOne.mockImplementation((filter: { ulb: Types.ObjectId }) =>
+          q(String(filter.ulb) === String(ulbB) ? { currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_STATE } : null),
+        );
+        ulbModel.find.mockReturnValue(q([{ _id: ulbB, name: 'Beri Municipality' }]));
+
+        const error = await service
+          .finalSubmit(
+            multiDto([ulbA.toString(), ulbB.toString(), ulbC.toString()]),
+            stateReviewer,
+            '127.0.0.1',
+            'jest',
+          )
+          .catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(ConflictException);
+        const message = (error as ConflictException).message;
+        expect(message).toContain('1 of 3 selected ULBs');
+        expect(message).toContain('Beri Municipality');
+        expect(message).toContain('Detailed Utilisation Report');
+        expect(connection.startSession).not.toHaveBeenCalled();
+        expect(model.create).not.toHaveBeenCalled();
+      });
+
+      it('lists every blocked ULB, not just the first', async () => {
+        model.findOne.mockImplementation((filter: { ulb: Types.ObjectId | null }) =>
+          q(
+            String(filter.ulb) === String(ulbC)
+              ? { _id: new Types.ObjectId(), ulb: ulbC, data: [entry({ formId: 36 })], updatedAt: new Date() }
+              : null,
+          ),
+        );
+        slbModel.findOne.mockImplementation((filter: { ulb: Types.ObjectId }) =>
+          q(String(filter.ulb) === String(ulbA) ? { currentFormStatus: FORM_STATUS.APPROVED_BY_STATE } : null),
+        );
+        ulbModel.find.mockReturnValue(
+          q([
+            { _id: ulbA, name: 'Ambala' },
+            { _id: ulbC, name: 'Assandh' },
+          ]),
+        );
+
+        const error = await service
+          .finalSubmit(
+            multiDto([ulbA.toString(), ulbB.toString(), ulbC.toString()]),
+            stateReviewer,
+            '127.0.0.1',
+            'jest',
+          )
+          .catch((e: unknown) => e);
+
+        const message = (error as ConflictException).message;
+        expect(message).toContain('2 of 3 selected ULBs');
+        expect(message).toContain('Ambala: This ULB already has real progress on: Service Level Benchmarks');
+        expect(message).toContain('Assandh: This ULB already has a request for: Detailed Utilisation Report');
+        expect(model.create).not.toHaveBeenCalled();
+      });
+
+      it('rejects the whole submission (403) when any selected ULB is outside the eligible set', async () => {
+        ulbModel.countDocuments.mockResolvedValue(1);
+
+        await expect(
+          service.finalSubmit(multiDto([ulbA.toString(), ulbB.toString()]), stateReviewer, '127.0.0.1', 'jest'),
+        ).rejects.toThrow(ForbiddenException);
+        expect(ulbModel.countDocuments).toHaveBeenCalledWith(expect.objectContaining({ _id: { $in: [ulbA, ulbB] } }));
+        expect(model.create).not.toHaveBeenCalled();
+      });
+
+      it('names every inactive or excluded ULB of this state in one 409', async () => {
+        ulbModel.countDocuments.mockResolvedValue(1);
+        ulbModel.find.mockReturnValueOnce(q([{ _id: ulbA }])).mockReturnValueOnce(
+          q([
+            { _id: ulbA, name: 'Ambala' },
+            { _id: ulbB, name: 'Ambala Cantt' },
+          ]),
+        );
+
+        const error = await service
+          .finalSubmit(multiDto([ulbA.toString(), ulbB.toString()]), stateReviewer, '127.0.0.1', 'jest')
+          .catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(ConflictException);
+        expect((error as ConflictException).message).toContain('grants: Ambala Cantt. Remove them');
+        expect(model.create).not.toHaveBeenCalled();
+      });
+
+      it('reads each form once for all selected ULBs, not once per ULB', async () => {
+        model.create.mockResolvedValue([{ _id: new Types.ObjectId() }]);
+
+        await service.finalSubmit(
+          multiDto([ulbA.toString(), ulbB.toString(), ulbC.toString()], [36, 32, 33, 25]),
+          stateReviewer,
+          '127.0.0.1',
+          'jest',
+        );
+
+        const ulbIn = { $in: [ulbA, ulbB, ulbC] };
+        expect(model.find).toHaveBeenCalledTimes(1);
+        for (const m of [durModel, slbModel, bankAccountModel, unspentRowModel]) {
+          expect(m.find).toHaveBeenCalledTimes(1);
+        }
+        expect(durModel.find).toHaveBeenCalledWith(expect.objectContaining({ ulb: ulbIn }), expect.anything());
+        expect(unspentRowModel.find).toHaveBeenCalledWith(expect.objectContaining({ ulbId: ulbIn }), expect.anything());
+        expect(formJsonService.findActiveByDesignYearAndFormId).toHaveBeenCalledTimes(1);
+      });
+
+      it('answers a transaction write conflict (two filings at once) with 409, not 500', async () => {
+        model.create
+          .mockResolvedValueOnce([{ _id: new Types.ObjectId() }])
+          .mockRejectedValueOnce(Object.assign(new Error('WriteConflict'), { code: 112 }));
+
+        await expect(
+          service.finalSubmit(multiDto([ulbA.toString(), ulbB.toString()]), stateReviewer, '127.0.0.1', 'jest'),
+        ).rejects.toThrow(ConflictException);
+        expect(session.abortTransaction).toHaveBeenCalled();
+      });
+
+      it('rolls back every ULB when one write fails mid-transaction', async () => {
+        model.create
+          .mockResolvedValueOnce([{ _id: new Types.ObjectId() }])
+          .mockRejectedValueOnce(Object.assign(new Error('E11000 duplicate key'), { code: 11000 }));
+
+        await expect(
+          service.finalSubmit(multiDto([ulbA.toString(), ulbB.toString()]), stateReviewer, '127.0.0.1', 'jest'),
+        ).rejects.toThrow(ConflictException);
+        expect(session.abortTransaction).toHaveBeenCalled();
+        expect(session.commitTransaction).not.toHaveBeenCalled();
+        expect(formLogModel.insertMany).not.toHaveBeenCalled();
+      });
+    });
+  });
+
+  describe('SaveRequestExemptionDto ulb', () => {
+    const toDto = (ulb: unknown) =>
+      plainToInstance(SaveRequestExemptionDto, {
+        stateId: stateOid.toString(),
+        yearId: yearOid.toString(),
+        data: { exemptionFor: 'ULB', ulb, reasonForExemption: ['36'] },
+      });
+
+    it('turns one id into a one-item list, so the single-select payload still works', async () => {
+      const dto = toDto(ulbOid.toString());
+
+      expect(dto.data.ulb).toEqual([ulbOid.toString()]);
+      expect(await validate(dto, { whitelist: true })).toHaveLength(0);
+    });
+
+    it('keeps a list of ids and drops blanks', () => {
+      const other = new Types.ObjectId().toString();
+
+      expect(toDto([ulbOid.toString(), '', other]).data.ulb).toEqual([ulbOid.toString(), other]);
+    });
+
+    it('reads a blank value as not given', () => {
+      expect(toDto('').data.ulb).toBeUndefined();
+      expect(toDto(null).data.ulb).toBeUndefined();
+    });
+
+    it('rejects an id that is not a Mongo id', async () => {
+      const errors = await validate(toDto(['not-an-id']));
+
+      expect(JSON.stringify(errors)).toContain('ulb');
+    });
+
+    it('rejects more than 50 ids before any of them reaches the service', async () => {
+      const ids = Array.from({ length: 51 }, () => new Types.ObjectId().toString());
+
+      expect(JSON.stringify(await validate(toDto(ids)))).toContain('Select at most 50 ULBs');
+      expect(await validate(toDto(ids.slice(0, 50)))).toHaveLength(0);
+    });
   });
 
   describe('list', () => {
+    it('returns each row’s batchId, and null for rows filed before it existed', async () => {
+      const batchId = new Types.ObjectId();
+      model.find.mockReturnValue(
+        findChain([
+          {
+            _id: new Types.ObjectId(),
+            ulb: ulbOid,
+            data: [entry({ formId: 36, batchId }), entry({ formId: 23 })],
+            createdAt: new Date(),
+          },
+        ]),
+      );
+      ulbModel.find.mockReturnValue(q([{ _id: ulbOid, name: 'Agra' }]));
+
+      const result = await service.list(stateOid.toString(), yearOid.toString(), { page: 1, limit: 10 }, stateReviewer);
+
+      expect(result.data?.items.map((item) => item.batchId)).toEqual([String(batchId), null]);
+    });
+
     it('flattens each document into one row per data[] entry, with resolved ULB names and status labels', async () => {
       const requestOid = new Types.ObjectId();
       model.find.mockReturnValue(

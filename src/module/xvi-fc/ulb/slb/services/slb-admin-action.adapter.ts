@@ -6,6 +6,11 @@ import type { AuthUser } from 'src/module/auth/auth-user.interface';
 import { FormReturnedNotificationService } from 'src/module/xvi-fc/common/reminders/form-returned-notification.service';
 import { buildDecisionRecord } from 'src/module/xvi-fc/common/utils/xvi-fc-decision.util';
 import {
+  DISCRETIONARY_COUNTED_STATUSES,
+  DISCRETIONARY_PENDING_STATUS,
+  ExemptionResolverService,
+} from 'src/module/xvi-fc/common/services/exemption-resolver.service';
+import {
   ADMIN_NO_STATE_MESSAGE,
   type AdminActionActor,
   type AdminActionApplyInput,
@@ -46,6 +51,7 @@ type SlbRecordDoc = {
 };
 type SlbLogDoc = SlbFormLog & { _id: Types.ObjectId };
 const CLAIM_LOCK_WORDING: ClaimLockWording = { cannot: "its SLB can't be returned", before: 'returning its SLB' };
+const uniqueIds = (ids: Types.ObjectId[]): Types.ObjectId[] => [...new Map(ids.map((id) => [String(id), id])).values()];
 
 /**
  * SLB's piece behind the config-driven admin actions. Only an SLB at APPROVED_BY_STATE (deemed approved) can be
@@ -71,6 +77,7 @@ export class SlbAdminActionAdapter implements AdminFormActionAdapter {
     private readonly notifications: FormReturnedNotificationService,
     private readonly submissionsList: SlbSubmissionsListService,
     @InjectModel(Ulb.name) private readonly ulbModel: Model<UlbDocument>,
+    private readonly exemptionResolver: ExemptionResolverService,
   ) {}
 
   async listUlbs(query: AdminFormUlbListQuery, user: AuthUser): Promise<AdminFormUlbList> {
@@ -190,6 +197,7 @@ export class SlbAdminActionAdapter implements AdminFormActionAdapter {
    * Blocked while the ULB is in any live claim letter, draft included: a return landing between a letter submit's
    * eligibility re-check and its commit would leave a submitted letter with this SLB at 4. Abandon releases the
    * locks, and lock inserts touch the same claim guard as the return. Two queries at most, never one per lock.
+   * Also blocked while the State's SLB exemption request is under MoHUA review or approved (the ULB couldn't edit it).
    */
   async getBlockReason(
     _action: AdminFormActionType,
@@ -197,7 +205,10 @@ export class SlbAdminActionAdapter implements AdminFormActionAdapter {
     session?: ClientSession,
   ): Promise<string | null> {
     const locks = await this.claimLocks.find(record.stateId ?? null, record.yearId, record.ulbId, session);
-    return UlbClaimLockService.blockReason(locks, CLAIM_LOCK_WORDING);
+    const lockReason = UlbClaimLockService.blockReason(locks, CLAIM_LOCK_WORDING);
+    if (lockReason) return lockReason;
+    const entry = await this.exemptionResolver.resolveDiscretionary(record.ulbId, record.yearId, SLB_FORM_ID);
+    return entry ? this.exemptionBlockMessage(entry.currentFormStatus) : null;
   }
 
   /** `getBlockReason` for many records, in two queries. A lock counts only for the record's own State and year. */
@@ -206,7 +217,7 @@ export class SlbAdminActionAdapter implements AdminFormActionAdapter {
     records: AdminFormRecord[],
     session?: ClientSession,
   ): Promise<Map<string, string>> {
-    const reasons = new Map<string, string>();
+    const reasons = await this.exemptionBlockReasons(records);
     const scopes = records
       .filter((r): r is AdminFormRecord & { stateId: Types.ObjectId } => !!r.stateId)
       .map((r) => ({ stateId: r.stateId, yearId: r.yearId, ulbId: r.ulbId }));
@@ -218,6 +229,27 @@ export class SlbAdminActionAdapter implements AdminFormActionAdapter {
     return reasons;
   }
 
+  /** Records whose ULB has a live SLB exemption request; a claim-letter reason, set after, wins. One query per year. */
+  private async exemptionBlockReasons(records: AdminFormRecord[]): Promise<Map<string, string>> {
+    const reasons = new Map<string, string>();
+    for (const yearId of uniqueIds(records.map((r) => r.yearId))) {
+      const ulbIds = records.filter((r) => String(r.yearId) === String(yearId)).map((r) => r.ulbId);
+      const entries = await this.exemptionResolver.resolveDiscretionaryBulk(ulbIds, yearId, SLB_FORM_ID);
+      for (const [ulbId, entry] of entries) {
+        const message = this.exemptionBlockMessage(entry.currentFormStatus);
+        if (message) reasons.set(ulbId, message);
+      }
+    }
+    return reasons;
+  }
+
+  /** Null for a rejected request, which no longer locks the ULB's SLB. */
+  private exemptionBlockMessage(exemptionStatus: number): string | null {
+    if (!DISCRETIONARY_COUNTED_STATUSES.includes(exemptionStatus)) return null;
+    const stage =
+      exemptionStatus === DISCRETIONARY_PENDING_STATUS ? 'is pending MoHUA review' : 'was approved by MoHUA';
+    return `The State's request to exempt this ULB from SLB ${stage}, so its SLB can't be returned.`;
+  }
   async applyAction(
     record: AdminFormRecord,
     input: AdminActionApplyInput,

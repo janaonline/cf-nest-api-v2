@@ -26,6 +26,7 @@ describe('SlbSubmissionsListService', () => {
   let yearModel: { findById: jest.Mock };
   let stateModel: { find: jest.Mock };
   let resolveBulk: jest.Mock;
+  let resolveDiscretionaryForYear: jest.Mock;
   let service: SlbSubmissionsListService;
   /** What each ulbModel.find call returns, picked by the filter's shape. */
   let ulbFinds: { excluded: unknown[]; matched: unknown[]; candidates: unknown[]; page: unknown[] };
@@ -61,13 +62,14 @@ describe('SlbSubmissionsListService', () => {
     yearModel = { findById: jest.fn(() => chain({ _id: yearOid, year: '2026-27' })) };
     stateModel = { find: jest.fn(() => chain([{ _id: utState }])) };
     resolveBulk = jest.fn().mockResolvedValue(new Map());
+    resolveDiscretionaryForYear = jest.fn().mockResolvedValue(new Map());
     service = new SlbSubmissionsListService(
       formModel as never,
       ulbModel as never,
       yearModel as never,
       stateModel as never,
       { getIneligibleUlbTypeIds: jest.fn().mockResolvedValue([cantonmentType]) } as never,
-      { resolveBulk } as never,
+      { resolveBulk, resolveDiscretionaryForYear } as never,
       { getStatusLabels: jest.fn().mockResolvedValue({ [FORM_STATUS.RETURNED_BY_STATE]: 'Returned' }) } as never,
     );
   });
@@ -122,6 +124,7 @@ describe('SlbSubmissionsListService', () => {
           lastUpdatedAt: newer,
           slbFormId: formB,
           adcId: adc,
+          exemptionStatus: null,
         },
         expect.objectContaining({
           ulbId: ulbA,
@@ -176,7 +179,7 @@ describe('SlbSubmissionsListService', () => {
         ],
       });
       expect(pipeline.find((stage) => '$match' in stage && stage !== pipeline[0])?.$match).toEqual({
-        formStatus: { $in: [FORM_STATUS.NOT_STARTED] },
+        $or: [{ exemptionStatus: null, formStatus: { $in: [FORM_STATUS.NOT_STARTED] } }],
       });
       // Projected before the sort, so no SLB data is held in memory.
       expect(pipeline.findIndex((s) => '$project' in s)).toBeLessThan(pipeline.findIndex((s) => '$sort' in s));
@@ -256,6 +259,102 @@ describe('SlbSubmissionsListService', () => {
 
       expect(total).toBe(3);
       expect(counts[FORM_STATUS.NOT_STARTED]).toBe(0);
+    });
+  });
+
+  describe("the State's discretionary exemption requests", () => {
+    const [pendingUlb, approvedUlb, rejectedStarted, rejectedNotStarted, outOfScope] = [
+      oid(),
+      oid(),
+      oid(),
+      oid(),
+      oid(),
+    ];
+
+    beforeEach(() => {
+      resolveDiscretionaryForYear.mockResolvedValue(
+        new Map([
+          [String(pendingUlb), { currentFormStatus: 5 }],
+          [String(approvedUlb), { currentFormStatus: 7 }],
+          [String(rejectedStarted), { currentFormStatus: 6 }],
+          [String(rejectedNotStarted), { currentFormStatus: 6 }],
+          [String(outOfScope), { currentFormStatus: 5 }],
+        ]),
+      );
+      const baseFind = ulbModel.find.getMockImplementation() as (filter: Filter) => unknown;
+      // The in-scope check of the requests' ULBs drops the out-of-scope one.
+      ulbModel.find.mockImplementation((filter: Filter) => {
+        const and = (filter['$and'] as Filter[] | undefined) ?? [];
+        if (and.some((part) => '_id' in part)) {
+          return chain([
+            { _id: pendingUlb },
+            { _id: approvedUlb },
+            { _id: rejectedStarted },
+            { _id: rejectedNotStarted },
+          ]);
+        }
+        return baseFind(filter);
+      });
+      // Real statuses: the pending one is at 8, the started rejected one at 2, the others have no document.
+      formModel.find.mockReturnValue(
+        chain([
+          { ulb: pendingUlb, currentFormStatus: 8 },
+          { ulb: rejectedStarted, currentFormStatus: 2 },
+        ]),
+      );
+    });
+
+    it('moves the shown exemptions out of their real-status tiles, and a rejected one only while Not Started', async () => {
+      ulbModel.countDocuments.mockReturnValue(chain(10));
+      formModel.aggregate.mockReturnValue(
+        chain([
+          { _id: 8, count: 3 },
+          { _id: 2, count: 1 },
+        ]),
+      );
+
+      const { counts, exemptionCounts, total } = await service.list(query());
+
+      expect(exemptionCounts).toEqual({ PENDING: 1, APPROVED: 1, REJECTED: 1 });
+      expect(counts[8]).toBe(2);
+      expect(counts[2]).toBe(1);
+      expect(counts[FORM_STATUS.NOT_STARTED]).toBe(4);
+      expect(total).toBe(10);
+    });
+
+    it('filters on an exemption status from the ULBs, with the overlay set before the filter', async () => {
+      formModel.aggregate.mockReturnValue(chain([]));
+
+      const result = await service.list(
+        query({ status: [FORM_STATUS.EXEMPTED_ACKNOWLEDGED], exemptionStatus: ['PENDING', 'APPROVED'] }),
+      );
+
+      const pipeline = firstArg<Record<string, unknown>[]>(ulbModel.aggregate);
+      const setIndex = pipeline.findIndex((stage) => '$set' in stage && 'exemptionStatus' in (stage.$set as Filter));
+      const filterIndex = pipeline.findIndex((stage) => '$match' in stage && '$or' in (stage.$match as Filter));
+      expect(setIndex).toBeGreaterThan(-1);
+      expect(filterIndex).toBeGreaterThan(setIndex);
+      expect(pipeline[filterIndex].$match).toEqual({
+        $or: [
+          { exemptionStatus: null, formStatus: { $in: [FORM_STATUS.EXEMPTED_ACKNOWLEDGED] } },
+          { exemptionStatus: { $in: ['PENDING', 'APPROVED'] } },
+        ],
+      });
+      // Exempted (12) has none here, so the total is the two shown exemptions.
+      expect(result.total).toBe(2);
+    });
+
+    it('leaves the pending and approved ULBs out when paging the documents first', async () => {
+      formModel.find
+        .mockReturnValueOnce(chain([])) // the page
+        .mockReturnValueOnce(chain([])); // the real statuses
+
+      await service.list(query({ status: [8], sortField: 'lastUpdatedAt' }));
+
+      const pageFilter = formModel.find.mock.calls
+        .map(([filter]) => filter as Filter)
+        .find((filter) => 'currentFormStatus' in filter)!;
+      expect(pageFilter['$and']).toEqual([expect.anything(), { ulb: { $nin: [pendingUlb, approvedUlb] } }]);
     });
   });
 

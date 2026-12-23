@@ -35,7 +35,13 @@ own request time:
   6th-Schedule row is already its own live signal, which is exactly why `assertSectionStillEligible` checks
   row eligibility for this formId instead of a document status (see that method's own doc-comment).
 
-All three read via `ExemptionResolverService.resolveDiscretionary` (or, for Elected Body, a direct row read)
+- `DurService` (36), `SlbService` + `SlbSubmissionsListService` (32), `BankAccountService` (33) — the Annual
+  Accounts overlay through `ExemptionResolverService`'s shared helpers (`resolveDiscretionaryDisplay`,
+  `resolveDiscretionaryForYear`, `assertNoLiveDiscretionary`); see `common/services/CLAUDE.md`.
+- FC Unspent balance (25) is a State form with one row per ULB and no ULB page: only the claim evaluator reads
+  its requests, like Elected Body.
+
+All of them read via `ExemptionResolverService` (or, for Elected Body / FC Unspent, a direct row read)
 rather than a field this module wrote onto their own documents.
 
 ## Consumers
@@ -47,7 +53,7 @@ rather than a field this module wrote onto their own documents.
 ## Consequences
 
 - A future feature that wants "approving an exemption should also flip the target form to Exempted" needs a
-  live read at the target form's own request time (the same pattern the three consumers above already use),
+  live read at the target form's own request time (the same pattern the consumers above already use),
   not a write added back here.
 - Reintroducing a write to a target form's collection on approve/reject would resurrect the same
   cross-service invariant conflicts this ADR moved away from — check the target form's own service (e.g.

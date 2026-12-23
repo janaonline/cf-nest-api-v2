@@ -13,7 +13,8 @@ bulk-row/eligibility machinery.
 - `request-exemption-mohua.controller.ts` — 2 thin REST endpoints under
   `xvi-fc/mohua/request-exemption`, both guarded by `APPROVE_STATE_SUBMISSIONS`.
 - `request-exemption-mohua.module.ts` — wiring; registers this module's own 2 collections plus the
-  4 target-form models `assertSectionStillEligible` reads across (read-only — see the ADR below).
+  target-form models `assertSectionStillEligible` reads across (Annual Accounts, SFC Status, Elected Body,
+  DUR, SLB, Bank Account, FC Unspent rows; read-only — see the ADR below).
 - `request-exemption-mohua.types.ts` — the one shared response-shape interface.
 - `dto/reject-request-exemption.dto.ts` — `RejectRequestExemptionDto`, just `mohuaRemarks`.
 
@@ -51,6 +52,10 @@ formId 30/31 (Annual Accounts) and formId 22 (SFC Status) block approval when th
 already has progress beyond `ULB_EDITABLE_STATUS_IDS`/`STATE_EDITABLE_STATUS_IDS`; formId 23
 (Elected Body) instead checks whether the ULB's current row value already satisfies the eligibility
 requirement, via `assertElectedBodyRowNotAlreadyEligible` — Elected Body has no per-ULB
-submission-status document to check the way 30/31 do. This is the decide-time half of the same three
-checks `RequestExemptionService.assertTargetFormsEligible`/`assertTargetStateFormsEligible` run at
+submission-status document to check the way 30/31 do. formId 36 (DUR), 32 (SLB) and 33 (PFMS, found by
+`{ulb}` alone) use `assertUlbFormStillEditable`, the same rule as 30/31, reading the form through the lookup the
+filing check also uses (`common/utils/ulb-target-form-status.util.ts`); formId 25 (FC Unspent balance) uses
+`assertUnspentRowNotAlreadyEligible`, the same shape as Elected Body (no row means no unspent balance, so nothing to
+exempt). This is the decide-time half of the same
+checks `RequestExemptionService.assertUlbCanFile`/`assertTargetStateFormsEligible` run at
 filing time — see `state/request-exemption`'s ADR 0002 above for why each is shaped differently.

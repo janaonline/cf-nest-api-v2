@@ -90,6 +90,17 @@ import { FormJsonService } from 'src/master/form-json/form-json.service';
 import { FormJsonConfigService } from 'src/master/form-json-config/form-json-config.service';
 import type { SubmissionScope } from 'src/schemas/form-json-config.schema';
 import { BANK_ACCOUNT_FORM_ID } from './constants/bank-account-form.constants';
+import {
+  discretionaryOverlayExpr,
+  ExemptionResolverService,
+  splitDiscretionaryByStatus,
+  splitOverlayCounts,
+  statusOrExemptionMatch,
+  type DiscretionaryExemptionDisplay,
+  type DiscretionaryExemptionStatus,
+} from 'src/module/xvi-fc/common/services/exemption-resolver.service';
+
+const BANK_ACCOUNT_FORM_LABEL = 'The PFMS bank account form';
 
 export interface BankAccountPermissions {
   canReview: boolean;
@@ -113,12 +124,14 @@ interface BankAccountSubmissionRow {
   bankAccountId: Types.ObjectId | null;
   /** The ULB's owning ADC (null = the State DMA reviews it). */
   adcId: Types.ObjectId | null;
+  /** The State's discretionary exemption for this ULB's PFMS form, if shown (display only). */
+  exemptionStatus: DiscretionaryExemptionStatus | null;
 }
 
 interface BankAccountSubmissionsFacetResult {
   data: BankAccountSubmissionRow[];
   totalCount: Array<{ count: number }>;
-  counts: Array<{ _id: FormStatusType; count: number }>;
+  counts: Array<{ _id: FormStatusType | DiscretionaryExemptionStatus; count: number }>;
 }
 
 interface RazorpayIfscResponse {
@@ -155,6 +168,7 @@ export class BankAccountService {
     private readonly adcModel: Model<AdcDocument>,
     private readonly workflow: UlbFormWorkflowService,
     private readonly workflowAdapter: BankAccountWorkflowAdapter,
+    private readonly exemptionResolverService: ExemptionResolverService,
   ) {}
 
   /** Signs a proof-file S3 key into a short-lived, inline-viewable download URL. */
@@ -177,11 +191,15 @@ export class BankAccountService {
     user: AuthUser,
   ): Promise<
     XviFcApiResponse<
-      | (XviFcBankAccountResponse & {
+      | ((
+          | XviFcBankAccountResponse
+          // No record yet, but a discretionary exemption to show (same idea as Annual Accounts / DUR).
+          | { _id: null }
+        ) & {
           permissions: BankAccountPermissions;
           submissionScope: SubmissionScope;
           designYearLabel: string | null;
-        })
+        } & DiscretionaryExemptionDisplay)
       | null
     >
   > {
@@ -197,7 +215,15 @@ export class BankAccountService {
         ? { ulb: new Types.ObjectId(ulbId) }
         : { ulb: new Types.ObjectId(ulbId), designYear: new Types.ObjectId(query.yearId) };
 
-    const record = await this.bankAccountModel.findOne(filter).lean().exec();
+    const [record, exemption] = await Promise.all([
+      this.bankAccountModel.findOne(filter).lean().exec(),
+      // Exemptions are per year even though the record is once-ever.
+      this.exemptionResolverService.resolveDiscretionaryDisplay(
+        new Types.ObjectId(ulbId),
+        new Types.ObjectId(query.yearId),
+        BANK_ACCOUNT_FORM_ID,
+      ),
+    ]);
 
     const status = record?.currentFormStatus ?? FORM_STATUS.NOT_STARTED;
     const canDecide = owner ? canDecideUlb(user, owner) : await this.hasDecideAccessToUlb(user, ulbId);
@@ -222,8 +248,11 @@ export class BankAccountService {
             permissions,
             submissionScope,
             designYearLabel,
+            ...exemption,
           }
-        : null,
+        : exemption.exemptionStatus
+          ? { _id: null, permissions, submissionScope, designYearLabel: null, ...exemption }
+          : null,
     );
   }
 
@@ -294,6 +323,13 @@ export class BankAccountService {
     const ulbObjectId = new Types.ObjectId(ulbId);
     const formConfig = await this.formJsonConfigService.findByFormId(BANK_ACCOUNT_FORM_ID);
     const submissionScope: SubmissionScope = formConfig?.submissionScope ?? 'PER_YEAR';
+    await this.exemptionResolverService.assertNoLiveDiscretionary(
+      ulbObjectId,
+      new Types.ObjectId(dto.designYearId),
+      BANK_ACCOUNT_FORM_ID,
+      BANK_ACCOUNT_FORM_LABEL,
+      { anyYear: submissionScope === 'ONCE_EVER' },
+    );
     await this.assertNoCrossYearBankAccountRecord(ulbObjectId, dto.designYearId, submissionScope);
 
     // A resubmit is allowed only while the ULB may edit; never over a State, PMU or SO decision.
@@ -698,6 +734,7 @@ export class BankAccountService {
       pageSize: number;
       rows: BankAccountSubmissionRow[];
       counts: Record<FormStatusType, number>;
+      exemptionCounts: Record<DiscretionaryExemptionStatus, number>;
     }>
   > {
     if (user.scope !== Scope.STATE && user.scope !== Scope.ADMIN) {
@@ -737,6 +774,14 @@ export class BankAccountService {
     // {ulb} partial unique index guarantees at most one ONCE_EVER match.
     const formConfig = await this.formJsonConfigService.findByFormId(BANK_ACCOUNT_FORM_ID);
     const submissionScope: SubmissionScope = formConfig?.submissionScope ?? 'PER_YEAR';
+    // The State's discretionary requests for this year (few), shown over the real status.
+    const discretionaryIds = splitDiscretionaryByStatus(
+      await this.exemptionResolverService.resolveDiscretionaryForYear(
+        designYearObjectId,
+        BANK_ACCOUNT_FORM_ID,
+        stateId,
+      ),
+    );
 
     const pipeline: PipelineStage[] = [
       { $match: matchStage },
@@ -765,11 +810,11 @@ export class BankAccountService {
           enteredReviewAt: { $ifNull: ['$bankAccount.submittedAt', null] },
         },
       },
+      { $addFields: { exemptionStatus: discretionaryOverlayExpr(discretionaryIds, '$_id', '$formStatus') } },
     ];
 
-    const statusMatch: PipelineStage.FacetPipelineStage[] = dto.status?.length
-      ? [{ $match: { formStatus: { $in: dto.status } } }]
-      : [];
+    const filter = statusOrExemptionMatch(dto.status, dto.exemptionStatus);
+    const statusMatch: PipelineStage.FacetPipelineStage[] = filter ? [{ $match: filter }] : [];
 
     pipeline.push({
       $facet: {
@@ -790,11 +835,13 @@ export class BankAccountService {
               enteredReviewAt: 1,
               bankAccountId: { $ifNull: ['$bankAccount._id', null] },
               adcId: { $ifNull: ['$adc', null] },
+              exemptionStatus: 1,
             },
           },
         ],
         totalCount: [...statusMatch, { $count: 'count' }],
-        counts: [{ $group: { _id: '$formStatus', count: { $sum: 1 } } }],
+        // A row with an exemption shown counts under it, not under its real status.
+        counts: [{ $group: { _id: { $ifNull: ['$exemptionStatus', '$formStatus'] }, count: { $sum: 1 } } }],
       },
     });
 
@@ -802,13 +849,21 @@ export class BankAccountService {
     const rows = await attachAdcOwnership(result?.data ?? [], user, this.adcModel);
     const total = result?.totalCount?.[0]?.count ?? 0;
 
+    const { byStatus, exemptionCounts } = splitOverlayCounts(result?.counts ?? []);
     const counts = Object.fromEntries(
       Object.values(FORM_STATUS)
         .filter((status): status is FormStatusType => status !== FORM_STATUS.NO_STATUS)
-        .map((status) => [status, result?.counts.find((c) => c._id === status)?.count ?? 0]),
+        .map((status) => [status, byStatus.get(status) ?? 0]),
     ) as Record<FormStatusType, number>;
 
-    return xviFcSuccess('ULB bank account submissions fetched.', { total, page, pageSize, rows, counts });
+    return xviFcSuccess('ULB bank account submissions fetched.', {
+      total,
+      page,
+      pageSize,
+      rows,
+      counts,
+      exemptionCounts,
+    });
   }
 
   /**

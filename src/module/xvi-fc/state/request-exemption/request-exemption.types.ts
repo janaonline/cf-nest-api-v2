@@ -15,7 +15,10 @@ export interface RequestExemptionGetResponseData {
 }
 
 export interface RequestExemptionSaveResponseData {
+  /** The first saved request; `requestIds` lists all of them, one per ULB, in the order sent. */
   _id: string;
+  requestIds: string[];
+  batchId: string;
   currentFormStatus: number;
   currentFormStatusLabel: string;
 }
@@ -46,6 +49,8 @@ export interface RequestExemptionListItem {
   currentFormStatusLabel: string;
   submittedAt: string | null;
   createdAt: string;
+  /** Rows filed in the same submission share it; `null` before the field existed. */
+  batchId: string | null;
 }
 
 export interface RequestExemptionListResponseData {

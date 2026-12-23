@@ -176,7 +176,12 @@ describe('DurManualReviewService.requestManualReview', () => {
   let service: DurManualReviewService;
   let mockDurModel: { findById: jest.Mock; updateOne: jest.Mock };
   let mockManualReviewRequestModel: { create: jest.Mock };
-  let mockDurService: { validateViewAccess: jest.Mock; assertCanUlbUpload: jest.Mock; getProcessingStatus: jest.Mock };
+  let mockDurService: {
+    validateViewAccess: jest.Mock;
+    assertNotBlockedByExemption: jest.Mock;
+    assertCanUlbUpload: jest.Mock;
+    getProcessingStatus: jest.Mock;
+  };
 
   const DUR_ID = '507f1f77bcf86cd799439014';
   const ulbUser: AuthUser = {
@@ -207,6 +212,7 @@ describe('DurManualReviewService.requestManualReview', () => {
     mockManualReviewRequestModel = { create: jest.fn().mockResolvedValue(undefined) };
     mockDurService = {
       validateViewAccess: jest.fn().mockResolvedValue(undefined),
+      assertNotBlockedByExemption: jest.fn().mockResolvedValue(undefined),
       assertCanUlbUpload: jest.fn(),
       getProcessingStatus: jest.fn().mockResolvedValue({}),
     };
@@ -240,6 +246,18 @@ describe('DurManualReviewService.requestManualReview', () => {
 
     await expect(service.requestManualReview(DUR_ID, 'tiedGrant' as any, ulbUser)).rejects.toThrow(ForbiddenException);
     expect(mockDurModel.updateOne).not.toHaveBeenCalled();
+    expect(mockManualReviewRequestModel.create).not.toHaveBeenCalled();
+  });
+
+  it("rejects with 409 while the State's DUR exemption request is pending or approved", async () => {
+    mockDurModel.findById.mockReturnValue(mockQuery(durWithUpload({ version: 2 })));
+    mockDurService.assertNotBlockedByExemption.mockRejectedValue(new ConflictException('pending'));
+
+    await expect(service.requestManualReview(DUR_ID, 'tiedGrant' as any, ulbUser)).rejects.toThrow(ConflictException);
+    expect(mockDurService.assertNotBlockedByExemption).toHaveBeenCalledWith(
+      '507f1f77bcf86cd799439011',
+      '507f1f77bcf86cd799439013',
+    );
     expect(mockManualReviewRequestModel.create).not.toHaveBeenCalled();
   });
 

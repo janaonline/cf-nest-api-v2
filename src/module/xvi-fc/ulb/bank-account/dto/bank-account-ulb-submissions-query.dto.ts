@@ -1,7 +1,7 @@
 import { Transform } from 'class-transformer';
 import { IsIn, IsOptional } from 'class-validator';
 import { FORM_STATUS } from 'src/common/constants/form-status.constants';
-import { UlbSubmissionsQueryBaseDto } from 'src/module/xvi-fc/common/dto/ulb-submissions-query-base.dto';
+import { UlbSubmissionsExemptionQueryDto } from 'src/module/xvi-fc/common/dto/ulb-submissions-query-base.dto';
 
 const STATUS_FILTER_VALUES = [
   FORM_STATUS.NOT_STARTED,
@@ -18,7 +18,7 @@ const STATUS_FILTER_VALUES = [
   FORM_STATUS.AWAITING_CLAIM_LETTER,
 ] as const;
 
-export class BankAccountUlbSubmissionsQueryDto extends UlbSubmissionsQueryBaseDto {
+export class BankAccountUlbSubmissionsQueryDto extends UlbSubmissionsExemptionQueryDto {
   // Accepts a comma-separated list of numeric FORM_STATUS values, e.g. status=2,4,6 — lets one
   // "bucket" (like a stat card) group several underlying statuses in a single filter.
   @IsOptional()

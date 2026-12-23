@@ -52,7 +52,8 @@ leaking a raw Mongo error to the client.
 **Document write and audit-log insert share one transaction.** `finalSubmit` writes the document and
 inserts one `xvifc_eligibility_exemption_form_logs` row per submitted `formId` inside the same Mongo
 session/transaction, so an abort undoes both together — the log is meant to be a complete, gap-free audit
-trail, so it must never end up out of sync with what the main document actually holds.
+trail, so it must never end up out of sync with what the main document actually holds. A submission
+naming several ULBs writes one document per ULB in that same transaction - see ADR 0003.
 
 ## Consumers
 

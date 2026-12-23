@@ -34,7 +34,21 @@ import {
   EulbRowDocument,
 } from 'src/schemas/xvi-fc/state/elected-urban-local-bodies-row.schema';
 import { EULB_FORM_ID } from 'src/module/xvi-fc/state/elected-urban-local-bodies/constants/elected-urban-local-bodies.constants';
+import { XviFcDur, XviFcDurDocument } from 'src/schemas/xvi-fc/dur.schema';
+import { SLB_FORM_ID, SlbForm, SlbFormDocument } from 'src/schemas/xvi-fc/ulb/slb-form.schema';
+import { XviFcBankAccount, XviFcBankAccountDocument } from 'src/schemas/xvi-fc/ulb/xvi-fc-bank-account.schema';
+import {
+  XviFcUnspentStateFormRow,
+  XviFcUnspentStateFormRowDocument,
+} from 'src/schemas/xvi-fc/state/fc-unspent-state-form-row.schema';
+import { DUR_FORM_ID } from 'src/module/xvi-fc/ulb/dur/constants/dur-form.constants';
+import { BANK_ACCOUNT_FORM_ID } from 'src/module/xvi-fc/ulb/bank-account/constants/bank-account-form.constants';
+import { FC_UNSPENT_FORM_ID } from 'src/module/xvi-fc/state/fc-unspent-declaration/constants/fc-unspent-declaration.constants';
 import { FormJsonService } from 'src/master/form-json/form-json.service';
+import {
+  findUlbTargetFormStatuses,
+  type UlbTargetFormModels,
+} from 'src/module/xvi-fc/common/utils/ulb-target-form-status.util';
 import type { ClaimEligibilityRowMatchConfig } from 'src/module/xvi-fc/common/types/claim-eligibility.type';
 import { ConfigService } from '@nestjs/config';
 import { RedisService } from 'src/core/services/redis/redis.service';
@@ -66,6 +80,14 @@ const AFS_SECTION_LABEL_BY_FORM_ID: Record<number, string> = {
   31: 'Provisional Financial Statement',
 };
 
+/** Per-ULB reasons whose own ULB form must still be editable (same rule as 30/31). FC Unspent (25)
+ *  is checked by row instead, like Elected Body. */
+const ULB_FORM_LABEL_BY_FORM_ID: Record<number, string> = {
+  [DUR_FORM_ID]: 'Detailed Utilisation Report',
+  [SLB_FORM_ID]: 'Service Level Benchmarks',
+  [BANK_ACCOUNT_FORM_ID]: 'PFMS bank account',
+};
+
 /**
  * MoHUA-side decide (approve/reject) for the discretionary Request Exemption flow
  * (`state/request-exemption`) — a separate module, decoupled from the STATE-side one, mirroring
@@ -95,6 +117,14 @@ export class RequestExemptionMohuaService {
     private readonly electedBodyFormModel: Model<EulbFormDocument>,
     @InjectModel(ElectedUrbanLocalBodiesRow.name)
     private readonly electedBodyRowModel: Model<EulbRowDocument>,
+    @InjectModel(XviFcDur.name)
+    private readonly durModel: Model<XviFcDurDocument>,
+    @InjectModel(SlbForm.name)
+    private readonly slbModel: Model<SlbFormDocument>,
+    @InjectModel(XviFcBankAccount.name)
+    private readonly bankAccountModel: Model<XviFcBankAccountDocument>,
+    @InjectModel(XviFcUnspentStateFormRow.name)
+    private readonly unspentRowModel: Model<XviFcUnspentStateFormRowDocument>,
     @InjectConnection()
     private readonly connection: Connection,
     private readonly formJsonService: FormJsonService,
@@ -280,7 +310,10 @@ export class RequestExemptionMohuaService {
   }
 
   /** Runs `work` in the caller's transaction when given one (it commits or aborts), else in a transaction of its own. */
-  private async inTransaction(session: ClientSession | undefined, work: (s: ClientSession) => Promise<void>): Promise<void> {
+  private async inTransaction(
+    session: ClientSession | undefined,
+    work: (s: ClientSession) => Promise<void>,
+  ): Promise<void> {
     if (session) return work(session);
     const own = await this.connection.startSession();
     try {
@@ -358,8 +391,61 @@ export class RequestExemptionMohuaService {
       return;
     }
 
+    if (formId in ULB_FORM_LABEL_BY_FORM_ID) {
+      await this.assertUlbFormStillEditable(doc, formId);
+      return;
+    }
+
     if (formId === EULB_FORM_ID) {
       await this.assertElectedBodyRowNotAlreadyEligible(doc);
+      return;
+    }
+
+    if (formId === FC_UNSPENT_FORM_ID) {
+      await this.assertUnspentRowNotAlreadyEligible(doc);
+    }
+  }
+
+  /** DUR / SLB / PFMS: blocks once the ULB's own form is past the editable statuses (shared lookup:
+   *  common/utils/ulb-target-form-status.util.ts, the same one the State's filing check uses). */
+  private async assertUlbFormStillEditable(doc: ExemptionDocLean, formId: number): Promise<void> {
+    if (!doc.ulb) return; // always a per-ULB request; defensive.
+    const models: UlbTargetFormModels = { dur: this.durModel, slb: this.slbModel, bankAccount: this.bankAccountModel };
+    const statusId = (await findUlbTargetFormStatuses(models, formId, [doc.ulb], doc.year)).get(String(doc.ulb));
+    if (statusId !== undefined && !ULB_EDITABLE_STATUS_IDS.includes(statusId)) {
+      throw new ConflictException(
+        `This ULB's ${ULB_FORM_LABEL_BY_FORM_ID[formId]} already has real progress (status: ` +
+          `${getFormStatusLabel(statusId)}) and cannot be exempted. Reject this request ` +
+          `instead, or ask the state to withdraw it.`,
+      );
+    }
+  }
+
+  /**
+   * FC Unspent's decide-time counterpart to `RequestExemptionService`'s own check: blocks when the
+   * ULB already meets the condition (no active row, or a row value in rowEligibleValues), read live
+   * from formjson 25.
+   */
+  private async assertUnspentRowNotAlreadyEligible(doc: ExemptionDocLean): Promise<void> {
+    if (!doc.ulb) return; // per-ULB only; defensive.
+
+    const formJson = await this.formJsonService.findActiveByDesignYearAndFormId(String(doc.year), FC_UNSPENT_FORM_ID);
+    const rowMatch = formJson.claimEligibility?.evaluator?.config as ClaimEligibilityRowMatchConfig | undefined;
+    const rowField = rowMatch?.rowStatusField ?? 'eligibility';
+
+    const row = await this.unspentRowModel
+      .findOne({ state: doc.state, year: doc.year, ulbId: doc.ulb, isActive: true }, { [rowField]: 1 })
+      .lean<Record<string, unknown>>()
+      .exec();
+
+    const alreadyEligible = row
+      ? (rowMatch?.rowEligibleValues ?? []).includes(row[rowField])
+      : rowMatch?.defaultWhenNoRow === 'ELIGIBLE';
+    if (alreadyEligible) {
+      throw new ConflictException(
+        `This ULB no longer has an unspent balance that blocks its claim, so there is nothing to exempt. ` +
+          `Reject this request instead, or ask the state to withdraw it.`,
+      );
     }
   }
 

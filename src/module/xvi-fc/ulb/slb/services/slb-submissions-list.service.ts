@@ -5,7 +5,14 @@ import { FORM_STATUS, getFormStatusLabel, type FormStatusType } from 'src/common
 import { escapeRegex } from 'src/common/utils/regex.util';
 import { UlbEligibilityService } from 'src/module/ulb-eligibility/ulb-eligibility.service';
 import { AdminWorkflowConfigService } from 'src/module/xvi-fc/common/admin-workflow/admin-workflow-config.service';
-import { ExemptionResolverService } from 'src/module/xvi-fc/common/services/exemption-resolver.service';
+import {
+  discretionaryOverlayExpr,
+  ExemptionResolverService,
+  splitDiscretionaryByStatus,
+  statusOrExemptionMatch,
+  type DiscretionaryExemptionStatus,
+  type DiscretionaryOverlayIds,
+} from 'src/module/xvi-fc/common/services/exemption-resolver.service';
 import type { UlbAccessInput } from 'src/module/xvi-fc/common/services/year-access.service';
 import { SLB_FORM_ID, SlbForm, type SlbFormDocument } from 'src/schemas/xvi-fc/ulb/slb-form.schema';
 import { State, type StateDocument } from 'src/schemas/state.schema';
@@ -22,6 +29,8 @@ export interface SlbSubmissionsListQuery {
   adcId?: Types.ObjectId | null;
   search?: string;
   status?: number[];
+  /** OR-ed with `status`: ULBs whose State exemption request shows with this status. */
+  exemptionStatus?: DiscretionaryExemptionStatus[];
   sortField?: SlbSubmissionsSortField;
   sortDirection?: 'asc' | 'desc';
   page: number;
@@ -41,6 +50,8 @@ export interface SlbSubmissionRow {
   slbFormId: Types.ObjectId | null;
   /** The ULB's owning ADC (null = the State DMA), for `attachAdcOwnership`. */
   adcId: Types.ObjectId | null;
+  /** The State's discretionary exemption for this ULB's SLB, if shown (display only). */
+  exemptionStatus: DiscretionaryExemptionStatus | null;
 }
 
 export interface SlbSubmissionsList {
@@ -48,7 +59,9 @@ export interface SlbSubmissionsList {
   page: number;
   pageSize: number;
   rows: SlbSubmissionRow[];
+  /** Rows with an exemption shown are counted in `exemptionCounts`, not under their real status. */
   counts: Record<FormStatusType, number>;
+  exemptionCounts: Record<DiscretionaryExemptionStatus, number>;
   statusLabels: Record<number, string>;
 }
 
@@ -130,6 +143,7 @@ export class SlbSubmissionsListService {
   async list(query: SlbSubmissionsListQuery): Promise<SlbSubmissionsList> {
     const yearOid = new Types.ObjectId(query.designYearId);
     const statuses = query.status?.length ? [...new Set(query.status)] : null;
+    const exemptionStatuses = query.exemptionStatus?.length ? [...new Set(query.exemptionStatus)] : null;
     const search = query.search?.trim() || null;
 
     const [ineligibleTypeIds, utStateIds, yearDoc, statusLabels] = await Promise.all([
@@ -149,7 +163,7 @@ export class SlbSubmissionsListService {
       scope.$or = [{ name: regex }, { code: regex }, { censusCode: regex }, { sbCode: regex }];
     }
 
-    const [eligibleTotal, formUlbFilter, exemptIds] = await Promise.all([
+    const [eligibleTotal, formUlbFilter, exemptIds, discretionaryIds] = await Promise.all([
       this.ulbModel.countDocuments(scope).exec(),
       this.buildFormUlbFilter(
         scope,
@@ -158,13 +172,17 @@ export class SlbSubmissionsListService {
         utStateIds,
       ),
       yearDoc ? this.resolveExemptUlbIds(scope, yearDoc) : Promise.resolve<Types.ObjectId[]>([]),
+      this.resolveDiscretionaryIds(scope, yearOid, query.stateId),
     ]);
 
     const formMatch = { year: yearOid, ...NOT_A_STUB, ...formUlbFilter };
     const pageFromForms =
-      query.sortField === 'lastUpdatedAt' && statuses !== null && statuses.every((s) => !ULB_DERIVED_STATUSES.has(s));
+      query.sortField === 'lastUpdatedAt' &&
+      statuses !== null &&
+      exemptionStatuses === null &&
+      statuses.every((s) => !ULB_DERIVED_STATUSES.has(s));
 
-    const [formCounts, exemptWithForm, rawRows] = await Promise.all([
+    const [formCounts, exemptWithForm, rawRows, overlaidRealStatus] = await Promise.all([
       this.formModel
         .aggregate<{
           _id: number;
@@ -175,18 +193,86 @@ export class SlbSubmissionsListService {
         ? this.formModel.distinct('ulb', { year: yearOid, ...NOT_A_STUB, ulb: { $in: exemptIds } }).exec()
         : Promise.resolve([]),
       pageFromForms
-        ? this.pageFromForms(query, formMatch, statuses)
-        : this.pageFromUlbs(query, scope, yearOid, exemptIds, statuses),
+        ? this.pageFromForms(query, formMatch, statuses, discretionaryIds)
+        : this.pageFromUlbs(query, scope, yearOid, exemptIds, statuses, exemptionStatuses, discretionaryIds),
+      this.realStatusOf(discretionaryIds, yearOid, exemptIds),
     ]);
 
     const counts = this.buildCounts(formCounts, eligibleTotal, exemptIds.length - exemptWithForm.length);
-    const total = statuses ? statuses.reduce((sum, s) => sum + (counts[s as FormStatusType] ?? 0), 0) : eligibleTotal;
+    const exemptionCounts = this.moveOverlaidCounts(counts, discretionaryIds, overlaidRealStatus);
+    const total =
+      statuses || exemptionStatuses
+        ? (statuses ?? []).reduce((sum, s) => sum + (counts[s as FormStatusType] ?? 0), 0) +
+          (exemptionStatuses ?? []).reduce((sum, e) => sum + exemptionCounts[e], 0)
+        : eligibleTotal;
     const rows = rawRows.map((row) => ({
       ...row,
       formStatusLabel: statusLabels[row.formStatus] ?? getFormStatusLabel(row.formStatus),
     }));
 
-    return { total, page: query.page, pageSize: query.pageSize, rows, counts, statusLabels };
+    return { total, page: query.page, pageSize: query.pageSize, rows, counts, exemptionCounts, statusLabels };
+  }
+
+  /** The State's discretionary SLB requests for this year, limited to the ULBs in scope. */
+  private async resolveDiscretionaryIds(
+    scope: Record<string, unknown>,
+    yearOid: Types.ObjectId,
+    stateId: Types.ObjectId | null,
+  ): Promise<DiscretionaryOverlayIds> {
+    const entries = await this.exemptionResolverService.resolveDiscretionaryForYear(yearOid, SLB_FORM_ID, stateId);
+    if (!entries.size) return { pending: [], approved: [], rejected: [] };
+    const inScope = await this.ulbModel
+      .find({ $and: [scope, { _id: { $in: [...entries.keys()].map((id) => new Types.ObjectId(id)) } }] }, { _id: 1 })
+      .lean<{ _id: Types.ObjectId }[]>()
+      .exec();
+    const keep = new Set(inScope.map((u) => String(u._id)));
+    return splitDiscretionaryByStatus(new Map([...entries].filter(([ulbId]) => keep.has(ulbId))));
+  }
+
+  /** Each ULB with a discretionary request: its real status (document, else 12 if auto-exempt, else 1). */
+  private async realStatusOf(
+    ids: DiscretionaryOverlayIds,
+    yearOid: Types.ObjectId,
+    exemptIds: Types.ObjectId[],
+  ): Promise<Map<string, number>> {
+    const all = [...ids.pending, ...ids.approved, ...ids.rejected];
+    if (!all.length) return new Map();
+    const forms = await this.formModel
+      .find({ year: yearOid, ...NOT_A_STUB, ulb: { $in: all } }, { ulb: 1, currentFormStatus: 1 })
+      .lean<{ ulb: Types.ObjectId; currentFormStatus: number }[]>()
+      .exec();
+    const byUlb = new Map(forms.map((f) => [String(f.ulb), f.currentFormStatus]));
+    const exempt = new Set(exemptIds.map(String));
+    return new Map(
+      all.map((id) => [
+        String(id),
+        byUlb.get(String(id)) ?? (exempt.has(String(id)) ? FORM_STATUS.EXEMPTED_ACKNOWLEDGED : FORM_STATUS.NOT_STARTED),
+      ]),
+    );
+  }
+
+  /**
+   * Moves each ULB whose exemption shows (pending, approved, or rejected while Not Started) out of its
+   * real-status count into `exemptionCounts`, matching the rows' overlay.
+   */
+  private moveOverlaidCounts(
+    counts: Record<FormStatusType, number>,
+    ids: DiscretionaryOverlayIds,
+    realStatus: Map<string, number>,
+  ): Record<DiscretionaryExemptionStatus, number> {
+    const exemptionCounts: Record<DiscretionaryExemptionStatus, number> = { PENDING: 0, APPROVED: 0, REJECTED: 0 };
+    const move = (id: Types.ObjectId, to: DiscretionaryExemptionStatus): void => {
+      const real = realStatus.get(String(id)) as FormStatusType | undefined;
+      if (real === undefined) return;
+      counts[real] = Math.max(0, (counts[real] ?? 0) - 1);
+      exemptionCounts[to] += 1;
+    };
+    ids.pending.forEach((id) => move(id, 'PENDING'));
+    ids.approved.forEach((id) => move(id, 'APPROVED'));
+    ids.rejected
+      .filter((id) => realStatus.get(String(id)) === FORM_STATUS.NOT_STARTED)
+      .forEach((id) => move(id, 'REJECTED'));
+    return exemptionCounts;
   }
 
   /**
@@ -315,10 +401,19 @@ export class SlbSubmissionsListService {
     query: SlbSubmissionsListQuery,
     formMatch: Record<string, unknown>,
     statuses: number[],
+    discretionaryIds: DiscretionaryOverlayIds,
   ): Promise<RawRow[]> {
     const dir = sortDirection(query);
+    // A pending or approved exemption shows in place of the real status, so those ULBs are not real-status rows.
+    const overlaid = [...discretionaryIds.pending, ...discretionaryIds.approved];
     const forms = await this.formModel
-      .find({ ...formMatch, currentFormStatus: { $in: statuses } }, { ulb: 1, currentFormStatus: 1, updatedAt: 1 })
+      .find(
+        {
+          ...(overlaid.length ? { $and: [formMatch, { ulb: { $nin: overlaid } }] } : formMatch),
+          currentFormStatus: { $in: statuses },
+        },
+        { ulb: 1, currentFormStatus: 1, updatedAt: 1 },
+      )
       .sort({ updatedAt: dir, _id: dir })
       .skip((query.page - 1) * query.pageSize)
       .limit(query.pageSize)
@@ -343,6 +438,7 @@ export class SlbSubmissionsListService {
         lastUpdatedAt: form.updatedAt ?? null,
         slbFormId: form._id,
         adcId: ulb?.adc ?? null,
+        exemptionStatus: null,
       };
     });
   }
@@ -358,7 +454,10 @@ export class SlbSubmissionsListService {
     yearOid: Types.ObjectId,
     exemptIds: Types.ObjectId[],
     statuses: number[] | null,
+    exemptionStatuses: DiscretionaryExemptionStatus[] | null,
+    discretionaryIds: DiscretionaryOverlayIds,
   ): Promise<RawRow[]> {
+    const filter = statusOrExemptionMatch(statuses, exemptionStatuses);
     const dir = sortDirection(query);
     const sortField = query.sortField ?? 'ulbName';
     const sort: Record<string, 1 | -1> =
@@ -406,7 +505,8 @@ export class SlbSubmissionsListService {
           adcId: { $ifNull: ['$adc', null] },
         },
       },
-      ...(statuses ? [{ $match: { formStatus: { $in: statuses } } }] : []),
+      { $set: { exemptionStatus: discretionaryOverlayExpr(discretionaryIds, '$ulbId', '$formStatus') } },
+      ...(filter ? [{ $match: filter }] : []),
       { $sort: sort },
       { $skip: (query.page - 1) * query.pageSize },
       { $limit: query.pageSize },
