@@ -6,9 +6,14 @@ import { Model } from 'mongoose';
 import { BudgetDocument, BudgetDocumentDoc } from 'src/schemas/budget-document.schema';
 import { DataCollectionForm, DataCollectionFormDocument } from 'src/schemas/data-collection-form-schema';
 import { Ulb, UlbDocument } from 'src/schemas/ulb.schema';
-import { getBudgetPipeline, getRawFiles1920OnwardsPipeline, getRawFilesBefore1920Pipeline } from './constants';
+import {
+  getBudgetPipeline,
+  getRawFiles1920OnwardsPipeline,
+  getRawFilesBefore1920Pipeline,
+  getXviFcFilesPipeline,
+} from './constants';
 import { QueryResourcesSectionDto } from './dto/query-resources-section.dto';
-import { DataSetsRes, ZipJobRequest } from './zip/zip.types';
+import { DataSets, DataSetsRes, ZipJobRequest } from './zip/zip.types';
 import { EmailList, EmailListDocument } from 'src/schemas/email-list';
 const DOWNLOAD_TYPE = {
   'Raw Data PDF': 'Audited Financial Statement',
@@ -88,11 +93,13 @@ export class ResourcesSectionService {
     return endYear > 19 ? this.getRawFiles1920Onwards(query) : this.getRawFilesBefore1920(query);
   }
 
-  // Raw PDF files (2019-20 onwards)
+  // Raw PDF files (2019-20 onwards): XVI FC first, then 15th FC.
   async getRawFiles1920Onwards(query: QueryResourcesSectionDto) {
-    const pipeline = getRawFiles1920OnwardsPipeline(query);
-    const results = await this.ulbModel.aggregate(pipeline).exec();
-    return this.responseStructure(true, results);
+    const [xviFc, fifteenthFc] = await Promise.all([
+      this.ulbModel.aggregate<DataSets>(getXviFcFilesPipeline(query)).exec(),
+      this.ulbModel.aggregate<DataSets>(getRawFiles1920OnwardsPipeline(query)).exec(),
+    ]);
+    return this.responseStructure(true, [...xviFc, ...fifteenthFc]);
   }
 
   // Raw PDF files (before 2019-20)
