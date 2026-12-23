@@ -13,7 +13,7 @@ import type { MohuaUlbEligibilityBuild } from './mohua-claim-letters.types';
 
 const STATE = new Types.ObjectId().toString();
 const YEAR = new Types.ObjectId().toString();
-const CACHE_KEY = `mohuaUlbEligibility:v3:test:${STATE}:${YEAR}:1`;
+const CACHE_KEY = `mohuaUlbEligibility:v5:test:${STATE}:${YEAR}:1`;
 const LETTER_1 = new Types.ObjectId();
 const LETTER_3 = new Types.ObjectId();
 
@@ -123,10 +123,12 @@ describe('MohuaUlbEligibilityService', () => {
   let batchModel: { find: jest.Mock };
   let expectedUlbs: { resolve: jest.Mock };
   let unspentAmounts: Map<string, number>;
+  let exemptionRequests: { resolve: jest.Mock };
   let service: MohuaUlbEligibilityService;
 
   beforeEach(() => {
     unspentAmounts = new Map();
+    exemptionRequests = { resolve: jest.fn().mockResolvedValue(new Map()) };
     redisStore = new Map();
     redis = {
       get: jest.fn((key: string) => Promise.resolve(redisStore.get(key) ?? null)),
@@ -185,6 +187,7 @@ describe('MohuaUlbEligibilityService', () => {
       { resolveUnspentAmounts: jest.fn(() => Promise.resolve(unspentAmounts)) } as never,
       redis as never,
       { get: () => 'test' } as never,
+      exemptionRequests as never,
     );
   });
 
@@ -488,6 +491,41 @@ describe('MohuaUlbEligibilityService', () => {
       ]);
     });
 
+    it("sends each cell's own request for this page's rows only, live and never cached", async () => {
+      const [audited, elected] = withExemptions();
+      elected.discretionaryExemptions = new Map([[U2, FORM_STATUS.SUBMISSION_ACKNOWLEDGED_BY_MOHUA]]);
+      eligibility.resolveUlbLevelEligibility.mockResolvedValue({ perCriterion: [audited, elected] });
+      const request = (details: string) => ({ ground: 'g', details, document: { name: 'a.pdf', url: 'signed-link' } });
+      exemptionRequests.resolve.mockResolvedValue(
+        new Map([
+          [`${U2}:30`, request('Etah accounts')],
+          [`${U2}:23`, request('Etah election')],
+        ]),
+      );
+
+      // Page 1 of 2 in the list order: Agra, then Etah (Mau's returned request is on page 2).
+      const first = await get({ limit: 2 });
+      expect(first.items.map((i) => [i.name, i.requests])).toEqual([
+        ['Agra (East)', [null, null]],
+        ['Etah', [request('Etah accounts'), request('Etah election')]],
+      ]);
+      // Asked with no date: this page shows the current request.
+      expect(exemptionRequests.resolve).toHaveBeenLastCalledWith(YEAR, [
+        { ulbId: U2, formId: 30 },
+        { ulbId: U2, formId: 23 },
+      ]);
+      expect(redisStore.get(CACHE_KEY)).not.toContain('signed-link');
+
+      // Page 2 comes from the cached check; a request gone from the database leaves plain text.
+      const second = await get({ limit: 2, page: 2 });
+      expect(exemptionRequests.resolve).toHaveBeenLastCalledWith(YEAR, [{ ulbId: U4, formId: 30 }]);
+      expect(second.items.map((i) => [i.name, i.cells[0], i.requests])).toEqual([
+        ['Mau', 'Not Started (exemption returned)', [null, null]],
+        ['Hapur', 'Yes', [null, null]],
+      ]);
+      expect(eligibility.resolveUlbLevelEligibility).toHaveBeenCalledTimes(1);
+    });
+
     it('leaves out a request that is not requested, approved or returned', async () => {
       const [audited, elected] = withExemptions();
       audited.discretionaryExemptions.set(U1, FORM_STATUS.IN_PROGRESS);
@@ -513,6 +551,57 @@ describe('MohuaUlbEligibilityService', () => {
       [{ eligibility: 'INELIGIBLE' }, ['Hapur']],
       [{ eligibility: 'EXEMPTION', exemptionStatus: FORM_STATUS.RETURNED_BY_MOHUA }, ['Mau']],
       [{ exemptionStatus: FORM_STATUS.SUBMISSION_ACKNOWLEDGED_BY_MOHUA }, []],
+    ])('filters by %o', async (query, names) => {
+      expect((await get(query as never)).items.map((i) => i.name)).toEqual(names);
+    });
+  });
+
+  describe('automatic exemptions (new ULBs)', () => {
+    const AUTO = FORM_STATUS.EXEMPTED_ACKNOWLEDGED;
+
+    /** Audited accounts: Agra is exempt by its stub, Etah by its own list with no document, and Mau has an old
+     *  rejected request behind its stub. Hapur filed. Etah also has an Elected Body request with MoHUA. */
+    beforeEach(() => {
+      const [audited, elected] = criteria({
+        ...AUDITED_EVIDENCE,
+        [U1]: ['EXEMPTED', AUTO],
+        [U2]: ['EXEMPTED', null],
+        [U4]: ['EXEMPTED', AUTO],
+      });
+      audited.formEvidence.get(U1)!.exemptionKind = 'AUTO_NEW_ULB_STUB';
+      audited.formEvidence.get(U2)!.exemptionKind = 'AUTO_NEW_ULB_NO_DOCUMENT';
+      audited.formEvidence.get(U4)!.exemptionKind = 'AUTO_NEW_ULB_STUB';
+      audited.discretionaryExemptions = new Map([[U4, FORM_STATUS.RETURNED_BY_MOHUA]]);
+      elected.buckets.set(U2, 'EXEMPTED');
+      elected.discretionaryExemptions = new Map([[U2, FORM_STATUS.UNDER_REVIEW_BY_MOHUA]]);
+      // Agra also misses a condition, so it is exempt from one form but not claimable.
+      elected.buckets.set(U1, 'INELIGIBLE');
+      eligibility.resolveUlbLevelEligibility.mockResolvedValue({ perCriterion: [audited, elected] });
+    });
+
+    it('says "Auto Exempted" and lists each ULB in the Exemption bucket, claimable or not', async () => {
+      const { items, counts } = await get();
+      const rows = new Map(items.map((i) => [i.name, [i.cells[0], i.exemptionStatuses, i.eligible]]));
+      expect(rows.get('Agra (East)')).toEqual(['Auto Exempted', [AUTO], false]);
+      expect(rows.get('Etah')).toEqual(['Auto Exempted', [FORM_STATUS.UNDER_REVIEW_BY_MOHUA, AUTO], true]);
+      expect(rows.get('Mau')).toEqual(['Auto Exempted', [AUTO], true]);
+      expect(rows.get('Hapur')).toEqual(['Yes', [], false]);
+      // Only Etah's Elected Body cell has a request behind it; an automatic exemption (or Mau's old one) has none.
+      expect(exemptionRequests.resolve).toHaveBeenCalledWith(YEAR, [{ ulbId: U2, formId: 23 }]);
+
+      const { buckets, total } = counts;
+      expect(buckets).toEqual({ eligible: 0, exemption: 3, ineligible: 1 });
+      expect(buckets.eligible + buckets.exemption + buckets.ineligible).toBe(total);
+      expect(counts.exemptionStatuses).toEqual([
+        { status: FORM_STATUS.UNDER_REVIEW_BY_MOHUA, count: 1 },
+        { status: AUTO, count: 3 },
+      ]);
+    });
+
+    it.each([
+      [{ eligibility: 'EXEMPTION', exemptionStatus: AUTO }, ['Agra (East)', 'Etah', 'Mau']],
+      [{ eligibility: 'EXEMPTION', exemptionStatus: FORM_STATUS.UNDER_REVIEW_BY_MOHUA }, ['Etah']],
+      [{ cell: ['AUDITED:Auto Exempted'] }, ['Agra (East)', 'Etah', 'Mau']],
     ])('filters by %o', async (query, names) => {
       expect((await get(query as never)).items.map((i) => i.name)).toEqual(names);
     });

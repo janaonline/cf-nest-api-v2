@@ -149,6 +149,11 @@ describe('claim letter letter helpers', () => {
       expect(buildAnnexureCell(c, ulb, 0)).toBe('No');
     });
 
+    it('an automatic exemption with an old rejected request still prints Auto Exempted', () => {
+      const c = criterion({ buckets: new Map([[ulb, 'EXEMPTED']]), discretionaryExemptions: new Map([[ulb, 6]]) });
+      expect(buildAnnexureCell(c, ulb, 0)).toBe('Auto Exempted');
+    });
+
     it('2. the 14th FC column prints the unspent amount (or Nil), with the exemption note', () => {
       const fc = criterion({ type: 'FC_UNSPENT_STATE', evaluationLevel: 'FORM_AND_ROW' });
       expect(buildAnnexureCell(fc, ulb, 1850000)).toBe('18.50');
@@ -175,7 +180,7 @@ describe('claim letter letter helpers', () => {
       expect(buildAnnexureCell(eb, 'c', 0)).toBe('6th Schedule');
     });
 
-    it('4. a row-level criterion without a row prints Yes when exempt, else Not submitted', () => {
+    it('4. a row-level criterion without a row prints Auto Exempted when exempt, else Not submitted', () => {
       const eb = criterion({
         type: 'ELECTED_BODY',
         evaluationLevel: 'FORM_AND_ROW',
@@ -184,11 +189,11 @@ describe('claim letter letter helpers', () => {
           ['missing', 'INELIGIBLE'],
         ]),
       });
-      expect(buildAnnexureCell(eb, 'new', 0)).toBe('Yes');
+      expect(buildAnnexureCell(eb, 'new', 0)).toBe('Auto Exempted');
       expect(buildAnnexureCell(eb, 'missing', 0)).toBe('Not submitted');
     });
 
-    it('5. other criteria print Yes / No', () => {
+    it('5. other criteria print Yes / No, and Auto Exempted for an automatic new-ULB exemption', () => {
       const slb = criterion({
         buckets: new Map([
           ['ok', 'ELIGIBLE'],
@@ -198,7 +203,7 @@ describe('claim letter letter helpers', () => {
       });
       expect(['ok', 'auto', 'bad', 'unknown'].map((id) => buildAnnexureCell(slb, id, 0))).toEqual([
         'Yes',
-        'Yes',
+        'Auto Exempted',
         'No',
         'No',
       ]);

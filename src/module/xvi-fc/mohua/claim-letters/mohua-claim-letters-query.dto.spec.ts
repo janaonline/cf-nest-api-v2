@@ -27,6 +27,13 @@ describe('GetMohuaUlbEligibilityQueryDto column filters and sort', () => {
     expect((await parse({ name: 'agra', code: '8020', sortBy: 'tied', sortOrder: 'desc' })).errors).toEqual([]);
   });
 
+  it('accepts each exemption status, automatic (12) included, and refuses others', async () => {
+    for (const exemptionStatus of ['5', '6', '7', '12']) {
+      expect((await parse({ exemptionStatus })).errors).toEqual([]);
+    }
+    expect((await parse({ exemptionStatus: '2' })).errors).not.toEqual([]);
+  });
+
   it('refuses an unknown sort, a bad direction, a too-long cell filter and too many of them', async () => {
     expect((await parse({ sortBy: 'eligible' })).errors).toEqual(['sortBy']);
     expect((await parse({ sortOrder: 'up' })).errors).toEqual(['sortOrder']);
