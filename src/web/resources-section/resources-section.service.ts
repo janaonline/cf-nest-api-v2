@@ -99,7 +99,20 @@ export class ResourcesSectionService {
       this.ulbModel.aggregate<DataSets>(getXviFcFilesPipeline(query)).exec(),
       this.ulbModel.aggregate<DataSets>(getRawFiles1920OnwardsPipeline(query)).exec(),
     ]);
-    return this.responseStructure(true, [...xviFc, ...fifteenthFc]);
+    return this.responseStructure(true, [
+      ...this.addSourceToFileNames(xviFc, fifteenthFc, 'XVI FC'),
+      ...this.addSourceToFileNames(fifteenthFc, xviFc, '15th FC'),
+    ]);
+  }
+
+  // The zip has one folder per ULB, so a ULB found in both sources needs different file names to keep both files.
+  private addSourceToFileNames(rows: DataSets[], otherRows: DataSets[], source: string): DataSets[] {
+    const otherUlbs = new Set(otherRows.map((row) => String(row._id)));
+    return rows.map((row) =>
+      otherUlbs.has(String(row._id))
+        ? { ...row, files: row.files.map((file) => ({ ...file, name: `${file.name} (${source})` })) }
+        : row,
+    );
   }
 
   // Raw PDF files (before 2019-20)

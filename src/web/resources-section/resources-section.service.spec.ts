@@ -275,6 +275,23 @@ describe('ResourcesSectionService', () => {
       expect(result.message).toBe('2 ULB(s) found for selected filters.');
     });
 
+    it('should keep both files apart when a ULB is in both sources', async () => {
+      const xviFc = [
+        { _id: 'ulb1', files: [{ name: 'Balance Sheet', url: 'xvi-fc/a.pdf' }] },
+        { _id: 'ulb2', files: [{ name: 'Balance Sheet', url: 'xvi-fc/b.pdf' }] },
+      ];
+      const fifteenthFc = [{ _id: 'ulb1', files: [{ name: 'Balance Sheet', url: '/ULB/a.pdf' }] }];
+      mockUlbModel.exec.mockResolvedValueOnce(xviFc).mockResolvedValueOnce(fifteenthFc);
+
+      const result = await service.getRawFiles1920Onwards(query);
+
+      expect(result.data.map((row) => [row._id, row.files[0].name, row.files[0].url])).toEqual([
+        ['ulb1', 'Balance Sheet (XVI FC)', 'xvi-fc/a.pdf'],
+        ['ulb2', 'Balance Sheet', 'xvi-fc/b.pdf'],
+        ['ulb1', 'Balance Sheet (15th FC)', '/ULB/a.pdf'],
+      ]);
+    });
+
     it('should match XVI FC accounts by accounts year and public statuses only', () => {
       const match = getXviFcMatch(query);
 
