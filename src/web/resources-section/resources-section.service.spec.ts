@@ -2,13 +2,15 @@ import { getModelToken } from '@nestjs/mongoose';
 import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException } from '@nestjs/common';
 import { getQueueToken } from '@nestjs/bullmq';
-import { Types } from 'mongoose';
+import { PipelineStage, Types } from 'mongoose';
+import { getXviFcFilesPipeline } from './constants';
 import { QueryResourcesSectionDto } from './dto/query-resources-section.dto';
 import { ResourcesSectionService } from './resources-section.service';
 import { Ulb } from 'src/schemas/ulb.schema';
 import { DataCollectionForm } from 'src/schemas/data-collection-form-schema';
 import { BudgetDocument } from 'src/schemas/budget-document.schema';
 import { EmailList } from 'src/schemas/email-list';
+import { YEARS } from 'src/shared/constants/years.constant';
 
 describe('ResourcesSectionService', () => {
   let service: ResourcesSectionService;
@@ -243,31 +245,49 @@ describe('ResourcesSectionService', () => {
   });
 
   describe('getRawFiles1920Onwards()', () => {
-    it('should aggregate raw files with valid query', async () => {
-      const validObjectId = new Types.ObjectId().toString();
-      const query: QueryResourcesSectionDto = {
-        ulb: validObjectId,
-        state: validObjectId,
-        downloadType: 'Raw Data PDF',
-        year: '2021-22',
-        ulbType: validObjectId,
-        popCat: '100K-500K',
-        auditType: 'audited',
-      };
+    const validObjectId = new Types.ObjectId().toString();
+    const query = {
+      ulb: validObjectId,
+      state: validObjectId,
+      downloadType: 'Raw Data PDF',
+      year: '2024-25',
+      ulbType: validObjectId,
+      popCat: '100K-500K',
+      auditType: 'audited',
+    } as QueryResourcesSectionDto;
 
-      mockDataCollectionModel.exec.mockResolvedValue([{ _id: 'dcf1', files: [] }]);
+    // The $match applied to xvifc_annualaccounts.
+    const getXviFcMatch = (q: QueryResourcesSectionDto) => {
+      const lookup = getXviFcFilesPipeline(q).find(
+        (stage): stage is PipelineStage.Lookup => '$lookup' in stage && stage.$lookup.from === 'xvifc_annualaccounts',
+      );
+      return (lookup?.$lookup.pipeline?.[0] as PipelineStage.Match).$match;
+    };
 
-      // Instead of testing the actual method which calls pipelines,
-      // just verify the service can be called
-      jest.spyOn(service, 'getRawFiles1920Onwards').mockResolvedValue({
-        success: true,
-        message: '',
-        data: [],
-      });
+    it('should return XVI FC files first, then 15th FC files', async () => {
+      const xviFc = { _id: 'ulb1', files: [{ name: 'Balance Sheet', url: 'xvi-fc/a.pdf' }] };
+      const fifteenthFc = { _id: 'ulb2', files: [{ name: 'Balance Sheet', url: '/ULB/b.pdf' }] };
+      mockUlbModel.exec.mockResolvedValueOnce([xviFc]).mockResolvedValueOnce([fifteenthFc]);
 
       const result = await service.getRawFiles1920Onwards(query);
 
-      expect(result).toBeDefined();
+      expect(result.data).toEqual([xviFc, fifteenthFc]);
+      expect(result.message).toBe('2 ULB(s) found for selected filters.');
+    });
+
+    it('should match XVI FC accounts by accounts year and public statuses only', () => {
+      const match = getXviFcMatch(query);
+
+      expect(String(match.yearId)).toBe(YEARS['2024-25']);
+      expect(match.design_year).toBeUndefined();
+      expect(match.form_status_id).toEqual({ $in: [5, 7] });
+    });
+
+    it.each([
+      ['audited', 'audited'],
+      ['unAudited', 'unaudited'],
+    ] as const)('should map auditType %s to sectionType %s', (auditType, sectionType) => {
+      expect(getXviFcMatch({ ...query, auditType }).sectionType).toBe(sectionType);
     });
   });
 
