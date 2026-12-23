@@ -3,13 +3,14 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException } from '@nestjs/common';
 import { getQueueToken } from '@nestjs/bullmq';
 import { PipelineStage, Types } from 'mongoose';
-import { getXviFcFilesPipeline } from './constants';
+import { getBudgetPipeline, getPublicUlbsPipeline, getXviFcFilesPipeline } from './constants';
 import { QueryResourcesSectionDto } from './dto/query-resources-section.dto';
 import { ResourcesSectionService } from './resources-section.service';
 import { Ulb } from 'src/schemas/ulb.schema';
 import { DataCollectionForm } from 'src/schemas/data-collection-form-schema';
 import { BudgetDocument } from 'src/schemas/budget-document.schema';
 import { EmailList } from 'src/schemas/email-list';
+import { OmUlb } from 'src/schemas/xvi-fc/mohua/om-ulb.schema';
 import { YEARS } from 'src/shared/constants/years.constant';
 
 describe('ResourcesSectionService', () => {
@@ -18,7 +19,10 @@ describe('ResourcesSectionService', () => {
   let mockDataCollectionModel: any;
   let mockBudgetDocModel: any;
   let mockEmailListModel: any;
+  let mockOmUlbModel: any;
   let mockQueue: any;
+  // One ULB with a generated OM for design year 2026-27.
+  const publicUlbs = [{ _id: new Types.ObjectId(YEARS['2026-27']), ulbs: [new Types.ObjectId()] }];
 
   beforeEach(async () => {
     mockUlbModel = {
@@ -39,6 +43,11 @@ describe('ResourcesSectionService', () => {
     mockEmailListModel = {
       findOne: jest.fn().mockReturnThis(),
       lean: jest.fn().mockResolvedValue({ email: 'test@example.com', isVerified: true }),
+    };
+
+    mockOmUlbModel = {
+      aggregate: jest.fn().mockReturnThis(),
+      exec: jest.fn().mockResolvedValue(publicUlbs),
     };
 
     mockQueue = {
@@ -63,6 +72,10 @@ describe('ResourcesSectionService', () => {
         {
           provide: getModelToken(EmailList.name),
           useValue: mockEmailListModel,
+        },
+        {
+          provide: getModelToken(OmUlb.name),
+          useValue: mockOmUlbModel,
         },
         {
           provide: getQueueToken('zipResources'),
@@ -258,7 +271,7 @@ describe('ResourcesSectionService', () => {
 
     // The $match applied to xvifc_annualaccounts.
     const getXviFcMatch = (q: QueryResourcesSectionDto) => {
-      const lookup = getXviFcFilesPipeline(q).find(
+      const lookup = getXviFcFilesPipeline(q, publicUlbs).find(
         (stage): stage is PipelineStage.Lookup => '$lookup' in stage && stage.$lookup.from === 'xvifc_annualaccounts',
       );
       return (lookup?.$lookup.pipeline?.[0] as PipelineStage.Match).$match;
@@ -290,6 +303,31 @@ describe('ResourcesSectionService', () => {
         ['ulb2', 'Balance Sheet', 'xvi-fc/b.pdf'],
         ['ulb1', 'Balance Sheet (15th FC)', '/ULB/a.pdf'],
       ]);
+    });
+
+    it('should return only 15th FC files when no OM is generated', async () => {
+      const fifteenthFc = { _id: 'ulb2', files: [{ name: 'Balance Sheet', url: '/ULB/b.pdf' }] };
+      mockOmUlbModel.exec.mockResolvedValueOnce([]);
+      mockUlbModel.exec.mockResolvedValueOnce([fifteenthFc]);
+
+      const result = await service.getRawFiles1920Onwards(query);
+
+      expect(result.data).toEqual([fifteenthFc]);
+      expect(mockUlbModel.aggregate).toHaveBeenCalledTimes(1);
+    });
+
+    it('should keep only the accounts whose ULB has a generated OM for the same design year', () => {
+      expect(getXviFcFilesPipeline(query, publicUlbs)).toContainEqual({
+        $match: { $or: [{ 'account.design_year': publicUlbs[0]._id, _id: { $in: publicUlbs[0].ulbs } }] },
+      });
+    });
+
+    it('should count a ULB as public only when its OM is generated', () => {
+      const ulbMatch = getPublicUlbsPipeline(query)[0];
+      const stateMatch = getPublicUlbsPipeline({ ...query, ulb: '' })[0];
+
+      expect(ulbMatch).toEqual({ $match: { om: { $ne: null }, ulbId: new Types.ObjectId(validObjectId) } });
+      expect(stateMatch).toEqual({ $match: { om: { $ne: null }, state: new Types.ObjectId(validObjectId) } });
     });
 
     it('should match XVI FC accounts by accounts year and public statuses only', () => {
@@ -348,6 +386,18 @@ describe('ResourcesSectionService', () => {
 
       expect(result).toBeDefined();
       expect(mockBudgetDocModel.aggregate).toHaveBeenCalled();
+    });
+
+    it('should need a generated OM from 2026-27 only', () => {
+      const ulb = new Types.ObjectId().toString();
+      const getMatch = (year: string, ulbs = publicUlbs) => {
+        const query = { ulb, year, downloadType: 'Budget PDF', auditType: 'audited' } as QueryResourcesSectionDto;
+        return (getBudgetPipeline(query, ulbs)[1] as PipelineStage.Match).$match;
+      };
+
+      expect(getMatch('2025-26').ulb).toEqual({ $in: [new Types.ObjectId(ulb)] });
+      expect(getMatch('2026-27').ulb).toEqual({ $in: publicUlbs[0].ulbs });
+      expect(getMatch('2026-27', []).ulb).toEqual({ $in: [] });
     });
   });
 });
