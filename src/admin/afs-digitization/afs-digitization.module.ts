@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { AfsExcelFile, AfsExcelFileSchema } from 'src/schemas/afs/afs-excel-file.schema';
+import { AfsStandardizedRef, AfsStandardizedRefSchema } from 'src/schemas/afs/afs-standardized-ref.schema';
 import { AfsExcelFileData, AfsExcelFileDataSchema } from 'src/schemas/afs/afs-excel-file-data.schema';
 import { AnnualAccountData, AnnualAccountDataSchema } from 'src/schemas/annual-account-data.schema';
 import { DigitizationLog, DigitizationLogSchema } from 'src/schemas/digitization-log.schema';
@@ -59,6 +60,7 @@ import { XviFcDigitizationService } from './xvifc-digitization/xvifc-digitizatio
       { name: State.name, schema: StateSchema },
       { name: Year.name, schema: YearSchema },
       { name: AfsExcelFile.name, schema: AfsExcelFileSchema },
+      { name: AfsStandardizedRef.name, schema: AfsStandardizedRefSchema },
       { name: AfsExcelFileData.name, schema: AfsExcelFileDataSchema },
       { name: AnnualAccountData.name, schema: AnnualAccountDataSchema },
       { name: AfsAuditorsReport.name, schema: AfsAuditorsReportSchema },

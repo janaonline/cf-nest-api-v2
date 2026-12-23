@@ -16,6 +16,7 @@ import * as XLSX from 'xlsx';
 import { AFS_DIGITIZATION_V3_QUEUE } from 'src/core/constants/queues';
 import { FileTokenService } from 'src/core/file-token/file-token.service';
 import { AfsExcelFile, AfsExcelFileDocument } from 'src/schemas/afs/afs-excel-file.schema';
+import { AfsStandardizedRef, AfsStandardizedRefDocument } from 'src/schemas/afs/afs-standardized-ref.schema';
 import { AfsMetric, AfsMetricDocument } from 'src/schemas/afs/afs-metrics.schema';
 import { AuditType, DigitizationStatuses, DigitizationV3ErrorTypes, DigitizationV3Statuses } from 'src/schemas/afs/enums';
 import { QueueStatus } from 'src/schemas/queue.schema';
@@ -359,6 +360,8 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
     private readonly annualAccountModel: Model<AnnualAccountDataDocument>,
     @InjectModel(AfsExcelFile.name)
     private readonly afsExcelFileModel: Model<AfsExcelFileDocument>,
+    @InjectModel(AfsStandardizedRef.name)
+    private readonly standardizedRefModel: Model<AfsStandardizedRefDocument>,
     @InjectModel(AfsMetric.name)
     private readonly afsMetricModel: Model<AfsMetricDocument>,
     @InjectModel(State.name)
@@ -520,14 +523,10 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
     const refs = new Map<string, StandardizedRef>();
     if (!rows.length || !Types.ObjectId.isValid(yearId)) return refs;
     try {
-      const docs = await this.annualAccountModel.db
-        .collection(this.config.get<string>('AFS_STANDARDIZED_REF_COLLECTION_NAME') ?? 'afs_standardized_refs')
-        .find({
-          ulb: { $in: rows.map((r) => r.ulb) },
-          year: new Types.ObjectId(yearId),
-          audit_type: auditType,
-        })
-        .toArray();
+      const docs = await this.standardizedRefModel
+        .find({ ulb: { $in: rows.map((r) => r.ulb) }, year: new Types.ObjectId(yearId), audit_type: auditType })
+        .lean()
+        .exec();
       for (const d of docs) {
         refs.set(String(d.ulb), {
           standardizedDataId: String(d.standardized_data_id),
@@ -595,12 +594,10 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
     if (!Object.values(AuditType).includes(auditType as AuditType)) {
       throw new BadRequestException(`auditType must be one of: ${Object.values(AuditType).join(', ')}`);
     }
-    const ref = await this.annualAccountModel.db
-      .collection(this.config.get<string>('AFS_STANDARDIZED_REF_COLLECTION_NAME') ?? 'afs_standardized_refs')
-      .findOne(
-        { ulb: new Types.ObjectId(ulbId), year: new Types.ObjectId(yearId), audit_type: auditType },
-        { projection: { excel_key: 1 } },
-      );
+    const ref = await this.standardizedRefModel
+      .findOne({ ulb: new Types.ObjectId(ulbId), year: new Types.ObjectId(yearId), audit_type: auditType }, { excel_key: 1 })
+      .lean()
+      .exec();
     if (!ref?.excel_key) throw new NotFoundException('Standardized Excel not found');
     return { url: this.fileTokenService.signFileUrl(ref.excel_key, 'attachment') };
   }
