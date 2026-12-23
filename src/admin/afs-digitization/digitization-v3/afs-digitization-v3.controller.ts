@@ -74,6 +74,16 @@ export class AfsDigitizationV3Controller {
     };
   }
 
+  /** Link to the standardized Excel of a ULB-year, read from its ref. Answers 404 until it has been standardized. */
+  @Get('standardization/excel')
+  async standardizedExcel(
+    @Query('ulbId') ulbId: string,
+    @Query('yearId') yearId: string,
+    @Query('auditType') auditType: string,
+  ) {
+    return { success: true, data: await this.digitizationV3Service.getStandardizedExcelUrl(ulbId, yearId, auditType) };
+  }
+
   /** Starts standardizing a ULB-year: its digitized tables are stamped with Chart of Accounts codes into an Excel. */
   @Post('standardization/jobs')
   @HttpCode(HttpStatus.ACCEPTED)
