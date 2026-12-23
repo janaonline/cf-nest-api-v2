@@ -88,7 +88,7 @@ export class GetMohuaUlbEligibilityQueryDto {
   @IsIn(MOHUA_ULB_ELIGIBILITY_FILTERS)
   eligibility?: MohuaUlbEligibilityBucket;
 
-  /** An exemption request status: 5 requested, 6 returned, 7 approved. */
+  /** An exemption status: 5 requested, 6 returned, 7 approved, 12 automatic (new ULB). */
   @IsOptional()
   @Type(() => Number)
   @IsIn(MOHUA_ULB_ELIGIBILITY_EXEMPTION_STATUSES)

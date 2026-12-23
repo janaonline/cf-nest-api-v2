@@ -19,6 +19,8 @@ import {
   ElectedUrbanLocalBodiesRow,
   ElectedUrbanLocalBodiesRowSchema,
 } from 'src/schemas/xvi-fc/state/elected-urban-local-bodies-row.schema';
+import { RequestExemptionFormJsonConfigService } from 'src/module/xvi-fc/state/request-exemption/services/form-json/request-exemption-form-json.service';
+import { ExemptionRequestDetailsService } from './exemption-request-details.service';
 import { RequestExemptionMohuaController } from './request-exemption-mohua.controller';
 import { RequestExemptionMohuaService } from './request-exemption-mohua.service';
 
@@ -35,8 +37,9 @@ import { RequestExemptionMohuaService } from './request-exemption-mohua.service'
     FormJsonModule,
   ],
   controllers: [RequestExemptionMohuaController],
-  providers: [RequestExemptionMohuaService],
-  // The SO's claim letter decision approves / rejects the exemptions its ULBs relied on through this service.
-  exports: [RequestExemptionMohuaService],
+  providers: [RequestExemptionMohuaService, RequestExemptionFormJsonConfigService, ExemptionRequestDetailsService],
+  // The SO's claim letter decision approves / rejects the exemptions its ULBs relied on through this service;
+  // the claim letter review and the ULB Eligibility page show the requests through the details service.
+  exports: [RequestExemptionMohuaService, ExemptionRequestDetailsService],
 })
 export class RequestExemptionMohuaModule {}
