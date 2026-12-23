@@ -96,6 +96,12 @@ export function ulbExemptionStatuses(criteria: readonly ClaimLetterCriterionDeta
   return [...statuses].sort((a, b) => a - b);
 }
 
+/** The criterion's formId when this ULB's cell shows a State's request (`liveExemptionStatus`), so the page can open it. */
+export function requestFormId(criterion: ClaimLetterCriterionDetail, ulbId: string): number | null {
+  const status = liveExemptionStatus(criterion, ulbId);
+  return status !== undefined && MOHUA_ULB_ELIGIBILITY_EXEMPTION_STATUSES.includes(status) ? criterion.formId : null;
+}
+
 /** Any exemption, requested or automatic, puts a ULB under Exemption only, so the three buckets add up to the total. */
 export function rowBucket(
   row: Pick<MohuaUlbEligibilityBuildRow, 'eligible' | 'exemptionStatuses'>,

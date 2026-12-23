@@ -27,10 +27,14 @@ can read it (`assertViewScope`), the same as the other claim letter reads.
   2026-12-14); SLB at 4 is the Portal Admin's return, never the State's. The 14th FC unspent column
   comes back as Rupees in `amounts` (its cell holds only the exemption note) so the page shows it in its own units,
   and headers drop the "(₹ lakh)" the letter prints. The letter itself is unchanged.
+- **Request behind a cell:** `requests` (one per column, like `amounts`) carries the State's current request where the
+  cell shows one ("Exemption requested", "Exempted", "(exemption returned)"); the page opens it on click. The cached row
+  keeps only `requestFormIds`; the details are read live for the page's rows (`ExemptionRequestDetailsService`), since
+  they carry signed links. An automatic exemption has none.
 - **Cache:** the condition check runs over the whole State (filters, counts and totals need every row) with the fresh
   `resolveUlbLevelEligibility`, because cell text needs `perCriterion`. It is cached 15 minutes in Redis
-  (`mohuaUlbEligibility:v4:<env>:<state>:<year>:<inst>`, ids lower-cased; bump the version when the cached row shape
-  or cell text changes, as v4 did for "Auto Exempted"). The key, its env part and the clear live only in
+  (`mohuaUlbEligibility:v5:<env>:<state>:<year>:<inst>`, ids lower-cased; bump the version when the cached row shape
+  or cell text changes, as v5 did for `requestFormIds`). The key, its env part and the clear live only in
   `mohua-ulb-eligibility.cache.ts`. `refresh=true` rebuilds
   it, but only once the cached copy is over a minute old (`MOHUA_ULB_ELIGIBILITY_REFRESH_FLOOR_SECONDS`), so repeated
   clicks don't re-run the State. `asOn` is stamped when the build starts, so a copy is never newer than its data. Builds
@@ -71,6 +75,12 @@ can read it (`assertViewScope`), the same as the other claim letter reads.
   and `batchOptions` count the rows that pass every other filter, the tab included, but not that dropdown's own, so
   any choice returns rows and the picked one doesn't hide the rest. A dropdown with no filter of its own reuses the
   filtered rows; only a filtered one re-runs the match (columns x rows, in memory).
+
+## The State's request in the claim letter review (TS-1619)
+
+`GET letter/:id/ulbs` adds `request` (ground, details, document link) to each of a ULB's `exemptions`, whatever MoHUA
+decided. It is the request as filed when the letter was submitted: a State can file again after a rejection, which
+overwrites the entry, so the details service then reads the older one from the form logs.
 
 ## Known gaps
 

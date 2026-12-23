@@ -2,6 +2,7 @@ import type {
   MOHUA_CLAIM_LETTERS_FIRST_CLAIM_STATUS,
   MOHUA_CLAIM_LETTERS_ULB_STATUS,
 } from './mohua-claim-letters.constants';
+import type { ExemptionRequestDetails } from '../request-exemption/request-exemption-mohua.types';
 import type { ClaimLetterColumnKind } from 'src/module/xvi-fc/state/claim-letter/types/claim-letter-document.types';
 
 /** All money is whole Rupees, as everywhere else in xvi-fc; the UI converts to crore for display. */
@@ -215,6 +216,8 @@ export interface MohuaClaimLetterUlbExemption {
   exemptionId: string;
   /** Live: 5 under MoHUA review, 7 approved, 6 rejected. */
   status: number;
+  /** What the State filed, as it stood when the letter was submitted. */
+  request: ExemptionRequestDetails | null;
 }
 
 export interface MohuaClaimLetterSoDecision {
@@ -263,6 +266,8 @@ export interface MohuaUlbEligibilityBuildRow {
   failedConditions: string[];
   /** Its distinct exemption statuses (requests 5, 6, 7; automatic 12), ascending; any puts it in the Exemption bucket. */
   exemptionStatuses: number[];
+  /** One per column: the formId when the cell shows a State's request (requested, approved or returned), else null. */
+  requestFormIds: (number | null)[];
 }
 
 /** A State condition that fails, for the page banner. */
@@ -307,6 +312,8 @@ export interface MohuaUlbEligibilityRow {
   eligible: boolean;
   failedConditions: string[];
   exemptionStatuses: number[];
+  /** One per column: the State's current request behind that cell, read live; null for every other cell. */
+  requests: (ExemptionRequestDetails | null)[];
   batch: MohuaUlbEligibilityBatch | null;
 }
 
