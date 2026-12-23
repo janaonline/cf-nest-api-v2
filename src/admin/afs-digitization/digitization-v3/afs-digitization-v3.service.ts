@@ -91,6 +91,8 @@ interface StandardizationDocument {
   excelUrl: string | null;
   afsPdfUrl: string | null;
   afsExcelUrl: string | null;
+  /** FastAPI job id of the digitized statement (the ULB's file, else the admin upload's); null until digitized */
+  jobId: string | null;
 }
 
 /** One ULB for the chosen year and audit type, with the state of each of its four statements */
@@ -428,6 +430,11 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
         const afsExcelUrl =
           this.displayStatus(afsRecord) === DigitizationV3Statuses.DIGITIZED ? (afsRecord?.excelUrl ?? null) : null;
         const afsPdfUrl = afsPdfs.get(key)?.pdfUrl ?? null;
+        // The job whose tables standardization reads: the digitized file's, ULB's own first
+        const jobId =
+          (this.displayStatus(record) === DigitizationV3Statuses.DIGITIZED ? record?.jobId : undefined) ??
+          (this.displayStatus(afsRecord) === DigitizationV3Statuses.DIGITIZED ? afsRecord?.jobId : undefined) ??
+          null;
         entry.documents[docType] = {
           status: this.displayStatus(record),
           isDuplicate: row.isDuplicate,
@@ -441,6 +448,7 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
           excelUrl,
           afsPdfUrl,
           afsExcelUrl,
+          jobId,
         };
       }
     });
@@ -465,6 +473,7 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
           excelUrl: null,
           afsPdfUrl: null,
           afsExcelUrl: null,
+          jobId: null,
         };
       }
     }

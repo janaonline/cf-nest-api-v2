@@ -23,6 +23,7 @@ import { AfsXlFilesListDto } from '../dto/afs-xl-files-list.dto';
 import { AfsDigitizationV3QueueService } from './afs-digitization-v3-queue.service';
 import { AfsDigitizationV3Service } from './afs-digitization-v3.service';
 import { dumpAllFileName } from './afs-digitization-v3-dump';
+import { AfsStandardizationService } from './afs-standardization.service';
 import { Public } from 'src/module/auth/decorators/public.decorator';
 
 @ApiBearerAuth()
@@ -35,6 +36,7 @@ export class AfsDigitizationV3Controller {
   constructor(
     private readonly digitizationV3Service: AfsDigitizationV3Service,
     private readonly queueService: AfsDigitizationV3QueueService,
+    private readonly standardizationService: AfsStandardizationService,
   ) {}
 
   /** Paginated list (one row per ULB) plus the card counts for the chosen year / audit type / doc type. */
@@ -70,6 +72,19 @@ export class AfsDigitizationV3Controller {
       success: true,
       data: await this.digitizationV3Service.getStandardizationFileUrl(id, docType, kind, auditType),
     };
+  }
+
+  /** Starts standardizing a ULB-year: its digitized tables are stamped with Chart of Accounts codes into an Excel. */
+  @Post('standardization/jobs')
+  @HttpCode(HttpStatus.ACCEPTED)
+  async startStandardization(@Body() body: { ulbName: string; financialYear: string; jobIds: string[] }) {
+    return { success: true, data: await this.standardizationService.start(body?.ulbName, body?.financialYear, body?.jobIds) };
+  }
+
+  /** Status of one standardization job; once it has stopped, also its coverage and the Excel link. */
+  @Get('standardization/jobs/:jobId')
+  async standardizationJob(@Param('jobId') jobId: string) {
+    return { success: true, data: await this.standardizationService.get(jobId) };
   }
 
   /** Plain paginated `afs_xl_files` list with multi-select year / doc type filters. */

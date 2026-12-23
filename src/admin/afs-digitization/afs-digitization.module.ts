@@ -35,6 +35,7 @@ import { AfsDigitizationV3BackfillController } from './digitization-v3/afs-digit
 import { AfsDigitizationV3Controller } from './digitization-v3/afs-digitization-v3.controller';
 import { AfsDigitizationV3Processor } from './digitization-v3/afs-digitization-v3.processor';
 import { AfsDigitizationV3QueueService } from './digitization-v3/afs-digitization-v3-queue.service';
+import { AfsStandardizationService } from './digitization-v3/afs-standardization.service';
 import { AfsDigitizationV3Service } from './digitization-v3/afs-digitization-v3.service';
 import { AfsAuditorsReport, AfsAuditorsReportSchema } from 'src/schemas/afs/afs-auditors-report.schema';
 import { AuditorsReportOcrQueueService } from './queue/auditors-report-ocr-queue/auditors-report-ocr-queue.service';
@@ -113,6 +114,7 @@ import { XviFcDigitizationService } from './xvifc-digitization/xvifc-digitizatio
   providers: [
     AfsDigitizationV3Service,
     AfsDigitizationV3QueueService,
+    AfsStandardizationService,
     AfsDigitizationV3Processor,
     XviFcDigitizationService,
     XviFcDigitizationQueueService,
