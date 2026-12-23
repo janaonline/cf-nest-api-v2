@@ -38,6 +38,8 @@ const XVIFC_ANNUAL_ACCOUNTS_DOCS = [
 ];
 // XVI FC statuses whose files are public.
 const XVIFC_PUBLIC_STATUS_IDS = [FORM_STATUS.UNDER_REVIEW_BY_MOHUA, FORM_STATUS.SUBMISSION_ACKNOWLEDGED_BY_MOHUA];
+// First design year of the XVI FC. Budgets of earlier years are public without an OM.
+const XVIFC_FIRST_DESIGN_YEAR = '2026-27';
 const ALLOWED_STATUS = [
   {
     status: 'APPROVED',
@@ -122,11 +124,33 @@ export const getRawFiles1920OnwardsPipeline = (query: QueryResourcesSectionDto) 
 
 /**
  * ------------------------------------------------------------------
- * Helper: XVI FC annual accounts for getRawFiles1920Onwards(). Run on the Ulbs collection.
- * The year filter is the accounts year (yearId), not the design year.
+ * Helper: ULBs whose XVI FC data is public, i.e. MoHUA has generated the OM that covers them.
+ * Run on the OmUlb collection. Returns one item per design year. The Node API has the same rule.
  * ------------------------------------------------------------------
  * */
-export const getXviFcFilesPipeline = (query: QueryResourcesSectionDto): PipelineStage[] => {
+export interface PublicUlbs {
+  /** Design year. */
+  _id: Types.ObjectId;
+  ulbs: Types.ObjectId[];
+}
+
+export const getPublicUlbsPipeline = ({ ulb, state }: QueryResourcesSectionDto): PipelineStage[] => [
+  {
+    $match: {
+      om: { $ne: null },
+      ...(ulb ? { ulbId: new Types.ObjectId(ulb) } : { state: new Types.ObjectId(state) }),
+    },
+  },
+  { $group: { _id: '$year', ulbs: { $addToSet: '$ulbId' } } },
+];
+
+/**
+ * ------------------------------------------------------------------
+ * Helper: XVI FC annual accounts for getRawFiles1920Onwards(). Run on the Ulbs collection.
+ * The year filter is the accounts year (yearId), not the design year. Needs at least one item in publicUlbs.
+ * ------------------------------------------------------------------
+ * */
+export const getXviFcFilesPipeline = (query: QueryResourcesSectionDto, publicUlbs: PublicUlbs[]): PipelineStage[] => {
   const { year, auditType } = query;
 
   const fileUrl = (docId: string) => ({
@@ -158,12 +182,13 @@ export const getXviFcFilesPipeline = (query: QueryResourcesSectionDto): Pipeline
               },
             },
           },
-          { $project: { 'documents.docId': 1, 'documents.currentUpload.file.path': 1 } },
+          { $project: { design_year: 1, 'documents.docId': 1, 'documents.currentUpload.file.path': 1 } },
         ],
         as: 'account',
       },
     },
     { $unwind: '$account' },
+    { $match: { $or: publicUlbs.map(({ _id, ulbs }) => ({ 'account.design_year': _id, _id: { $in: ulbs } })) } },
     { $lookup: { from: 'states', localField: 'state', foreignField: '_id', as: 'stateData' } },
     {
       $project: {
@@ -294,11 +319,14 @@ export const getRawFilesBefore1920Pipeline = (query: QueryResourcesSectionDto) =
  * Helper: Create pipeline/ query for getBudget()
  * ------------------------------------------------------------------
  * */
-export const getBudgetPipeline = (query: QueryResourcesSectionDto) => {
+export const getBudgetPipeline = (query: QueryResourcesSectionDto, publicUlbs: PublicUlbs[]) => {
   const { ulb, popCat, ulbType, state, auditType, year } = query;
 
   const matchCondition1 = { 'yearsData.designYear': year };
-  if (ulb) {
+  if (year >= XVIFC_FIRST_DESIGN_YEAR) {
+    // publicUlbs is already limited to the requested ULB or State.
+    matchCondition1['ulb'] = { $in: publicUlbs.find(({ _id }) => String(_id) === YEARS[year])?.ulbs ?? [] };
+  } else if (ulb) {
     const ulbIds = [new Types.ObjectId(ulb)];
     // const ulbIds = [new Types.ObjectId('5dd24728437ba31f7eb42e79'), new Types.ObjectId('5dd24728437ba31f7eb42e8c')];
     matchCondition1['ulb'] = { $in: ulbIds };
