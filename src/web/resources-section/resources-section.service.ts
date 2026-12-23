@@ -6,9 +6,17 @@ import { Model } from 'mongoose';
 import { BudgetDocument, BudgetDocumentDoc } from 'src/schemas/budget-document.schema';
 import { DataCollectionForm, DataCollectionFormDocument } from 'src/schemas/data-collection-form-schema';
 import { Ulb, UlbDocument } from 'src/schemas/ulb.schema';
-import { getBudgetPipeline, getRawFiles1920OnwardsPipeline, getRawFilesBefore1920Pipeline } from './constants';
+import { OmUlb, OmUlbDocument } from 'src/schemas/xvi-fc/mohua/om-ulb.schema';
+import {
+  getBudgetPipeline,
+  getPublicUlbsPipeline,
+  getRawFiles1920OnwardsPipeline,
+  getRawFilesBefore1920Pipeline,
+  getXviFcFilesPipeline,
+  PublicUlbs,
+} from './constants';
 import { QueryResourcesSectionDto } from './dto/query-resources-section.dto';
-import { DataSetsRes, ZipJobRequest } from './zip/zip.types';
+import { DataSets, DataSetsRes, ZipJobRequest } from './zip/zip.types';
 import { EmailList, EmailListDocument } from 'src/schemas/email-list';
 const DOWNLOAD_TYPE = {
   'Raw Data PDF': 'Audited Financial Statement',
@@ -31,6 +39,9 @@ export class ResourcesSectionService {
 
     @InjectModel(EmailList.name)
     private readonly emailListModel: Model<EmailListDocument>,
+
+    @InjectModel(OmUlb.name)
+    private readonly omUlbModel: Model<OmUlbDocument>,
 
     @InjectQueue('zipResources')
     private readonly queue: Queue,
@@ -88,11 +99,32 @@ export class ResourcesSectionService {
     return endYear > 19 ? this.getRawFiles1920Onwards(query) : this.getRawFilesBefore1920(query);
   }
 
-  // Raw PDF files (2019-20 onwards)
+  // ULBs whose XVI FC data is public: their OM is generated.
+  private getPublicUlbs(query: QueryResourcesSectionDto): Promise<PublicUlbs[]> {
+    return this.omUlbModel.aggregate<PublicUlbs>(getPublicUlbsPipeline(query)).exec();
+  }
+
+  // Raw PDF files (2019-20 onwards): XVI FC first, then 15th FC.
   async getRawFiles1920Onwards(query: QueryResourcesSectionDto) {
-    const pipeline = getRawFiles1920OnwardsPipeline(query);
-    const results = await this.ulbModel.aggregate(pipeline).exec();
-    return this.responseStructure(true, results);
+    const publicUlbs = await this.getPublicUlbs(query);
+    const [xviFc, fifteenthFc] = await Promise.all([
+      publicUlbs.length ? this.ulbModel.aggregate<DataSets>(getXviFcFilesPipeline(query, publicUlbs)).exec() : [],
+      this.ulbModel.aggregate<DataSets>(getRawFiles1920OnwardsPipeline(query)).exec(),
+    ]);
+    return this.responseStructure(true, [
+      ...this.addSourceToFileNames(xviFc, fifteenthFc, 'XVI FC'),
+      ...this.addSourceToFileNames(fifteenthFc, xviFc, '15th FC'),
+    ]);
+  }
+
+  // The zip has one folder per ULB, so a ULB found in both sources needs different file names to keep both files.
+  private addSourceToFileNames(rows: DataSets[], otherRows: DataSets[], source: string): DataSets[] {
+    const otherUlbs = new Set(otherRows.map((row) => String(row._id)));
+    return rows.map((row) =>
+      otherUlbs.has(String(row._id))
+        ? { ...row, files: row.files.map((file) => ({ ...file, name: `${file.name} (${source})` })) }
+        : row,
+    );
   }
 
   // Raw PDF files (before 2019-20)
@@ -102,9 +134,9 @@ export class ResourcesSectionService {
     return this.responseStructure(true, results);
   }
 
-  // Budget files
+  // Budget files. From 2026-27, only once the ULB's OM is generated.
   async getBudget(query: QueryResourcesSectionDto) {
-    const pipeline = getBudgetPipeline(query);
+    const pipeline = getBudgetPipeline(query, await this.getPublicUlbs(query));
     const results = await this.budgetDocModel.aggregate(pipeline).exec();
     return this.responseStructure(true, results);
   }
