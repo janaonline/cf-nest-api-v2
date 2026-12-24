@@ -18,10 +18,12 @@ import { Roles } from 'src/module/auth/decorators/roles.decorator';
 import { Role } from 'src/module/auth/enum/role.enum';
 import { RolesGuard } from 'src/module/auth/guards/roles.guard';
 import { AfsDigitizationV3QueryDto } from '../dto/afs-digitization-v3-query.dto';
+import { AfsStandardizationQueryDto } from '../dto/afs-standardization-query.dto';
 import { AfsXlFilesListDto } from '../dto/afs-xl-files-list.dto';
 import { AfsDigitizationV3QueueService } from './afs-digitization-v3-queue.service';
 import { AfsDigitizationV3Service } from './afs-digitization-v3.service';
 import { dumpAllFileName } from './afs-digitization-v3-dump';
+import { AfsStandardizationService } from './afs-standardization.service';
 import { Public } from 'src/module/auth/decorators/public.decorator';
 
 @ApiBearerAuth()
@@ -34,6 +36,7 @@ export class AfsDigitizationV3Controller {
   constructor(
     private readonly digitizationV3Service: AfsDigitizationV3Service,
     private readonly queueService: AfsDigitizationV3QueueService,
+    private readonly standardizationService: AfsStandardizationService,
   ) {}
 
   /** Paginated list (one row per ULB) plus the card counts for the chosen year / audit type / doc type. */
@@ -41,6 +44,57 @@ export class AfsDigitizationV3Controller {
   @HttpCode(HttpStatus.OK)
   list(@Body() body: AfsDigitizationV3QueryDto) {
     return this.digitizationV3Service.list(body);
+  }
+
+  /**
+   * AFS Standardization list: one row per ULB for the year and audit type, with the status of its BS, BSS, IE and IES
+   * statements and whether all four are digitized (eligible). Paged by ULB, not by statement.
+   */
+  @Public()
+  @Post('standardization/list')
+  @HttpCode(HttpStatus.OK)
+  listStandardization(@Body() body: AfsStandardizationQueryDto) {
+    return this.digitizationV3Service.listStandardization(body);
+  }
+
+  /**
+   * Link to one file of a standardization row, found by the row's `id`: `kind` is pdf, excel, afsPdf or afsExcel.
+   * Answers 404 when that file does not exist.
+   */
+  @Get('standardization/:id/files/:docType/:kind')
+  async standardizationFile(
+    @Param('id') id: string,
+    @Param('docType') docType: string,
+    @Param('kind') kind: string,
+    @Query('auditType') auditType: string,
+  ) {
+    return {
+      success: true,
+      data: await this.digitizationV3Service.getStandardizationFileUrl(id, docType, kind, auditType),
+    };
+  }
+
+  /** Link to the standardized Excel of a ULB-year, read from its ref. Answers 404 until it has been standardized. */
+  @Get('standardization/excel')
+  async standardizedExcel(
+    @Query('ulbId') ulbId: string,
+    @Query('yearId') yearId: string,
+    @Query('auditType') auditType: string,
+  ) {
+    return { success: true, data: await this.digitizationV3Service.getStandardizedExcelUrl(ulbId, yearId, auditType) };
+  }
+
+  /** Starts standardizing a ULB-year: its digitized tables are stamped with Chart of Accounts codes into an Excel. */
+  @Post('standardization/jobs')
+  @HttpCode(HttpStatus.ACCEPTED)
+  async startStandardization(@Body() body: { ulbId: string; yearId: string; auditType: string; statementJobs: Record<string, string>; annualAccountsId?: string }) {
+    return { success: true, data: await this.standardizationService.start(body?.ulbId, body?.yearId, body?.auditType, body?.statementJobs, body?.annualAccountsId) };
+  }
+
+  /** Status of one standardization job; once it has stopped, also its coverage and the Excel link. */
+  @Get('standardization/jobs/:jobId')
+  async standardizationJob(@Param('jobId') jobId: string) {
+    return { success: true, data: await this.standardizationService.get(jobId) };
   }
 
   /** Plain paginated `afs_xl_files` list with multi-select year / doc type filters. */
