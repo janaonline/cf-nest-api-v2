@@ -12,6 +12,7 @@ import {
   abortIfActive,
   toClaimLetterBusyConflict,
 } from 'src/module/xvi-fc/state/claim-letter/helpers/claim-letter-concurrency.helpers';
+import { isAutomaticExemption, type ClaimExemptionKind } from 'src/module/xvi-fc/common/types/claim-eligibility.type';
 import { PmuUndoEligibilityService } from 'src/module/xvi-fc/common/services/pmu-undo-eligibility.service';
 import { assertValidFormStatusTransition } from 'src/common/utils/form-status-transitions';
 import type { AuthUser } from 'src/module/auth/auth-user.interface';
@@ -77,6 +78,7 @@ import {
   stateFormNotReturnableMessage,
 } from './mohua-claim-letters.constants';
 import type { GetMohuaClaimLetterUlbsQueryDto } from './mohua-claim-letters-query.dto';
+import { AutoExemptionDetailsService } from './auto-exemption-details.service';
 import { MohuaUlbEligibilityService } from './mohua-ulb-eligibility.service';
 import type {
   MohuaClaimLetterDetail,
@@ -104,7 +106,7 @@ type ExemptionSourceLean = {
   formId: number;
   formDocumentId?: Types.ObjectId | null;
   exemptionId?: Types.ObjectId | null;
-  exemptionKind?: string | null;
+  exemptionKind?: ClaimExemptionKind | null;
 };
 
 type ChildWithSources = { ulbId: Types.ObjectId; eligibilitySources?: ExemptionSourceLean[] };
@@ -198,6 +200,7 @@ export class MohuaClaimLettersService {
     private readonly ulbEligibility: MohuaUlbEligibilityService,
     @InjectModel(Om.name) private readonly omModel: Model<Om>,
     private readonly exemptionRequests: ExemptionRequestDetailsService,
+    private readonly autoExemptions: AutoExemptionDetailsService,
   ) {}
 
   /**
@@ -1199,11 +1202,22 @@ export class MohuaClaimLettersService {
       >()
       .exec();
     const exemptionsByUlb = await this.loadUlbExemptions(rows);
-    const requests = await this.exemptionRequests.resolve(
-      String(batch.year),
-      [...exemptionsByUlb].flatMap(([ulbId, exemptions]) => exemptions.map(({ formId }) => ({ ulbId, formId }))),
-      batch.submittedAt,
-    );
+    const [requests, autoExemptions] = await Promise.all([
+      this.exemptionRequests.resolve(
+        String(batch.year),
+        [...exemptionsByUlb].flatMap(([ulbId, exemptions]) => exemptions.map(({ formId }) => ({ ulbId, formId }))),
+        batch.submittedAt,
+      ),
+      // The forms the letter itself recorded: Admin can change the ULB's list later.
+      this.autoExemptions.resolve(
+        rows.map((row) => ({
+          ulbId: String(row.ulbId),
+          formIds: (row.eligibilitySources ?? [])
+            .filter((s) => isAutomaticExemption(s.exemptionKind))
+            .map((s) => s.formId),
+        })),
+      ),
+    ]);
 
     return {
       items: rows.map((row) => {
@@ -1229,6 +1243,7 @@ export class MohuaClaimLettersService {
             status: e.status,
             request: requests.get(exemptionRequestKey(String(row.ulbId), e.formId)) ?? null,
           })),
+          autoExemption: autoExemptions.get(String(row.ulbId)) ?? null,
         };
       }),
       pagination: { page, limit, total, totalPages },

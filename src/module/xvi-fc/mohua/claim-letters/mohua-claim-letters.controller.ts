@@ -13,6 +13,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import { CurrentUser } from 'src/module/auth/decorators/current-user.decorator';
 import type { AuthUser } from 'src/module/auth/auth-user.interface';
 import { Permission, Scope } from 'src/module/auth/enum/roles-xvi-fc.enum';
@@ -128,6 +129,8 @@ export class MohuaClaimLettersController {
   }
 
   @ApiOperation({ summary: 'The ULBs in one claim letter (search by name or census code, paged)' })
+  // The list loads as the user scrolls, and coming back to it takes a request per 100 ULBs: 8 for a letter of 775.
+  @Throttle({ default: { limit: 300, ttl: 60000 } })
   @Get('letter/:claimLetterId/ulbs')
   async getClaimLetterUlbs(
     @Param('claimLetterId', ParseObjectIdPipe) claimLetterId: string,

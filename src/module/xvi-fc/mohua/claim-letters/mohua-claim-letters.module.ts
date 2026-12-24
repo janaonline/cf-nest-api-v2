@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { State, StateSchema } from 'src/schemas/state.schema';
+import { Ulb, UlbSchema } from 'src/schemas/ulb.schema';
 import { Year, YearSchema } from 'src/schemas/year.schema';
 import { ClaimLetterBatch, ClaimLetterBatchSchema } from 'src/schemas/xvi-fc/state/claim-letter-batch.schema';
 import { ClaimLetterBatchUlb, ClaimLetterBatchUlbSchema } from 'src/schemas/xvi-fc/state/claim-letter-batch-ulb.schema';
@@ -15,6 +16,7 @@ import {
 import { OmUlb, OmUlbSchema } from 'src/schemas/xvi-fc/mohua/om-ulb.schema';
 import { Om, OmSchema } from 'src/schemas/xvi-fc/mohua/om.schema';
 import { RequestExemptionMohuaModule } from '../request-exemption/request-exemption-mohua.module';
+import { AutoExemptionDetailsService } from './auto-exemption-details.service';
 import { MohuaClaimLettersController } from './mohua-claim-letters.controller';
 import { MohuaClaimLettersService } from './mohua-claim-letters.service';
 import { MohuaUlbEligibilityService } from './mohua-ulb-eligibility.service';
@@ -25,6 +27,7 @@ import { MohuaUlbEligibilityService } from './mohua-ulb-eligibility.service';
     MongooseModule.forFeature([
       { name: State.name, schema: StateSchema },
       { name: Year.name, schema: YearSchema },
+      { name: Ulb.name, schema: UlbSchema },
       { name: ClaimLetterBatch.name, schema: ClaimLetterBatchSchema },
       { name: ClaimLetterBatchUlb.name, schema: ClaimLetterBatchUlbSchema },
       { name: ClaimLetterUlbLock.name, schema: ClaimLetterUlbLockSchema },
@@ -38,6 +41,6 @@ import { MohuaUlbEligibilityService } from './mohua-ulb-eligibility.service';
     RequestExemptionMohuaModule,
   ],
   controllers: [MohuaClaimLettersController],
-  providers: [MohuaClaimLettersService, MohuaUlbEligibilityService],
+  providers: [MohuaClaimLettersService, MohuaUlbEligibilityService, AutoExemptionDetailsService],
 })
 export class MohuaClaimLettersModule {}

@@ -13,7 +13,7 @@ import type { MohuaUlbEligibilityBuild } from './mohua-claim-letters.types';
 
 const STATE = new Types.ObjectId().toString();
 const YEAR = new Types.ObjectId().toString();
-const CACHE_KEY = `mohuaUlbEligibility:v5:test:${STATE}:${YEAR}:1`;
+const CACHE_KEY = `mohuaUlbEligibility:v6:test:${STATE}:${YEAR}:1`;
 const LETTER_1 = new Types.ObjectId();
 const LETTER_3 = new Types.ObjectId();
 
@@ -124,11 +124,13 @@ describe('MohuaUlbEligibilityService', () => {
   let expectedUlbs: { resolve: jest.Mock };
   let unspentAmounts: Map<string, number>;
   let exemptionRequests: { resolve: jest.Mock };
+  let autoExemptions: { resolve: jest.Mock };
   let service: MohuaUlbEligibilityService;
 
   beforeEach(() => {
     unspentAmounts = new Map();
     exemptionRequests = { resolve: jest.fn().mockResolvedValue(new Map()) };
+    autoExemptions = { resolve: jest.fn().mockResolvedValue(new Map()) };
     redisStore = new Map();
     redis = {
       get: jest.fn((key: string) => Promise.resolve(redisStore.get(key) ?? null)),
@@ -188,6 +190,7 @@ describe('MohuaUlbEligibilityService', () => {
       redis as never,
       { get: () => 'test' } as never,
       exemptionRequests as never,
+      autoExemptions as never,
     );
   });
 
@@ -596,6 +599,40 @@ describe('MohuaUlbEligibilityService', () => {
         { status: FORM_STATUS.UNDER_REVIEW_BY_MOHUA, count: 1 },
         { status: AUTO, count: 3 },
       ]);
+    });
+
+    it("explains this page's automatic exemptions only, live and never cached", async () => {
+      const why = {
+        constitutedOn: null,
+        gazetteNumber: '462',
+        forms: ['Audited'],
+        document: { name: 'a', url: 'signed' },
+      };
+      autoExemptions.resolve.mockResolvedValue(new Map([[U2, why]]));
+
+      // Etah's Elected Body cell is a State's request, so only its Audited cell is automatic.
+      const first = await get({ limit: 1, name: 'Etah' });
+      expect(first.items[0]).toMatchObject({ autoExemptCells: [true, false], autoExemption: why });
+      expect(autoExemptions.resolve).toHaveBeenLastCalledWith([{ ulbId: U2, formIds: [30] }]);
+      expect(redisStore.get(CACHE_KEY)).not.toContain('signed');
+
+      // From the cached check: a ULB that filed the form itself has none.
+      const second = await get({ name: 'Hapur' });
+      expect(second.items[0]).toMatchObject({ autoExemptCells: [false, false], autoExemption: null });
+      expect(autoExemptions.resolve).toHaveBeenLastCalledWith([{ ulbId: U3, formIds: [] }]);
+      expect(eligibility.resolveUlbLevelEligibility).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves a form out while a live request covers it', async () => {
+      // As production's Pakyong: Admin exempted both forms, and the State also asked for one of them.
+      const [audited, elected] = criteria({ ...AUDITED_EVIDENCE, [U1]: ['EXEMPTED', AUTO] });
+      Object.assign(audited.formEvidence.get(U1)!, { exemptionKind: 'DISCRETIONARY_ULB' });
+      audited.discretionaryExemptions = new Map([[U1, FORM_STATUS.UNDER_REVIEW_BY_MOHUA]]);
+      eligibility.resolveUlbLevelEligibility.mockResolvedValue({ perCriterion: [audited, elected] });
+
+      const agra = (await get({ name: 'Agra' })).items[0];
+      expect([agra.cells[0], agra.autoExemptCells]).toEqual(['Exemption requested', [false, false]]);
+      expect(autoExemptions.resolve).toHaveBeenLastCalledWith([{ ulbId: U1, formIds: [] }]);
     });
 
     it.each([

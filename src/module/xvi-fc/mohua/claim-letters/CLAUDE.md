@@ -30,11 +30,15 @@ can read it (`assertViewScope`), the same as the other claim letter reads.
 - **Request behind a cell:** `requests` (one per column, like `amounts`) carries the State's current request where the
   cell shows one ("Exemption requested", "Exempted", "(exemption returned)"); the page opens it on click. The cached row
   keeps only `requestFormIds`; the details are read live for the page's rows (`ExemptionRequestDetailsService`), since
-  they carry signed links. An automatic exemption has none.
+  they carry signed links.
+- **Why a cell is "Auto Exempted":** `autoExemptCells` (one per column) marks the cells the page opens on click, and
+  `autoExemption` (one per row) carries the constitution date, gazette and exempted forms Portal Admin approved the new
+  ULB with (`AutoExemptionDetailsService`, TS-1605). Also read live for the page's rows; the cached row keeps only
+  `autoFormIds`. A form the State's live request covers is not automatic, so the two cards never claim the same form.
 - **Cache:** the condition check runs over the whole State (filters, counts and totals need every row) with the fresh
   `resolveUlbLevelEligibility`, because cell text needs `perCriterion`. It is cached 15 minutes in Redis
-  (`mohuaUlbEligibility:v5:<env>:<state>:<year>:<inst>`, ids lower-cased; bump the version when the cached row shape
-  or cell text changes, as v5 did for `requestFormIds`). The key, its env part and the clear live only in
+  (`mohuaUlbEligibility:v6:<env>:<state>:<year>:<inst>`, ids lower-cased; bump the version when the cached row shape
+  or cell text changes, as v6 did for `autoFormIds`). The key, its env part and the clear live only in
   `mohua-ulb-eligibility.cache.ts`. `refresh=true` rebuilds
   it, but only once the cached copy is over a minute old (`MOHUA_ULB_ELIGIBILITY_REFRESH_FLOOR_SECONDS`), so repeated
   clicks don't re-run the State. `asOn` is stamped when the build starts, so a copy is never newer than its data. Builds
@@ -92,6 +96,10 @@ never lands on a letter that was just approved or returned. Marks are left on th
 `GET letter/:id/ulbs` adds `request` (ground, details, document link) to each of a ULB's `exemptions`, whatever MoHUA
 decided. It is the request as filed when the letter was submitted: a State can file again after a rejection, which
 overwrites the entry, so the details service then reads the older one from the form logs.
+
+Each row also carries `autoExemption` (TS-1605), as on the ULB Eligibility page: the forms are the ones the letter
+recorded (`eligibilitySources`), the gazette and date the ULB's current ones. `ulbStatus` ignores it: an automatic
+exemption has nothing for MoHUA to decide, so the ULB is returned and approved as any Eligible one.
 
 ## Known gaps
 

@@ -211,6 +211,19 @@ export interface MohuaClaimLetterUlbRow {
   soDecision: MohuaClaimLetterSoDecision | null;
   /** The ULB's own discretionary exemptions the letter relied on, with their live status (5, 6 or 7). */
   exemptions: MohuaClaimLetterUlbExemption[];
+  /** The forms the letter took as automatically exempt (new ULB), and why; null when none. */
+  autoExemption: AutoExemptionDetails | null;
+}
+
+/** Why a new ULB is automatically exempt, as Portal Admin approved it. */
+export interface AutoExemptionDetails {
+  /** ISO date; null when not recorded, like the gazette number. */
+  constitutedOn: string | null;
+  gazetteNumber: string | null;
+  /** Names of the exempted forms, as on the admin approval screen. */
+  forms: string[];
+  /** The gazette notification. `url` is signed and lasts the session, so it must never be cached. */
+  document: { name: string; url: string } | null;
 }
 
 export interface MohuaClaimLetterUlbExemption {
@@ -270,6 +283,8 @@ export interface MohuaUlbEligibilityBuildRow {
   exemptionStatuses: number[];
   /** One per column: the formId when the cell shows a State's request (requested, approved or returned), else null. */
   requestFormIds: (number | null)[];
+  /** One per column: the formId when the ULB is automatically exempt from it, else null. */
+  autoFormIds: (number | null)[];
 }
 
 /** A State condition that fails, for the page banner. */
@@ -316,6 +331,9 @@ export interface MohuaUlbEligibilityRow {
   exemptionStatuses: number[];
   /** One per column: the State's current request behind that cell, read live; null for every other cell. */
   requests: (ExemptionRequestDetails | null)[];
+  /** One per column: true when the cell is an automatic exemption, which `autoExemption` explains. */
+  autoExemptCells: boolean[];
+  autoExemption: AutoExemptionDetails | null;
   batch: MohuaUlbEligibilityBatch | null;
 }
 

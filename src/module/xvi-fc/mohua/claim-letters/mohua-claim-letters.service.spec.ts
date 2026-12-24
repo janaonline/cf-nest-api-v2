@@ -46,6 +46,7 @@ describe('MohuaClaimLettersService', () => {
   };
   let exemptionModel: { find: jest.Mock };
   let exemptionRequests: { resolve: jest.Mock };
+  let autoExemptions: { resolve: jest.Mock };
   let exemptionService: { approve: jest.Mock; reject: jest.Mock };
   let omUlbModel: { countDocuments: jest.Mock; insertMany: jest.Mock; find: jest.Mock };
   let omModel: { findOne: jest.Mock };
@@ -159,6 +160,7 @@ describe('MohuaClaimLettersService', () => {
     connection = { startSession: jest.fn().mockResolvedValue(session) };
     exemptionModel = { find: jest.fn().mockReturnValue(q([])) };
     exemptionRequests = { resolve: jest.fn().mockResolvedValue(new Map()) };
+    autoExemptions = { resolve: jest.fn().mockResolvedValue(new Map()) };
     exemptionService = {
       approve: jest.fn().mockResolvedValue(undefined),
       reject: jest.fn().mockResolvedValue(undefined),
@@ -193,6 +195,7 @@ describe('MohuaClaimLettersService', () => {
       ulbEligibility as never,
       omModel as never,
       exemptionRequests as never,
+      autoExemptions as never,
     );
   });
 
@@ -1440,6 +1443,40 @@ describe('MohuaClaimLettersService', () => {
         [{ ulbId: String(ulbId), formId: 23 }],
         submittedAt,
       );
+    });
+
+    it('explains the automatic exemptions the letter recorded, without changing how the ULB is reviewed', async () => {
+      const why = { constitutedOn: null, gazetteNumber: '462', forms: ['Audited'], document: null };
+      const [autoOnly, filed] = [new Types.ObjectId(), new Types.ObjectId()];
+      const row = (id: Types.ObjectId, eligibilitySources?: object[]) => ({
+        ulbId: id,
+        ulbSnapshot: { name: 'Test' },
+        allocatedAmount: 1,
+        claimedAmount: 1,
+        eligibilitySources,
+      });
+      batchUlbModel.find.mockReturnValue(
+        q([
+          row(ulbId, exemptChild().eligibilitySources),
+          row(autoOnly, [
+            { formId: 30, exemptionId: null, exemptionKind: 'AUTO_NEW_ULB_STUB' },
+            { formId: 36, exemptionId: null, exemptionKind: 'AUTO_NEW_ULB_NO_DOCUMENT' },
+          ]),
+          row(filed, [{ formId: 30, exemptionId: null, exemptionKind: null }]),
+          // A letter from before sources were recorded.
+          row(new Types.ObjectId()),
+        ]),
+      );
+      exemptionAt(FORM_STATUS.UNDER_REVIEW_BY_MOHUA);
+      autoExemptions.resolve.mockResolvedValue(new Map([[String(autoOnly), why]]));
+
+      const { items } = await service.getClaimLetterUlbs(String(batchId), {});
+
+      // The requested form 23 is left to its own card.
+      const [[asked]] = autoExemptions.resolve.mock.calls as [[{ formIds: number[] }[]]];
+      expect(asked.map((ref) => ref.formIds)).toEqual([[30], [30, 36], [], []]);
+      expect(items.map((i) => i.autoExemption)).toEqual([null, why, null, null]);
+      expect(items[1]).toMatchObject({ ulbStatus: 'ELIGIBLE', exemptions: [] });
     });
 
     it('marks an exemption for rejection only while it is under review, with a remark, and never its forms', async () => {
