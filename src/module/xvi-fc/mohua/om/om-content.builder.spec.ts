@@ -72,6 +72,25 @@ describe('buildOmContent', () => {
     expect(row.status[0].runs).toEqual([{ text: '<SFC>' }, { text: '107/123 (87%)' }]);
   });
 
+  it("prints the State's last claim in row A as the letter does", () => {
+    const status = [
+      {
+        runs: [
+          { text: 'a) GTC of the ' },
+          { text: '2nd', field: 'gtcInstallment' },
+          { text: ' installment of FY ' },
+          { text: '2022-23', field: 'gtcYear' },
+          { text: ' submitted by the State.' },
+        ],
+      },
+    ];
+    const withRowA = { ...letter, letter: { ...letter.letter, compliance: [{ key: 'A.', condition: [], status }] } };
+    const [rowA] = content({ letter: withRowA }).compliance;
+
+    expect(text(rowA.status[0])).toBe('a) GTC of the 2nd installment of FY 2022-23 submitted by the State.');
+    expect(rowA.status[0].runs.some((r) => r.field)).toBe(false);
+  });
+
   it("freezes the claim letter's ULB lists that rows J and K point to", () => {
     expect(content().ulbLists).toEqual({
       title: 'Annexure',

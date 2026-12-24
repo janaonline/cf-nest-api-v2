@@ -1,6 +1,7 @@
 import { FORM_STATUS } from 'src/common/constants/form-status.constants';
 import type { FieldConfig } from 'src/module/xvi-fc/common/types/field-config.type';
 import { formatRupeesInLakh } from 'src/module/xvi-fc/common/utils/xvi-fc-amount-format.util';
+import { CLAIM_LETTER_GTC_LAST_CLAIM_KEYS } from '../constants/claim-letter.constants';
 import type { ClaimLetterCriterionDetail } from '../services/eligibility/claim-letter-eligibility.service';
 import type { ClaimLetterColumn, ClaimLetterParagraph, ClaimLetterRun } from '../types/claim-letter-document.types';
 
@@ -67,7 +68,21 @@ export function describeSfc(whichAwardPeriod: string): string {
   return word ? `${word} State Finance Commission (SFC)` : whichAwardPeriod;
 }
 
-/** GTC rule: installment 1 of FY Y certifies the 2nd installment of FY Y-1. */
+export function hasGtcLastClaim(letterDetails: Record<string, unknown> | undefined): boolean {
+  return CLAIM_LETTER_GTC_LAST_CLAIM_KEYS.some((key) => !!letterDetails?.[key]);
+}
+
+/** Row A a) asks the State for its last claim: installment 1 only, and never a letter submitted without it. */
+export function asksGtcLastClaim(letter: {
+  installment: number;
+  currentFormStatus: number;
+  letterDetails?: Record<string, unknown>;
+}): boolean {
+  if (letter.installment !== 1) return false;
+  return letter.currentFormStatus === FORM_STATUS.IN_PROGRESS || hasGtcLastClaim(letter.letterDetails);
+}
+
+/** Row A a) when the letter does not ask: installment 1 of FY Y certifies the 2nd installment of FY Y-1. */
 export function previousInstallmentLabel(installment: 1 | 2, fyLabel: string): string {
   return installment === 1
     ? `2nd installment of FY ${shiftFinancialYear(fyLabel, -1)}`
