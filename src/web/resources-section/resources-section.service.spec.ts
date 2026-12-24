@@ -278,8 +278,8 @@ describe('ResourcesSectionService', () => {
     };
 
     it('should return XVI FC files first, then 15th FC files', async () => {
-      const xviFc = { _id: 'ulb1', files: [{ name: 'Balance Sheet', url: 'xvi-fc/a.pdf' }] };
-      const fifteenthFc = { _id: 'ulb2', files: [{ name: 'Balance Sheet', url: '/ULB/b.pdf' }] };
+      const xviFc = { _id: 'ulb1', ulbId: 'ulb1', files: [{ name: 'Balance Sheet', url: 'xvi-fc/a.pdf' }] };
+      const fifteenthFc = { _id: 'ulb2', ulbId: 'ulb2', files: [{ name: 'Balance Sheet', url: '/ULB/b.pdf' }] };
       mockUlbModel.exec.mockResolvedValueOnce([xviFc]).mockResolvedValueOnce([fifteenthFc]);
 
       const result = await service.getRawFiles1920Onwards(query);
@@ -290,10 +290,10 @@ describe('ResourcesSectionService', () => {
 
     it('should keep both files apart when a ULB is in both sources', async () => {
       const xviFc = [
-        { _id: 'ulb1', files: [{ name: 'Balance Sheet', url: 'xvi-fc/a.pdf' }] },
-        { _id: 'ulb2', files: [{ name: 'Balance Sheet', url: 'xvi-fc/b.pdf' }] },
+        { _id: 'ulb1', ulbId: 'ulb1', files: [{ name: 'Balance Sheet', url: 'xvi-fc/a.pdf' }] },
+        { _id: 'ulb2', ulbId: 'ulb2', files: [{ name: 'Balance Sheet', url: 'xvi-fc/b.pdf' }] },
       ];
-      const fifteenthFc = [{ _id: 'ulb1', files: [{ name: 'Balance Sheet', url: '/ULB/a.pdf' }] }];
+      const fifteenthFc = [{ _id: 'ulb1', ulbId: 'ulb1', files: [{ name: 'Balance Sheet', url: '/ULB/a.pdf' }] }];
       mockUlbModel.exec.mockResolvedValueOnce(xviFc).mockResolvedValueOnce(fifteenthFc);
 
       const result = await service.getRawFiles1920Onwards(query);
@@ -303,6 +303,8 @@ describe('ResourcesSectionService', () => {
         ['ulb2', 'Balance Sheet', 'xvi-fc/b.pdf'],
         ['ulb1', 'Balance Sheet (15th FC)', '/ULB/a.pdf'],
       ]);
+      // Three rows, two ULBs.
+      expect(result.message).toBe('2 ULB(s) found for selected filters.');
     });
 
     it('should return only 15th FC files when no OM is generated', async () => {
@@ -386,6 +388,20 @@ describe('ResourcesSectionService', () => {
 
       expect(result).toBeDefined();
       expect(mockBudgetDocModel.aggregate).toHaveBeenCalled();
+    });
+
+    it('should filter by both State and population category', () => {
+      const state = new Types.ObjectId().toString();
+      const query = { state, popCat: '500K-1M', year: '2025-26', downloadType: 'Budget PDF', auditType: 'audited' };
+
+      expect(getBudgetPipeline(query as QueryResourcesSectionDto, publicUlbs)).toContainEqual({
+        $match: {
+          'ulbData.isActive': true,
+          'ulbData.isPublish': true,
+          'ulbData.state': new Types.ObjectId(state),
+          popCat: '500K-1M',
+        },
+      });
     });
 
     it('should need a generated OM from 2026-27 only', () => {
