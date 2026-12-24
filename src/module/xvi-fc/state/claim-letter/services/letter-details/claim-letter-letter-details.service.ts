@@ -17,7 +17,11 @@ import type {
 } from 'src/module/xvi-fc/common/types/field-config.type';
 import { assertStateAccess } from 'src/module/xvi-fc/common/utils/xvi-fc-state-access.util';
 import { ClaimLetterBatch, ClaimLetterBatchDocument } from 'src/schemas/xvi-fc/state/claim-letter-batch.schema';
-import { CLAIM_LETTER_SFC_ATR_DATE_KEY } from '../../constants/claim-letter.constants';
+import {
+  CLAIM_LETTER_GTC_LAST_CLAIM_KEYS,
+  CLAIM_LETTER_SFC_ATR_DATE_KEY,
+} from '../../constants/claim-letter.constants';
+import { asksGtcLastClaim } from '../../helpers/claim-letter-letter.helpers';
 import { buildClaimLetterPermissions, canEditClaimLetter } from '../../helpers/claim-letter-permissions.helpers';
 import { resolveSfcExemptionStatus } from '../../helpers/claim-letter-sfc-exemption.helpers';
 import type { SaveClaimLetterLetterDetailsDto } from '../../dto/save-claim-letter-letter-details.dto';
@@ -101,7 +105,7 @@ export class ClaimLetterLetterDetailsService {
     ]);
     const saved = parent.letterDetails ?? {};
     const canEdit = buildClaimLetterPermissions(user, parent.currentFormStatus, parent.isAbandoned).canEdit;
-    const questions = this.letterQuestionsFor(formConfig, sfcExempted);
+    const questions = this.letterQuestionsFor(formConfig, sfcExempted, parent);
 
     const view: ClaimLetterLetterDetailsView = {
       ...this.toState(parent, saved, formConfig, questions),
@@ -128,7 +132,7 @@ export class ClaimLetterLetterDetailsService {
       this.isSfcExempted(parent),
     ]);
     if (!formConfig.letterConfigured) this.throwNotConfigured();
-    const questions = this.letterQuestionsFor(formConfig, sfcExempted);
+    const questions = this.letterQuestionsFor(formConfig, sfcExempted, parent);
 
     const questionByKey = new Map(formConfig.letterQuestions.map((q) => [q.key, q]));
     const sentQuestions = Object.keys(dto.data)
@@ -201,10 +205,18 @@ export class ClaimLetterLetterDetailsService {
     return resolveSfcExemptionStatus(this.exemptionResolver, parent.state, parent.year).then((s) => s !== null);
   }
 
-  /** This State's letter questions: without the ATR date while its SFC exemption counts. */
-  letterQuestionsFor(formConfig: ClaimLetterFormConfig, sfcExempted: boolean): FieldConfig[] {
-    if (!sfcExempted) return formConfig.letterQuestions;
-    return formConfig.letterQuestions.filter((q) => q.key !== CLAIM_LETTER_SFC_ATR_DATE_KEY);
+  /** This letter's questions: without the ATR date while the State's SFC exemption counts, and without the last
+   *  claim when row A does not ask for it. */
+  letterQuestionsFor(
+    formConfig: ClaimLetterFormConfig,
+    sfcExempted: boolean,
+    letter: Parameters<typeof asksGtcLastClaim>[0],
+  ): FieldConfig[] {
+    const skipped = new Set<string>([
+      ...(sfcExempted ? [CLAIM_LETTER_SFC_ATR_DATE_KEY] : []),
+      ...(asksGtcLastClaim(letter) ? [] : CLAIM_LETTER_GTC_LAST_CLAIM_KEYS),
+    ]);
+    return formConfig.letterQuestions.filter((q) => !skipped.has(q.key));
   }
 
   /** Mandatory fields present and every saved value valid; not configured = incomplete. */
@@ -222,7 +234,7 @@ export class ClaimLetterLetterDetailsService {
 
   /** Download and Submit gate: 400 naming the fields to complete, errors keyed by field. */
   async assertComplete(
-    parent: { state: Types.ObjectId; year: Types.ObjectId; letterDetails?: LetterValues },
+    parent: Pick<LetterDetailsParent, 'state' | 'year' | 'installment' | 'currentFormStatus' | 'letterDetails'>,
     action: string,
   ): Promise<void> {
     const [formConfig, sfcExempted] = await Promise.all([
@@ -230,7 +242,7 @@ export class ClaimLetterLetterDetailsService {
       this.isSfcExempted(parent),
     ]);
     if (!formConfig.letterConfigured) this.throwNotConfigured();
-    const questions = this.letterQuestionsFor(formConfig, sfcExempted);
+    const questions = this.letterQuestionsFor(formConfig, sfcExempted, parent);
     const { errors } = this.validation.validateFinalSubmitAndBuildPayload(questions, parent.letterDetails ?? {});
     const keys = Object.keys(errors);
     if (keys.length === 0) return;
