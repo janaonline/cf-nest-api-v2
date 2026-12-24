@@ -174,7 +174,7 @@ describe('RequestExemptionMohuaService', () => {
   });
 
   describe("the State's ULB Eligibility check", () => {
-    const key = `mohuaUlbEligibility:v3:test:${String(stateId)}:${String(yearId)}:1`;
+    const key = `mohuaUlbEligibility:v5:test:${String(stateId)}:${String(yearId)}:1`;
 
     it('is cleared after a decision made on its own commits, bumping its generation so no older build caches', async () => {
       await service.approve(requestId.toString(), 30, mohuaUser, '127.0.0.1', 'jest');

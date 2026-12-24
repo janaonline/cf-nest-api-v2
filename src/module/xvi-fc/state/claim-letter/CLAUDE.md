@@ -140,7 +140,7 @@ two can never disagree; the frontend renders the backend's text verbatim.
   that is not enabled prints "Not applicable").
 - Cell text is decided only in `buildAnnexureCell` (`helpers/claim-letter-letter.helpers.ts`), whose
   comment lists the rules. A discretionary exemption prints "Exemption requested" while under MoHUA
-  review and "Exempted" once approved (ADR 0005). MoHUA's ULB Eligibility page reuses it and
+  review and "Exempted" once approved (ADR 0005); a new ULB's automatic one prints "Auto Exempted". MoHUA's ULB Eligibility page reuses it and
   `ClaimLetterDocumentService.resolveUnspentAmounts`, and only swaps a failed ULB form's "No" for that form's status
   (`mohua/claim-letters/mohua-ulb-eligibility.helpers.ts`).
 - Dates the State picks are stored as UTC-midnight ISO strings and printed "07 Oct 2026" with UTC
@@ -226,8 +226,8 @@ Unspent Declaration, ATR), merged with `pdf-lib`.
   null), since no single row applies to a whole State. Every entry stores `exemptionKind`,
   `exemptionId` and `exemptionStatusAtEvaluation`; only an EXEMPTED entry may lack a source document;
   `appliedExemptionIds` is the child's own requests (ADR 0005).
-- Exemption notes (`perUlbExemptionNotes`: under review, or rejected and now failing) feed the ULB row
-  badges and the detail summary's `exemptionUnderReviewUlbCount`; they are display-only.
+- Exemption notes (`perUlbExemptionNotes`: under review, rejected and now failing, or automatic for a new ULB) feed
+  the ULB row badges, and the under-review ones the detail summary's `exemptionUnderReviewUlbCount`; display-only.
 - Submit's checks run before its transaction and are listed in ADR 0003; the update filter also
   pins `signedClaimFile.path`, `letterDetailsUpdatedAt` and `finalClaimPdf.sourceKey` as read. Inside the
   transaction it writes the per-State guard (`touchClaimUndoGuard`, as the SO's approve and return do) and
