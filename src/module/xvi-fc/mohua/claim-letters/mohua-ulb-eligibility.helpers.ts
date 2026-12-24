@@ -102,6 +102,11 @@ export function requestFormId(criterion: ClaimLetterCriterionDetail, ulbId: stri
   return status !== undefined && MOHUA_ULB_ELIGIBILITY_EXEMPTION_STATUSES.includes(status) ? criterion.formId : null;
 }
 
+/** The criterion's formId when this ULB is automatically exempt from it, so the page can say why. */
+export function autoFormId(criterion: ClaimLetterCriterionDetail, ulbId: string): number | null {
+  return isAutomaticallyExempt(criterion, ulbId) ? criterion.formId : null;
+}
+
 /** Any exemption, requested or automatic, puts a ULB under Exemption only, so the three buckets add up to the total. */
 export function rowBucket(
   row: Pick<MohuaUlbEligibilityBuildRow, 'eligible' | 'exemptionStatuses'>,
