@@ -35,6 +35,7 @@ import { isNationalDashboardScope } from 'src/module/xvi-fc/common/utils/xvi-fc-
 import {
   canStateReviewForm,
   canStateUndoFormApproval,
+  canUlbSubmitForm,
 } from 'src/module/xvi-fc/common/utils/xvi-fc-form-status-access.util';
 import {
   buildDecisionRecord,
@@ -252,6 +253,17 @@ export class BankAccountService {
     const submissionScope: SubmissionScope = formConfig?.submissionScope ?? 'PER_YEAR';
     await this.assertNoCrossYearBankAccountRecord(ulbObjectId, dto.designYearId, submissionScope);
 
+    // A form under review or already decided cannot be replaced, so the State always decides on what it opened.
+    const existing = await this.bankAccountModel
+      .findOne({ ulb: ulbObjectId, designYear: new Types.ObjectId(dto.designYearId) }, { currentFormStatus: 1 })
+      .lean()
+      .exec();
+    if (existing?.currentFormStatus != null && !canUlbSubmitForm(existing.currentFormStatus)) {
+      throw new ConflictException(
+        `This form cannot be submitted while its status is ${getFormStatusLabel(existing.currentFormStatus)}.`,
+      );
+    }
+
     // A code Razorpay does not know yet (e.g. a newly opened branch) is accepted with the ULB-typed details and
     // flagged, so the State checks it against the proof file. Razorpay being unreachable still fails (503).
     const verifiedIfscDetails = await this.verifyIfscCode(dto.ifscCode);
@@ -370,6 +382,13 @@ export class BankAccountService {
     const record = await this.bankAccountModel.findById(new Types.ObjectId(id)).lean().exec();
     if (!record) throw new NotFoundException('Bank account form not found');
     await this.assertCanStateDecideBankAccount(user, record);
+    // Bulk approval never covers an IFSC missing from the bank list: the ULB typed those bank details, so the
+    // State must open the form and check them against the proof.
+    if (batchId !== null && dto.decision === 'APPROVED' && record.ifscVerified === false) {
+      throw new ConflictException(
+        'IFSC not verified: open this form and check its bank details against the proof before approving.',
+      );
+    }
 
     // State approval now lands on APPROVED_BY_STATE first — STATE can still undo it from
     // there before the (separately-built) Generate Claim Letter feature moves it onward.
@@ -380,9 +399,14 @@ export class BankAccountService {
     const deciderName = await resolveDeciderName(this.userModel, user._id);
     const decision = buildDecisionRecord(dto.decision, dto.note, user, ipAddress, userAgent, deciderName);
 
+    // Pinned on the status and last update read above: a form that changed in between is not decided.
     const updated = await this.bankAccountModel
-      .findByIdAndUpdate(
-        id,
+      .findOneAndUpdate(
+        {
+          _id: record._id,
+          currentFormStatus: record.currentFormStatus,
+          ...(record.updatedAt && { updatedAt: record.updatedAt }),
+        },
         {
           $set: {
             currentFormStatus: newStatus,
@@ -394,6 +418,9 @@ export class BankAccountService {
       )
       .lean()
       .exec();
+    if (!updated) {
+      throw new ConflictException('This bank account form changed while it was being decided. Reload it and review it again.');
+    }
 
     await this.formLogModel.create({
       bankAccountId: new Types.ObjectId(id),
@@ -423,7 +450,7 @@ export class BankAccountService {
 
     return xviFcSuccess(
       'Bank account decision recorded.',
-      buildSafeBankAccountResponse(updated!, this.signProofFileUrl.bind(this)),
+      buildSafeBankAccountResponse(updated, this.signProofFileUrl.bind(this)),
     );
   }
 
