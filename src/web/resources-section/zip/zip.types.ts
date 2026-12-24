@@ -32,7 +32,7 @@ interface File {
   url: string;
 }
 
-interface DataSets {
+export interface DataSets {
   _id: string;
   state: string;
   ulbId: string;

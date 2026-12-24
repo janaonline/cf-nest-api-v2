@@ -57,3 +57,5 @@ export const OmUlbSchema = SchemaFactory.createForClass(OmUlb);
 OmUlbSchema.index({ state: 1, year: 1, installment: 1, ulbId: 1 }, { unique: true });
 OmUlbSchema.index({ claimLetter: 1 });
 OmUlbSchema.index({ om: 1 });
+// The public pages check whether a ULB's OM is generated.
+OmUlbSchema.index({ ulbId: 1, om: 1, year: 1 });
