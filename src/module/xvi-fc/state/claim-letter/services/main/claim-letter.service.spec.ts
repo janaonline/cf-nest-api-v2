@@ -629,8 +629,9 @@ describe('ClaimLetterService', () => {
 
       expect(data!.stateExemptionsUnderReview).toEqual(['State Finance Commission (SFC)']);
       // Completeness is judged on this State's letter questions (no ATR date while SFC is exempted).
-      const [, sfcExempted] = letterDetailsService.letterQuestionsFor.mock.calls[0] as [unknown, boolean];
+      const [, sfcExempted, letter] = letterDetailsService.letterQuestionsFor.mock.calls[0] as unknown[];
       expect(sfcExempted).toBe(true);
+      expect(letter).toMatchObject({ installment: 1, currentFormStatus: 2 });
     });
 
     it('counts the draft ULBs that rely on an exemption under MoHUA review, and skips it once submitted', async () => {

@@ -151,9 +151,14 @@ two can never disagree; the frontend renders the backend's text verbatim.
 
 Stored as `letterDetails` on the batch. Fields, labels, validations and required flags all come from
 formjson 26 (`meta.letterDetailKeys`, a flat list): only the fields the OM needs are required (row A
-b and c, row B ATR date; the ATR date is left out while the State's SFC exemption counts, see
+a, b and c, row B ATR date; the ATR date is left out while the State's SFC exemption counts, see
 `letterQuestionsFor`), and optional fields keep their length / format rules when filled. The
 portal edits them inline in the preview, where each slot run carries its key in `field`.
+
+- Row A a) is the installment and year of the State's last claim (`gtcInstallment`, `gtcYear`, TS-1626). Only an
+  installment 1 draft, or a letter that already holds them, asks (`asksGtcLastClaim`). A letter submitted without them
+  keeps the fixed text (`previousInstallmentLabel`) and stays complete, in its later OM too. So does every letter while
+  the two keys are not in formjson 26; add them only after this code is live, since older code requires them with no box.
 
 - A save takes any subset of keys: `DynamicFormValidationService` in draft mode, plus type, option and
   strict-date checks. `evaluate` and `assertComplete` run final-mode validation for Download and
