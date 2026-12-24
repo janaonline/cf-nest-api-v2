@@ -15,6 +15,9 @@ export type SafeUser = Omit<User, 'password' | 'refreshTokenHash' | 'otpHash'>;
       delete ret['password'];
       delete ret['refreshTokenHash'];
       delete ret['otpHash'];
+      // Half of a CoP "Complete your profile" link; never sent back in a response.
+      const profile = ret['practitionerProfile'] as Record<string, unknown> | undefined;
+      if (profile) delete profile['profileLinkNonce'];
       return ret;
     },
   },
@@ -235,4 +238,11 @@ UserSchema.index(
     partialFilterExpression: { role: Role.PRACTITIONER, isDeleted: false },
     name: 'practitioner_email_unique',
   },
+);
+
+// The CoP one-hour job (web/cop-registration) looks for practitioners still at Step 1 whose
+// "Complete your profile" email has not gone out. Partial: only practitioner docs are indexed.
+UserSchema.index(
+  { 'practitionerProfile.stage': 1, 'practitionerProfile.registeredAt': 1 },
+  { partialFilterExpression: { role: Role.PRACTITIONER }, name: 'practitioner_stage_registered' },
 );

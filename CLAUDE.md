@@ -314,11 +314,30 @@ src/
 │                        # every create/update/remove that touches that field
 ├── web/
 │   ├── resources-section/ # Resource downloads + async ZIP generation
-│   └── cop-registration/  # Public Community of Practitioners registration (no sign-in). POST cop-registration saves
-│                          # one `users` doc (role PRACTITIONER, status PENDING, an unusable random password) with the
-│                          # form answers + consent text version/time in its `practitionerProfile` sub-document
-│                          # (schemas/user/practitioner-profile.schema.ts; absent on other users; no separate
-│                          # collection). Mobile + email must each have passed the
+│   └── cop-registration/  # Public Community of Practitioners registration (no sign-in), in two steps (TS-1625).
+│                          # Step 1, POST cop-registration: every valid answer set is accepted; there is no experience
+│                          # check (0 years is fine, the years are only saved for MoHUA). It creates one `users` doc (role
+│                          # PRACTITIONER, status `NA` = not in MoHUA's queue yet, an unusable random password) with the
+│                          # answers, both consents ({accepted, version, at} each) and `stage: REGISTERED` in its
+│                          # `practitionerProfile` sub-document (schemas/user/practitioner-profile.schema.ts); response
+│                          # { email, name, profileToken }. A contact of a practitioner still at Step 1 gets 409
+│                          # COP_PROFILE_INCOMPLETE instead (the page offers POST .../profile/resend-link: both OTP tokens,
+│                          # read-only; 60 s cooldown; issues a new link). City must be one of GET .../cities?stateId=
+│                          # (the State's active ULB names cleaned into city names, or a typed list for a UT with no
+│                          # ULBs; cop-cities.service.ts, Redis 1 h). The profile link (cop-profile-link.util.ts) is
+│                          # `<userId>.<nonce>.<HMAC(JWT_SECRET)>`; only the nonce is stored, a new nonce kills older
+│                          # links, it expires after 30 days or when Step 2 is saved, and the page reads it from the URL
+│                          # fragment (#profile=). Email 2 ("Complete your profile") goes out once, via an atomic claim
+│                          # on `profileLinkEmailSentAt`: on "Do this later" (POST .../profile/link) or from the 5-minute
+│                          # job (cop-profile-link.cron.ts) an hour after Step 1; never if Step 2 came first. Step 2,
+│                          # GET .../profile?token= (greeting) then POST .../profile (multipart: `data` = JSON, optional
+│                          # `cv` PDF ≤ 5 MB, checked by its %PDF- bytes, stored privately in S3): work blocks STATE_1
+│                          # (required), STATE_2/STATE_3 (one State each) and OTHERS (several), each optional block
+│                          # checked only when partly filled; ULBs (GET .../ulbs?stateIds=) must belong to the block's
+│                          # States. Saving sets status PENDING (MoHUA's queue), `stage: SUBMITTED` and sends email 3.
+│                          # The 2 emails are `EmailTemplate` rows (cop-complete-profile / cop-application-received;
+│                          # numbered 2 and 3 after the shared email doc) seeded on boot if missing, editable without a deploy, sent from
+│                          # COP_EMAIL_FROM (default outreach@cityfinance.in) via the email queue's `from`. Mobile + email must each have passed the
 │                          # existing OTP flow (auth/sendOtp purpose mobile-verify / email-verify, then
 │                          # auth/verifyMobileOtp / auth/verifyEmailOtp). A pass returns a random one-time
 │                          # `verificationToken`, also stored as the value of `otp:verified:{purpose}:{id}`
@@ -351,7 +370,7 @@ src/
 │                          # always returns loginFlow OTP for it (it has no usable password). GET .../options serves the option lists, the State list
 │                          # (UTs included) and the field limits; POST .../check-availability answers only for contacts
 │                          # sent with their verificationToken (no probing other people's contacts) and does not use up
-│                          # the pass. "Other" qualification requires `qualificationOther`. MoHUA review is not built yet
+│                          # the pass. MoHUA review ("Selected" / "Not selected") is not built yet
 ├── common/              # Global filter (HttpExceptionFilter), interceptor (ResponseTransformInterceptor)
 ├── core/                # Redis, S3, SES, email queue, nodemailer
 ├── schemas/             # All Mongoose schemas (38 total, incl. schemas/xvi-fc/ for the xvi-fc module)
@@ -384,7 +403,8 @@ When defining models that belong to the digitization DB, use `MongooseModule.for
 6. OTP login: `OtpService` generates + sends OTP, stored in Redis with `OTP_TTL_SECONDS` TTL. A successful OTP login
    sets `status: 'APPROVED'` (approving a PENDING user) for every role **except** `PRACTITIONER`: for a practitioner
    not yet APPROVED by MoHUA, `sendOtp` (login and forgot-password) refuses with 403 "Your registration is waiting for
-   MoHUA's review." / "Your registration was not approved." (no reason) and sends nothing — a silent reply would hide
+   MoHUA's review." / "Your registration was not approved." (no reason) / for status `NA` (Step 2 not done) "Your
+   registration is not complete. Use the link we emailed you to complete your profile." and sends nothing — a silent reply would hide
    nothing, as the public `auth/check-user` already returns every account's status — `verifyOtp` and
    `forgotPasswordReset` refuse it too, and OTP login never changes a practitioner's status
 7. XVI-FC grant-cycle eligibility gate: for `Role.ULB` users logging in with `dto.type` of `16thFC`/`XVIFC`, `LoginService.login()` checks `UlbEligibilityService.isUlbEligibleForGrantCycle(ulb, 'XVIFC')` — checked only _after_ credentials are confirmed valid (never before, to avoid leaking a ULB's eligibility to an unauthenticated caller) — and rejects with `ForbiddenException` before issuing tokens if the ULB's type is excluded (e.g. Cantonment Board). `GET /auth/me` also exposes a live `isEligibleForXviFc` flag for already-authenticated sessions. `OtpService.verifyOtp()` deliberately does **not** carry this gate — it's a shared endpoint used by every grant cycle (15th FC, Ranking, etc.), and neither `VerifyOtpDto` nor the Redis OTP record carry a `type`/grant-cycle field to scope a check on the way `dto.type` lets `login()` do; a Cantonment-Board ULB that authenticates via this path is still blocked at the XVI-FC write-path guards (`assertUlbEligibleForGrantCycle`) and the frontend's `/xvifc/**` route guard (which re-derives eligibility live via `/auth/me`, independent of how the token was issued).
@@ -478,6 +498,7 @@ Required variables (see `.env` for dev defaults):
 | `OTP_VERIFIED_TTL_SECONDS`                                 | Optional (default 1800). How long a passed `mobile-verify` / `email-verify` OTP stays usable by a form submit (web/cop-registration)                                                                                                                                                                     |
 | `OTP_DAILY_CAP`                                            | Optional (default 10). Most `mobile-verify` / `email-verify` OTPs one caller IP can have sent to one contact in 24 hours (they go to contacts with no account)                                                                                                                                           |
 | `OTP_DAILY_CONTACT_CAP`                                    | Optional (default 30). Most `mobile-verify` / `email-verify` OTPs one contact can receive in 24 hours from all callers together (limits flooding one inbox or number from many IPs)                                                                                                                      |
+| `COP_EMAIL_FROM`                                           | Optional (default `outreach@cityfinance.in`). Sender of the 2 Community of Practitioners emails (web/cop-registration);  must be an allowed sender on the SMTP account                                                                                                                                    |
 | `OTP_FORCE_REAL_DELIVERY`                                  | Set `true` in dev/staging to send real OTPs (random code + actual SMS/email) without flipping `NODE_ENV`                                                                                                                                                                                                 |
 | `CLIENT_URL` / `WHITELISTED_DOMAINS`                       | CORS origins                                                                                                                                                                                                                                                                                             |
 | `BANK_ACCOUNT_ENCRYPTION_KEY` / `BANK_ACCOUNT_HASH_SECRET` | `xvi-fc` ULB bank-account encryption/hashing (`module/xvi-fc/ulb/bank-account`)                                                                                                                                                                                                                          |

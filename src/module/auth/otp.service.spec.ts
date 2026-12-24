@@ -808,6 +808,8 @@ describe('OtpService', () => {
       ['PENDING', 'forgot-password', "Your registration is waiting for MoHUA's review."],
       ['REJECTED', 'login', 'Your registration was not approved.'],
       ['REJECTED', 'forgot-password', 'Your registration was not approved.'],
+      ['NA', 'login', 'Your registration is not complete.'],
+      ['NA', 'forgot-password', 'Your registration is not complete.'],
     ])(
       'refuses a %s practitioner a %s OTP with a clear message, no reason, and sends nothing',
       async (status, purpose, message) => {
@@ -857,6 +859,17 @@ describe('OtpService', () => {
         'Waiting for admin action on request.',
       );
       expect(mockUsersRepository.updateProfile).not.toHaveBeenCalled();
+      expect(mockAuthService.generateTokens).not.toHaveBeenCalled();
+    });
+
+    it('refuses OTP login to a practitioner who has not completed Step 2, pointing to the emailed link', async () => {
+      mockRedisService.get.mockImplementation(stateGet);
+      mockUsersRepository.findByIdentifier.mockResolvedValue(practitioner('NA'));
+      (bcrypt.compare as jest.Mock).mockResolvedValue(true);
+
+      await expect(service.verifyOtp({ identifier: 'test@example.com', otp: '1111' }, mockRes)).rejects.toThrow(
+        'Use the link we emailed you to complete your profile.',
+      );
       expect(mockAuthService.generateTokens).not.toHaveBeenCalled();
     });
 
