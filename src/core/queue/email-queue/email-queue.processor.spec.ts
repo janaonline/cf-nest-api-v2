@@ -54,6 +54,7 @@ describe('EmailQueueProcessor', () => {
         undefined,
         undefined,
         undefined,
+        undefined,
       );
       expect(mockNodeMailerService.sendEmailWithTemplate).not.toHaveBeenCalled();
     });
@@ -79,6 +80,31 @@ describe('EmailQueueProcessor', () => {
         undefined,
         'mridhula.raghavan@janaagraha.org',
         '16fc.grant@cityfinance.in',
+        undefined,
+      );
+    });
+
+    it('sends from the sender set on the job, when there is one', async () => {
+      const job = {
+        id: 'job-from',
+        data: {
+          to: 'test@example.com',
+          subject: 'Test Subject',
+          html: '<p>Hello</p>',
+          from: 'outreach@cityfinance.in',
+        } as EmailJob,
+      } as Job<EmailJob>;
+
+      await processor.process(job);
+
+      expect(mockNodeMailerService.sendHtml).toHaveBeenCalledWith(
+        'test@example.com',
+        'Test Subject',
+        '<p>Hello</p>',
+        undefined,
+        undefined,
+        undefined,
+        'outreach@cityfinance.in',
       );
     });
 
@@ -146,6 +172,7 @@ describe('EmailQueueProcessor', () => {
         'test@example.com',
         'Both Provided',
         '<p>Wins</p>',
+        undefined,
         undefined,
         undefined,
         undefined,

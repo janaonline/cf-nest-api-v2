@@ -88,13 +88,7 @@ export class OtpService {
     // reason why. (The public auth/check-user already returns every account's status, so a silent reply
     // would hide nothing and only leave the person waiting for an OTP.) No rejection reason: the caller
     // has not proven they own the account.
-    if (!this.practitionerMayLogIn(user)) {
-      throw new ForbiddenException(
-        user.status === 'REJECTED'
-          ? 'Your registration was not approved.'
-          : "Your registration is waiting for MoHUA's review.",
-      );
-    }
+    if (!this.practitionerMayLogIn(user)) throw new ForbiddenException(this.practitionerRefusal(user));
 
     await this.assertNotLocked(purpose, id);
     await this.assertCooldownClear(purpose, id);
@@ -483,7 +477,20 @@ export class OtpService {
     if (user.status === 'REJECTED') {
       throw new ForbiddenException(`Your request has been rejected. Reason: ${user.rejectReason ?? ''}`);
     }
-    throw new ForbiddenException('Waiting for admin action on request.');
+    throw new ForbiddenException(
+      user.status === 'NA' ? this.practitionerRefusal(user) : 'Waiting for admin action on request.',
+    );
+  }
+
+  /**
+   * Why a practitioner MoHUA has not approved cannot sign in, without the rejection reason (the caller of
+   * sendOtp has not proven they own the account). NA = Step 1 done, Step 2 not yet (CoP registration).
+   */
+  private practitionerRefusal(user: { status?: string }): string {
+    if (user.status === 'REJECTED') return 'Your registration was not approved.';
+    if (user.status === 'NA')
+      return 'Your registration is not complete. Use the link we emailed you to complete your profile.';
+    return "Your registration is waiting for MoHUA's review.";
   }
 
   // ─── Redis state helpers ────────────────────────────────────────────────────
