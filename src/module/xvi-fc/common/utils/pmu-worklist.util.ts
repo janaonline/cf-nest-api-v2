@@ -151,8 +151,10 @@ export async function buildPmuWorklistRows<TFormDoc>(
   }
 
   const total = rows.length;
-  const page = params.page ?? PMU_WORKLIST_PAGINATION_DEFAULT_PAGE;
   const limit = params.limit ?? PMU_WORKLIST_PAGINATION_DEFAULT_LIMIT;
+  // The list can have shrunk since the caller last saw it (a form approved while filtered by status): show its last page.
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+  const page = Math.min(params.page ?? PMU_WORKLIST_PAGINATION_DEFAULT_PAGE, totalPages);
   const skip = (page - 1) * limit;
 
   return { rows: rows.slice(skip, skip + limit), summary, page, limit, total };
