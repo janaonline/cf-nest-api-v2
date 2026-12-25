@@ -1,91 +1,283 @@
 import { ForbiddenException } from '@nestjs/common';
 import { getConnectionToken } from '@nestjs/mongoose';
 import { Test, TestingModule } from '@nestjs/testing';
+import { Workbook } from 'exceljs';
 import { Types } from 'mongoose';
 import type { AuthUser } from '../../auth/auth-user.interface';
+import { PROPERTY_TAX_SHEET_NAME } from './property-tax-report.excel';
 import { PropertyTaxReportService } from './property-tax-report.service';
 
 type Query = Record<string, unknown>;
 
-/**
- * Stand-in for the raw Mongo connection: db.collection(name).find(query, options).toArray()
- * returns the rows given for that collection and records every query, so tests can check
- * exactly which states/ULBs the service asked for.
- */
-const makeDb = (rows: Record<string, unknown[]>) => {
+const same = (a: unknown, b: unknown) => String(a) === String(b);
+
+/** Enough of Mongo's matching for the service's queries: equality, $in, $nin and $ne on top-level fields. */
+function matches(doc: Record<string, unknown>, query: Query): boolean {
+  return Object.entries(query).every(([field, cond]) => {
+    const value = doc[field];
+    if (cond && typeof cond === 'object' && !(cond instanceof Types.ObjectId) && !Array.isArray(cond)) {
+      const c = cond as Record<string, unknown>;
+      if ('$in' in c && !(c['$in'] as unknown[]).some((v) => same(v, value))) return false;
+      if ('$nin' in c && (c['$nin'] as unknown[]).some((v) => same(v, value))) return false;
+      if ('$ne' in c && same(c['$ne'], value) && value !== undefined) return false;
+      return true;
+    }
+    return same(cond, value);
+  });
+}
+
+/** Stand-in for the raw Mongo connection that filters the given rows and records every query. */
+const makeDb = (rows: Record<string, Record<string, unknown>[]>) => {
   const queries: { collection: string; query: Query }[] = [];
   const db = {
     collection: jest.fn((name: string) => ({
       find: jest.fn((query: Query) => {
         queries.push({ collection: name, query });
-        return { toArray: () => Promise.resolve(rows[name] ?? []) };
+        return { toArray: () => Promise.resolve((rows[name] ?? []).filter((d) => matches(d, query))) };
       }),
     })),
   };
   return { db, queries };
 };
 
-const ownStateId = new Types.ObjectId();
-const user = (role: string, state: Types.ObjectId | null = ownStateId): AuthUser => ({
+const ap = new Types.ObjectId();
+const kerala = new Types.ObjectId();
+const delhi = new Types.ObjectId();
+const ndmc = new Types.ObjectId();
+const rajam = new Types.ObjectId();
+const tuni = new Types.ObjectId();
+const kochi = new Types.ObjectId();
+const year2324 = new Types.ObjectId();
+const year2425 = new Types.ObjectId();
+const formA = new Types.ObjectId();
+const formB = new Types.ObjectId();
+const formDraft = new Types.ObjectId();
+const formApproved = new Types.ObjectId();
+const formReturned = new Types.ObjectId();
+const CRORE = 1_00_00_000;
+
+const fixture = (): Record<string, Record<string, unknown>[]> => ({
+  states: [
+    { _id: ap, name: 'Andhra Pradesh' },
+    { _id: kerala, name: 'Kerala' },
+    // A union territory: part of the report like any state.
+    { _id: delhi, name: 'The Government of NCT of Delhi', isUT: true },
+  ],
+  ulbs: [
+    { _id: rajam, name: 'Rajam Municipality', state: ap, lgdCode: '802940', isActive: true },
+    { _id: tuni, name: 'Tuni Municipality', state: ap, lgdCode: null, isActive: true },
+    { _id: kochi, name: 'Kochi Municipal Corporation', state: kerala, lgdCode: 801234, isActive: true },
+    { _id: ndmc, name: 'New Delhi Municipal Council', state: delhi, lgdCode: '800442', isActive: true },
+  ],
+  years: [
+    { _id: year2324, year: '2023-24' },
+    { _id: year2425, year: '2024-25' },
+  ],
+  datacollections: [
+    // API: Property Tax + Water Tax + Sewerage Tax.
+    {
+      ulbId: rajam,
+      yearCode: '2024-25',
+      isActive: true,
+      status: 'ACTIVE',
+      lineItems: { '11001': 2 * CRORE, '11002': CRORE, '11003': null },
+    },
+    // All three zero: no data, so the next source is used.
+    {
+      ulbId: tuni,
+      yearCode: '2024-25',
+      isActive: true,
+      status: 'ACTIVE',
+      lineItems: { '11001': 0, '11002': 0, '11003': 0 },
+    },
+  ],
+  propertytaxopmappers: [
+    // 1.18 in lakhs; form A (under review by MoHUA) is newer than form B, so its value wins.
+    { ulb: tuni, year: year2425, value: '250', ptoId: formA, type: 'cuCollectIncludingCess', displayPriority: '1.18' },
+    { ulb: tuni, year: year2425, value: '999', ptoId: formB, type: 'cuCollectIncludingCess', displayPriority: '1.18' },
+    // A draft form is ignored.
+    {
+      ulb: kochi,
+      year: year2324,
+      value: '700',
+      ptoId: formDraft,
+      type: 'cuCollectIncludingCess',
+      displayPriority: '1.18',
+    },
+    // NDMC 2024-25: the approved form (status 6) counts; the newer form in another status (3) does not.
+    {
+      ulb: ndmc,
+      year: year2425,
+      value: '100',
+      ptoId: formApproved,
+      type: 'cuCollectIncludingCess',
+      displayPriority: '1.18',
+    },
+    {
+      ulb: ndmc,
+      year: year2425,
+      value: '555',
+      ptoId: formReturned,
+      type: 'cuCollectIncludingCess',
+      displayPriority: '1.18',
+    },
+  ],
+  propertytaxops: [
+    { _id: formA, currentFormStatus: 4, isDraft: false, modifiedAt: new Date('2025-02-01') },
+    { _id: formB, currentFormStatus: 4, isDraft: false, modifiedAt: new Date('2024-02-01') },
+    { _id: formDraft, currentFormStatus: 4, isDraft: true, modifiedAt: new Date('2025-02-01') },
+    { _id: formApproved, currentFormStatus: 6, isDraft: false, modifiedAt: new Date('2024-02-01') },
+    { _id: formReturned, currentFormStatus: 3, isDraft: false, modifiedAt: new Date('2025-02-01') },
+  ],
+  ledgerlogs: [
+    { ulb_id: rajam, year: '2023-24', lineItems: { '11001': 3 * CRORE, '11002': null, '11003': CRORE } },
+    { ulb_id: kochi, year: '2023-24', lineItems: { '11001': 5 * CRORE } },
+    { ulb_id: ndmc, year: '2023-24', lineItems: { '11001': 9 * CRORE } },
+  ],
+});
+
+const user = (role: string, state: Types.ObjectId | null = ap): AuthUser => ({
   _id: new Types.ObjectId().toString(),
   role,
   scope: null,
   accessLevel: null,
   state,
 });
-const noFilters = { states: [], cities: [], years: [] };
+const twoYears = { states: [], cities: [], years: ['2023-24', '2024-25'] };
 
-describe('PropertyTaxReportService — state scoping', () => {
-  const build = async (rows: Record<string, unknown[]> = {}) => {
+describe('PropertyTaxReportService', () => {
+  const build = async (rows = fixture()) => {
     const { db, queries } = makeDb(rows);
     const module: TestingModule = await Test.createTestingModule({
       providers: [PropertyTaxReportService, { provide: getConnectionToken(), useValue: db }],
     }).compile();
     return { service: module.get(PropertyTaxReportService), queries };
   };
-  const statesQuery = (queries: { collection: string; query: Query }[]) =>
-    queries.find((q) => q.collection === 'states')?.query;
 
-  it.each(['STATE', 'XVIFC_STATE'])(
-    'limits a %s user to their own state, ignoring the State filter they send',
-    async (role) => {
-      const { service, queries } = await build();
-      await service.buildReport({ ...noFilters, states: ['Kerala', 'Some Other State'] }, user(role));
+  it('adds 11001 + 11002 + 11003 and takes each ULB/year from the first source that has it', async () => {
+    const { service } = await build();
+    const page = await service.ulbs({ ...twoYears, state: 'Andhra Pradesh' }, user('MoHUA'));
 
-      expect(statesQuery(queries)).toEqual({ isActive: { $ne: false }, _id: ownStateId });
-      expect(statesQuery(queries)).not.toHaveProperty('name');
-    },
-  );
+    expect(page.total).toBe(2);
+    // Highest 2024-25 collection first: Rajam 3 Cr (API: 2 + 1), then Tuni 2.5 Cr (form: 250 lakh).
+    expect(page.rows).toEqual([
+      {
+        id: rajam.toString(),
+        lgdCode: '802940',
+        name: 'Rajam Municipality',
+        values: [4, 3],
+        sources: ['Real-Time API', 'Annual Financial Statement'],
+      },
+      {
+        id: tuni.toString(),
+        lgdCode: '',
+        name: 'Tuni Municipality',
+        values: [null, 2.5],
+        sources: ['XVFC Property Tax Form'],
+      },
+    ]);
+  });
 
-  it('only reads ULBs of the user’s own state', async () => {
-    const { service, queries } = await build({ states: [{ _id: ownStateId, name: 'Andhra Pradesh' }] });
-    await service.buildReport({ ...noFilters, states: ['Kerala'] }, user('STATE'));
+  it('totals each state and the whole selection per year, leaving years with no data as null', async () => {
+    const { service } = await build();
+    const summary = await service.summary(twoYears, user('MoHUA'));
 
-    const ulbQuery = queries.find((q) => q.collection === 'ulbs')?.query;
-    expect(ulbQuery).toEqual(expect.objectContaining({ state: { $in: [ownStateId] } }));
+    expect(summary.years).toEqual(['2023-24', '2024-25']);
+    expect(summary.states).toEqual([
+      { name: 'Andhra Pradesh', ulbCount: 2, values: [4, 5.5] },
+      { name: 'Kerala', ulbCount: 1, values: [5, null] },
+      { name: 'The Government of NCT of Delhi', ulbCount: 1, values: [9, 1] },
+    ]);
+    expect(summary.total).toEqual({ ulbCount: 4, values: [18, 6.5] });
+  });
+
+  it('includes union territories alongside the states', async () => {
+    const { service } = await build();
+    const summary = await service.summary(twoYears, user('MoHUA'));
+    expect(summary.states.map((s) => s.name)).toEqual(['Andhra Pradesh', 'Kerala', 'The Government of NCT of Delhi']);
+    const options = await service.filterOptions(user('MoHUA'));
+    expect(options.states.map((s) => s.name)).toContain('The Government of NCT of Delhi');
+  });
+
+  it('applies the State and City filters', async () => {
+    const { service } = await build();
+    const summary = await service.summary({ ...twoYears, cities: ['tuni municipality'] }, user('MoHUA'));
+    expect(summary.states).toEqual([{ name: 'Andhra Pradesh', ulbCount: 1, values: [null, 2.5] }]);
+  });
+
+  it('pages a state’s ULBs', async () => {
+    const { service } = await build();
+    const page = await service.ulbs({ ...twoYears, state: 'Andhra Pradesh', offset: 1, limit: 1 }, user('MoHUA'));
+    expect(page.total).toBe(2);
+    expect(page.rows.map((r) => r.name)).toEqual(['Tuni Municipality']);
+  });
+
+  it('ranks ULBs by the latest selected year that has data for the state', async () => {
+    const { service } = await build();
+    // 2025-26 has no data anywhere, so Andhra Pradesh is ranked by 2024-25 and Kerala by 2023-24.
+    const years = ['2023-24', '2024-25', '2025-26'];
+    const ap = await service.ulbs({ ...twoYears, years, state: 'Andhra Pradesh' }, user('MoHUA'));
+    expect(ap.sortYear).toBe('2024-25');
+    expect(ap.rows.map((r) => r.name)).toEqual(['Rajam Municipality', 'Tuni Municipality']);
+
+    const kerala = await service.ulbs({ ...twoYears, years, state: 'Kerala' }, user('MoHUA'));
+    expect(kerala.sortYear).toBe('2023-24');
+
+    const none = await service.ulbs({ ...twoYears, years: ['2025-26'], state: 'Andhra Pradesh' }, user('MoHUA'));
+    expect(none.sortYear).toBeNull();
+    expect(none.rows.map((r) => r.name)).toEqual(['Rajam Municipality', 'Tuni Municipality']);
+  });
+
+  it.each(['STATE', 'XVIFC_STATE'])('limits a %s user to their own state, whatever they ask for', async (role) => {
+    const { service, queries } = await build();
+    const summary = await service.summary({ ...twoYears, states: ['Kerala'] }, user(role));
+
+    expect(queries.find((q) => q.collection === 'states')?.query).toEqual({ isActive: { $ne: false }, _id: ap });
+    expect(summary.states).toEqual([]);
+    expect((await service.summary(twoYears, user(role))).states.map((s) => s.name)).toEqual(['Andhra Pradesh']);
   });
 
   it('refuses a State user whose profile has no state, before reading any data', async () => {
     const { service, queries } = await build();
-    await expect(service.buildReport(noFilters, user('STATE', null))).rejects.toThrow(ForbiddenException);
+    await expect(service.summary(twoYears, user('STATE', null))).rejects.toThrow(ForbiddenException);
     expect(queries).toEqual([]);
   });
 
-  it('lets a MoHUA user choose states by name', async () => {
+  it('reads the sources once per scope and reuses them for a while', async () => {
     const { service, queries } = await build();
-    await service.buildReport({ ...noFilters, states: [' Kerala '] }, user('MoHUA'));
-    expect(statesQuery(queries)).toEqual({ isActive: { $ne: false }, name: { $in: ['Kerala'] } });
+    await service.summary(twoYears, user('MoHUA'));
+    await service.filterOptions(user('MoHUA'));
+    await service.ulbs({ ...twoYears, state: 'Kerala' }, user('MoHUA'));
+    await service.summary(twoYears, user('STATE'));
+
+    expect(queries.filter((q) => q.collection === 'ledgerlogs')).toHaveLength(2);
   });
 
-  it('applies the same scoping to the filter options, cached separately per state', async () => {
-    const { service, queries } = await build();
-    const otherStateId = new Types.ObjectId();
+  it('offers only states and ULBs that have data', async () => {
+    const rows = fixture();
+    rows['ledgerlogs'] = [];
+    const { service } = await build(rows);
+    const options = await service.filterOptions(user('MoHUA'));
+    // Kerala's only value was in the ledger; Delhi still has its approved form.
+    expect(options.states).toEqual([
+      { name: 'Andhra Pradesh', cities: ['Rajam Municipality', 'Tuni Municipality'] },
+      { name: 'The Government of NCT of Delhi', cities: ['New Delhi Municipal Council'] },
+    ]);
+    expect(options.years[0]).toBe('2017-18');
+  });
 
-    await service.filterOptions(user('STATE'));
-    await service.filterOptions(user('STATE', otherStateId));
-    await service.filterOptions(user('STATE')); // served from the cache
+  it('downloads the selection as the template workbook', async () => {
+    const { service } = await build();
+    const buffer = await service.buildReport(twoYears, user('MoHUA'));
+    const workbook = new Workbook();
+    await workbook.xlsx.load(buffer as never);
+    const sheet = workbook.getWorksheet(PROPERTY_TAX_SHEET_NAME)!;
 
-    const stateIds = queries.filter((q) => q.collection === 'states').map((q) => String(q.query['_id']));
-    expect(stateIds).toEqual([ownStateId.toString(), otherStateId.toString()]);
+    expect(sheet.getCell('A4').value).toBe('- All -');
+    expect(sheet.getCell('E4').value).toBe('2023-24, 2024-25');
+    const ulbNames = [8, 9, 10].map((r) => sheet.getCell(r, 4).value);
+    expect(ulbNames).toEqual(['Rajam Municipality', 'Tuni Municipality', 'Kochi Municipal Corporation']);
+    expect(sheet.getCell(9, 5).value).toBe('N/A');
+    expect(sheet.getCell(10, 3).value).toBe(801234);
   });
 });
