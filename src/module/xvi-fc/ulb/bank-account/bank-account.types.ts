@@ -45,6 +45,7 @@ export interface XviFcBankAccountRecord {
   designYear: Types.ObjectId;
   state: Types.ObjectId;
   ifscCode: string;
+  ifscVerified?: boolean;
   bankDetails: Record<string, unknown>;
   accountNumberEncrypted: string;
   accountNumberHash: string;
@@ -71,6 +72,8 @@ export interface XviFcBankAccountResponse {
   agencyName: string;
   slsCode: string;
   ifscCode: string;
+  /** False when the IFSC was not in Razorpay's list and the bank details were typed by the ULB. */
+  ifscVerified: boolean;
   bankDetails: XviFcBankDetails;
   accountNumberMasked: string;
   accountNumberLast4: string;
