@@ -803,6 +803,29 @@ describe('BankAccountService scope enforcement', () => {
     expect(bankAccountModel.findOneAndUpdate).not.toHaveBeenCalled();
   });
 
+  it('POST refuses when a concurrent submit put the form under review between the check and the write', async () => {
+    bankAccountModel.findOne
+      .mockReturnValueOnce(q(null)) // the status check before the write
+      .mockReturnValueOnce(q({ currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_STATE })); // after the write is refused
+    bankAccountModel.findOneAndUpdate.mockImplementation(() => ({
+      lean: jest.fn().mockReturnThis(),
+      exec: jest.fn().mockRejectedValue(Object.assign(new Error('E11000 duplicate key'), { code: 11000 })),
+    }));
+    const user = makeUser({ role: UserRole.ULB, scope: Scope.ULB, accessLevel: AccessLevel.ADMIN, ulb: ulbId });
+
+    await expect(service.submitBankAccount(makeSubmitDto(), user)).rejects.toThrow('cannot be submitted while its status');
+  });
+
+  it('POST still succeeds when only the SUBMITTED log write fails, since the form is saved', async () => {
+    bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) => q({ _id: new Types.ObjectId(), ...update.$set }));
+    formLogModel.create.mockRejectedValue(new Error('log store down'));
+    const user = makeUser({ role: UserRole.ULB, scope: Scope.ULB, accessLevel: AccessLevel.ADMIN, ulb: ulbId });
+
+    const res = await service.submitBankAccount(makeSubmitDto(), user);
+
+    expect(res.success).toBe(true);
+  });
+
   describe('STATE decision - IFSC not verified and changed forms (TS-1537)', () => {
     const admin = () => makeUser({ role: UserRole.ADMIN, scope: Scope.ADMIN, accessLevel: AccessLevel.ADMIN });
     const underReview = (overrides: Record<string, unknown> = {}) => ({
@@ -959,6 +982,21 @@ describe('BankAccountService scope enforcement', () => {
     expect(filter).toEqual({
       ulb: new Types.ObjectId(dto.ulbId),
       designYear: new Types.ObjectId(dto.designYearId),
+      // Only a form the ULB may still submit is replaced (TS-1537).
+      $or: [
+        {
+          currentFormStatus: {
+            $in: [
+              FORM_STATUS.NOT_STARTED,
+              FORM_STATUS.IN_PROGRESS,
+              FORM_STATUS.RETURNED_BY_STATE,
+              FORM_STATUS.RETURNED_BY_MOHUA,
+              FORM_STATUS.RETURNED_BY_SO,
+            ],
+          },
+        },
+        { currentFormStatus: null },
+      ],
     });
     expect(options).toMatchObject({ upsert: true, new: true, runValidators: true });
   });
