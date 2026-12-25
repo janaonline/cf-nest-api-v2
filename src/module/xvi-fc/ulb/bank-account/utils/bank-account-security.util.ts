@@ -109,6 +109,7 @@ export function buildSafeBankAccountResponse(
     agencyName: (source.agencyName as string | undefined) ?? '',
     slsCode: (source.slsCode as string | undefined) ?? '',
     ifscCode: (source.ifscCode as string | undefined) ?? '',
+    ifscVerified: source.ifscVerified !== false,
     bankDetails: normalizeBankDetails(source.bankDetails),
     accountNumberMasked: (source.accountNumberMasked as string | undefined) ?? '',
     accountNumberLast4: (source.accountNumberLast4 as string | undefined) ?? '',
