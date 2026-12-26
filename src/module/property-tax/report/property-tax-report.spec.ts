@@ -3,7 +3,9 @@ import { Types } from 'mongoose';
 import { PROPERTY_TAX_REPORT_YEARS } from './property-tax-report.constants';
 import { buildPropertyTaxWorkbook, PROPERTY_TAX_SHEET_NAME } from './property-tax-report.excel';
 import {
+  citiesLabel,
   mergeSources,
+  rankingYear,
   ReportCity,
   ReportMatrix,
   resolveYears,
@@ -137,6 +139,37 @@ describe('Property Tax report', () => {
     });
   });
 
+  describe('rankingYear', () => {
+    const row = (values: (number | null)[]) =>
+      ({
+        city: { _id: new Types.ObjectId(), name: 'x', stateName: 'S', lgdCode: '' },
+        values,
+        sourceIndexes: [],
+      }) as never;
+
+    it('ranks by the year with figures for the most ULBs, not a sparse latest year', () => {
+      // Like Telangana: only one ULB has 2026-27, every ULB has 2024-25.
+      const rows = [row([5, 6, 7]), row([1, 2, null]), row([3, 4, null])];
+      expect(rankingYear(rows, [0, 1, 2])).toBe(1);
+    });
+
+    it('takes the later year on a tie, and -1 when nothing has figures', () => {
+      expect(rankingYear([row([1, 2]), row([3, 4])], [0, 1])).toBe(1);
+      expect(rankingYear([row([null, null])], [0, 1])).toBe(-1);
+    });
+  });
+
+  describe('citiesLabel', () => {
+    const rows = ['Kochi', 'Adoor', 'Thrissur', 'Aluva'].map(
+      (name) => ({ city: { _id: new Types.ObjectId(), name, stateName: 'Kerala', lgdCode: '' } }) as never,
+    );
+    it('is empty without a City filter, else lists 1–3 names or "A, B (+ N more)"', () => {
+      expect(citiesLabel(rows, [])).toBe('');
+      expect(citiesLabel(rows.slice(0, 1), ['Kochi'])).toBe('Kochi');
+      expect(citiesLabel(rows, ['x'])).toBe('Adoor, Aluva (+ 2 more)');
+    });
+  });
+
   describe('buildPropertyTaxWorkbook', () => {
     const load = async (buffer: Buffer) => {
       const workbook = new Workbook();
@@ -162,7 +195,7 @@ describe('Property Tax report', () => {
             { stateName: 'Andhra Pradesh', lgdCode: '080123', name: 'Tuni', values: [1.23456, 2], sources: [] },
             {
               stateName: 'Chhattisgarh',
-              lgdCode: '802008',
+              lgdCode: '',
               name: 'Bhilai',
               values: [4.2, 4.9],
               sources: ['Annual Financial Statement'],
@@ -216,7 +249,15 @@ describe('Property Tax report', () => {
         'N/A',
         'Real-Time API',
       ]);
-      expect(sheet.getCell('E9').value).toBe(1.2346);
+      // Full precision, so Excel's 2-decimal display rounds like the Report page (49.18499 stays 49.18).
+      expect(sheet.getCell('E9').value).toBe(1.23456);
+      // No LGD code: the cell is empty, not empty text.
+      expect(sheet.getCell('C10').value).toBeNull();
+      // The logo never wraps, and columns A + B are wide enough for it on one line.
+      expect(sheet.getCell('A1').alignment.wrapText).toBeFalsy();
+      expect((sheet.getColumn(1).width ?? 0) + (sheet.getColumn(2).width ?? 0)).toBeGreaterThanOrEqual(30);
+      // Year columns have one fixed width, whatever the amounts.
+      expect([sheet.getColumn(5).width, sheet.getColumn(6).width]).toEqual([11, 11]);
       expect(sheet.getCell('G9').value).toBe('N/A');
       // An LGD code with a leading zero stays text, so the zero is kept.
       expect(sheet.getCell('C9').value).toBe('080123');
@@ -226,6 +267,22 @@ describe('Property Tax report', () => {
       expect(sheet.getCell('B10').value).toBe('Chhattisgarh');
       expect(sheet.getCell('E8').numFmt).toContain('#,##0.00');
       expect(sheet.views[0]).toEqual(expect.objectContaining({ state: 'frozen', ySplit: 7 }));
+    });
+
+    it('names the picked cities on a line under the states', async () => {
+      const workbook = await load(
+        await buildPropertyTaxWorkbook({
+          years: ['2024-25'],
+          statesLabel: 'Andhra Pradesh',
+          citiesLabel: 'Guntur Municipal Corporation',
+          downloadedOn: new Date(),
+          sources: PROPERTY_TAX_REPORT_SOURCES,
+          rows: [],
+        }),
+      );
+      expect(workbook.getWorksheet(PROPERTY_TAX_SHEET_NAME)!.getCell('A4').value).toBe(
+        'Andhra Pradesh\nULB: Guntur Municipal Corporation',
+      );
     });
 
     it('says so when nothing matches', async () => {
