@@ -1,6 +1,13 @@
 import { randomBytes } from 'crypto';
 import { InjectQueue } from '@nestjs/bullmq';
-import { BadRequestException, Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  NotFoundException,
+  OnModuleDestroy,
+  OnModuleInit,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Queue } from 'bullmq';
@@ -9,8 +16,9 @@ import * as XLSX from 'xlsx';
 import { AFS_DIGITIZATION_V3_QUEUE } from 'src/core/constants/queues';
 import { FileTokenService } from 'src/core/file-token/file-token.service';
 import { AfsExcelFile, AfsExcelFileDocument } from 'src/schemas/afs/afs-excel-file.schema';
+import { AfsStandardizedRef, AfsStandardizedRefDocument } from 'src/schemas/afs/afs-standardized-ref.schema';
 import { AfsMetric, AfsMetricDocument } from 'src/schemas/afs/afs-metrics.schema';
-import { DigitizationStatuses, DigitizationV3ErrorTypes, DigitizationV3Statuses } from 'src/schemas/afs/enums';
+import { AuditType, DigitizationStatuses, DigitizationV3ErrorTypes, DigitizationV3Statuses } from 'src/schemas/afs/enums';
 import { QueueStatus } from 'src/schemas/queue.schema';
 import { AnnualAccountData, AnnualAccountDataDocument } from 'src/schemas/annual-account-data.schema';
 import { State, StateDocument } from 'src/schemas/state.schema';
@@ -19,6 +27,7 @@ import { YearIdToLabel } from 'src/core/constants/years';
 import { DOC_TYPES } from '../constants/docTypes';
 import { DUPLICATE_SLOT_ORDER, DuplicateCheckPdf, findDuplicateSlots } from '../helpers/afs-duplicate.helper';
 import { AfsDigitizationV3QueryDto } from '../dto/afs-digitization-v3-query.dto';
+import { AfsStandardizationQueryDto } from '../dto/afs-standardization-query.dto';
 import { AfsXlFilesListDto } from '../dto/afs-xl-files-list.dto';
 import { buildPopulationMatch } from 'src/core/helpers/populationCategory.helper';
 import { getUlbsLookupPipeline } from '../queries/afs-excel-files.query';
@@ -57,6 +66,66 @@ interface UlbRow {
   /** Same file as an earlier slot (set by the annual-account duplicates backfill): not queued, follows that slot */
   isDuplicate: boolean;
   duplicateOfDocType?: string;
+}
+
+/** The statements standardization needs, in display order */
+const STANDARDIZATION_DOC_TYPES = ['bal_sheet', 'bal_sheet_schedules', 'inc_exp', 'inc_exp_schedules'] as const;
+
+/** The files of a standardization row that `getStandardizationFileUrl` can fetch */
+const STANDARDIZATION_FILE_KINDS = ['pdf', 'excel', 'afsPdf', 'afsExcel'] as const;
+
+/** Which files exist for one statement; the files themselves are fetched by id, not linked from the list */
+interface StandardizationDocument {
+  status: DigitizationV3Statuses;
+  isDuplicate: boolean;
+  digitizedAt: Date | null;
+  error: string | null;
+  /** The ULB's own PDF */
+  hasPdf: boolean;
+  /** The digitized Excel (only once digitized) */
+  hasExcel: boolean;
+  /** The PDF an admin uploaded for this statement, and its digitized Excel */
+  hasAfsPdf: boolean;
+  hasAfsExcel: boolean;
+  /** Keys in our bucket of the files above (not links: open them through the fetch-by-id endpoint); null when absent */
+  pdfUrl: string | null;
+  excelUrl: string | null;
+  afsPdfUrl: string | null;
+  afsExcelUrl: string | null;
+  /** FastAPI job id of the digitized statement (the ULB's file, else the admin upload's); null until digitized */
+  jobId: string | null;
+}
+
+/** The standardized data of a ULB-year-audit type: the main database's `afs_standardized_refs` entry */
+interface StandardizedRef {
+  /** _id of the standardized data in FastAPI's database */
+  standardizedDataId: string;
+  annualAccountsId: string | null;
+  /** Key in our bucket of the standardized Excel (not a link) */
+  excelKey: string | null;
+  /** The standardization job that wrote it */
+  jobId: string | null;
+  /** Digitization job of each statement it was built from */
+  sourceJobIds: Record<string, string>;
+  updatedAt: Date | null;
+}
+
+/** One ULB for the chosen year and audit type, with the state of each of its four statements */
+interface StandardizationRow {
+  /** Annual account id: with a statement and a file kind it fetches a file. Null when the ULB has no annual account */
+  id: Types.ObjectId | null;
+  ulb: Types.ObjectId;
+  ulbName: string;
+  ulbCode?: string;
+  stateId: Types.ObjectId;
+  stateName: string;
+  yearId: string;
+  auditType: string;
+  documents: Record<(typeof STANDARDIZATION_DOC_TYPES)[number], StandardizationDocument>;
+  /** All four statements are digitized */
+  eligible: boolean;
+  /** Set once the ULB has been standardized; null before */
+  standardized: StandardizedRef | null;
 }
 
 /** What the page needs to know about a ULB's v3 digitization, derived from ulbFile (never the heavy data). */
@@ -291,6 +360,8 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
     private readonly annualAccountModel: Model<AnnualAccountDataDocument>,
     @InjectModel(AfsExcelFile.name)
     private readonly afsExcelFileModel: Model<AfsExcelFileDocument>,
+    @InjectModel(AfsStandardizedRef.name)
+    private readonly standardizedRefModel: Model<AfsStandardizedRefDocument>,
     @InjectModel(AfsMetric.name)
     private readonly afsMetricModel: Model<AfsMetricDocument>,
     @InjectModel(State.name)
@@ -326,6 +397,209 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
     });
 
     return { success: true, data, totalCount: matching.length, metrics };
+  }
+
+  /**
+   * AFS Standardization list: one row per ULB for the chosen year and audit type, covering the four statements
+   * (BS, BSS, IE, IES). A row is eligible once all four are digitized. Grouping happens before paging, so every
+   * page holds complete rows and `totalCount` is the number of ULBs, not of statements.
+   */
+  async listStandardization(query: AfsStandardizationQueryDto) {
+    const auditType = query.auditType;
+    if (!auditType) throw new BadRequestException('auditType is required');
+    const page = query.page > 0 ? query.page : 1;
+    const limit = query.limit > 0 ? query.limit : 100;
+
+    const selections = await Promise.all(
+      STANDARDIZATION_DOC_TYPES.map((docType) =>
+        this.loadSelection({ ...query, docType } as AfsDigitizationV3QueryDto),
+      ),
+    );
+
+    const byUlb = new Map<string, StandardizationRow>();
+
+    selections.forEach(({ rows, records, afsPdfs, afsRecords }, i) => {
+      const docType = STANDARDIZATION_DOC_TYPES[i];
+      for (const row of rows) {
+        const key = row.ulb.toString();
+        let entry = byUlb.get(key);
+        if (!entry) {
+          const created: StandardizationRow = {
+            id: null,
+            ulb: row.ulb,
+            ulbName: row.ulbName,
+            ulbCode: row.ulbCode,
+            stateId: row.stateId,
+            stateName: row.stateName,
+            yearId: query.yearId,
+            auditType,
+            documents: {} as StandardizationRow['documents'],
+            eligible: false,
+            standardized: null,
+          };
+          byUlb.set(key, created);
+          entry = created;
+        }
+        // The annual account is shared by every statement of the ULB; the first one found names the row
+        entry.id ??= row._id;
+        const record = records.get(key);
+        const afsRecord = afsRecords.get(key);
+        // An Excel is only offered for a file that is digitized (same rule as the digitization list)
+        const excelUrl =
+          this.displayStatus(record) === DigitizationV3Statuses.DIGITIZED ? (record?.excelUrl ?? null) : null;
+        const afsExcelUrl =
+          this.displayStatus(afsRecord) === DigitizationV3Statuses.DIGITIZED ? (afsRecord?.excelUrl ?? null) : null;
+        const afsPdfUrl = afsPdfs.get(key)?.pdfUrl ?? null;
+        // The job whose tables standardization reads: the digitized file's, ULB's own first
+        const jobId =
+          (this.displayStatus(record) === DigitizationV3Statuses.DIGITIZED ? record?.jobId : undefined) ??
+          (this.displayStatus(afsRecord) === DigitizationV3Statuses.DIGITIZED ? afsRecord?.jobId : undefined) ??
+          null;
+        entry.documents[docType] = {
+          status: this.displayStatus(record),
+          isDuplicate: row.isDuplicate,
+          digitizedAt: record?.digitizedAt ?? null,
+          error: record?.error ?? null,
+          hasPdf: !!row.pdfUrl,
+          hasExcel: !!excelUrl,
+          hasAfsPdf: !!afsPdfUrl,
+          hasAfsExcel: !!afsExcelUrl,
+          pdfUrl: row.pdfUrl || null,
+          excelUrl,
+          afsPdfUrl,
+          afsExcelUrl,
+          jobId,
+        };
+      }
+    });
+
+    const all = [...byUlb.values()].sort((a, b) => a.ulbName.localeCompare(b.ulbName));
+    for (const entry of all) {
+      // A statement the ULB has no record for counts as missing, never as digitized
+      entry.eligible = STANDARDIZATION_DOC_TYPES.every(
+        (docType) => entry.documents[docType]?.status === DigitizationV3Statuses.DIGITIZED,
+      );
+      for (const docType of STANDARDIZATION_DOC_TYPES) {
+        entry.documents[docType] ??= {
+          status: DigitizationV3Statuses.NOT_DIGITIZED,
+          isDuplicate: false,
+          digitizedAt: null,
+          error: null,
+          hasPdf: false,
+          hasExcel: false,
+          hasAfsPdf: false,
+          hasAfsExcel: false,
+          pdfUrl: null,
+          excelUrl: null,
+          afsPdfUrl: null,
+          afsExcelUrl: null,
+          jobId: null,
+        };
+      }
+    }
+
+    const eligibleCount = all.filter((r) => r.eligible).length;
+    const matching = query.eligibility ? all.filter((r) => r.eligible === (query.eligibility === 'eligible')) : all;
+
+    const pageRows = matching.slice((page - 1) * limit, page * limit);
+    const refs = await this.loadStandardizedRefs(pageRows, query.yearId, auditType);
+    for (const row of pageRows) row.standardized = refs.get(row.ulb.toString()) ?? null;
+
+    return {
+      success: true,
+      data: pageRows,
+      totalCount: matching.length,
+      // Counts for the whole selection, ignoring the eligibility filter
+      metrics: { total: all.length, eligible: eligibleCount, notEligible: all.length - eligibleCount },
+    };
+  }
+
+  /** The standardized refs (main database) of the page's ULBs, by ULB id. A failed read leaves the rows unset. */
+  private async loadStandardizedRefs(
+    rows: StandardizationRow[],
+    yearId: string,
+    auditType: string,
+  ): Promise<Map<string, StandardizedRef>> {
+    const refs = new Map<string, StandardizedRef>();
+    if (!rows.length || !Types.ObjectId.isValid(yearId)) return refs;
+    try {
+      const docs = await this.standardizedRefModel
+        .find({ ulb: { $in: rows.map((r) => r.ulb) }, year: new Types.ObjectId(yearId), audit_type: auditType })
+        .lean()
+        .exec();
+      for (const d of docs) {
+        refs.set(String(d.ulb), {
+          standardizedDataId: String(d.standardized_data_id),
+          annualAccountsId: d.annual_accounts_id ? String(d.annual_accounts_id) : null,
+          excelKey: d.excel_key ?? null,
+          jobId: d.standardization_job_id ?? null,
+          sourceJobIds: d.source_job_ids ?? {},
+          updatedAt: d.updated_at ?? null,
+        });
+      }
+    } catch (error) {
+      this.logger.error(`Could not load standardized refs: ${error instanceof Error ? error.message : error}`);
+    }
+    return refs;
+  }
+
+  /**
+   * Link to one file of a standardization row, found by the row's annual account `id`. The list only says which files
+   * exist; the signed link is made here, when someone opens the file, so the list stays light.
+   */
+  async getStandardizationFileUrl(id: string, docType: string, kind: string, auditType: string) {
+    if (!Types.ObjectId.isValid(id)) throw new BadRequestException('id must be a valid id');
+    if (!(STANDARDIZATION_DOC_TYPES as readonly string[]).includes(docType)) {
+      throw new BadRequestException(`docType must be one of: ${STANDARDIZATION_DOC_TYPES.join(', ')}`);
+    }
+    if (!Object.values(AuditType).includes(auditType as AuditType)) {
+      throw new BadRequestException(`auditType must be one of: ${Object.values(AuditType).join(', ')}`);
+    }
+    if (!STANDARDIZATION_FILE_KINDS.includes(kind as (typeof STANDARDIZATION_FILE_KINDS)[number])) {
+      throw new BadRequestException(`kind must be one of: ${STANDARDIZATION_FILE_KINDS.join(', ')}`);
+    }
+
+    // docType and auditType are validated above, so they are safe to use in a field path
+    const pdfPath = `${auditType}.provisional_data.${docType}.pdf.url`;
+    const account: any = await this.annualAccountModel
+      .findById(id, { ulb: 1, [`${auditType}.year`]: 1, [pdfPath]: 1 })
+      .lean()
+      .exec();
+    if (!account) throw new NotFoundException('Annual account not found');
+
+    let key: string | undefined;
+    if (kind === 'pdf') {
+      key = account[auditType]?.provisional_data?.[docType]?.pdf?.url;
+    } else {
+      const record = await this.afsExcelFileModel
+        .findOne(
+          { ulb: account.ulb, year: account[auditType]?.year, auditType, docType },
+          { 'ulbFile.excelUrl': 1, 'afsFile.pdfUrl': 1, 'afsFile.excelUrl': 1 },
+        )
+        .lean()
+        .exec();
+      key = { excel: record?.ulbFile?.excelUrl, afsPdf: record?.afsFile?.pdfUrl, afsExcel: record?.afsFile?.excelUrl }[
+        kind
+      ];
+    }
+    if (!key) throw new NotFoundException('File not found');
+
+    return { url: this.fileTokenService.signFileUrl(key, 'attachment') };
+  }
+
+  /** Link to the standardized Excel of a ULB-year, found through its ref in the main database. 404 until standardized. */
+  async getStandardizedExcelUrl(ulbId: string, yearId: string, auditType: string) {
+    if (!Types.ObjectId.isValid(ulbId)) throw new BadRequestException('ulbId must be a valid id');
+    if (!Types.ObjectId.isValid(yearId)) throw new BadRequestException('yearId must be a valid id');
+    if (!Object.values(AuditType).includes(auditType as AuditType)) {
+      throw new BadRequestException(`auditType must be one of: ${Object.values(AuditType).join(', ')}`);
+    }
+    const ref = await this.standardizedRefModel
+      .findOne({ ulb: new Types.ObjectId(ulbId), year: new Types.ObjectId(yearId), audit_type: auditType }, { excel_key: 1 })
+      .lean()
+      .exec();
+    if (!ref?.excel_key) throw new NotFoundException('Standardized Excel not found');
+    return { url: this.fileTokenService.signFileUrl(ref.excel_key, 'attachment') };
   }
 
   /**

@@ -77,8 +77,9 @@ export const PFMS_AGENCY_FIELDS: FieldConfig[] = [
  *
  * `ifscCode`'s `lookup.populates` mapping is verified against `BankAccountService.lookupIfsc()`'s
  * real response shape (`{ifscCode, bankDetails: {name, branch, address, city, state, micr}}`),
- * not guessed. `bankDetails.*` fields are `disabled` — they're only ever autofilled by that
- * lookup, never hand-typed. `accountNumber`/`confirmAccountNumber`'s named validation entries
+ * not guessed. `bankDetails.*` fields are `disabled` — autofilled by that lookup. Only when the
+ * lookup returns 404 (an IFSC not yet in Razorpay's list) does the ULB form unlock them for typing;
+ * the record is then saved with `ifscVerified: false` for the State to check against the proof. `accountNumber`/`confirmAccountNumber`'s named validation entries
  * (`hasSpaces`/`hasAlphabets`/`hasSpecialChars`/`tooShort`/`tooLong`/`matchesField`) are matched
  * against `digitsOnlyValidator`'s/`matchesFieldValidator`'s error keys by the frontend's generic
  * validation-message display — see `DynamicFormService.toFormGroup()`.
