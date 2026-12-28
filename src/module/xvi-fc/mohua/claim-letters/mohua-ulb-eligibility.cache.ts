@@ -14,12 +14,12 @@ export function mohuaUlbEligibilityCacheEnv(config: ConfigService): string {
 }
 
 /**
- * v5: rows carry `requestFormIds` (2026-12-23); bump the version when the cached row shape or cell text changes. Ids
+ * v6: rows carry `autoFormIds` (2026-12-24); bump the version when the cached row shape or cell text changes. Ids
  * are lower-cased: the route accepts upper-case hex, and the clears build the key from `String(ObjectId)`.
  */
 export function mohuaUlbEligibilityCacheKey(env: string, stateId: string, yearId: string): string {
   const ids = `${stateId.toLowerCase()}:${yearId.toLowerCase()}`;
-  return `mohuaUlbEligibility:v5:${env}:${ids}:${MOHUA_CLAIM_LETTERS_INSTALLMENT}`;
+  return `mohuaUlbEligibility:v6:${env}:${ids}:${MOHUA_CLAIM_LETTERS_INSTALLMENT}`;
 }
 
 /** Bumped by every clear; a build caches its rows only if this is unchanged since it started. */
