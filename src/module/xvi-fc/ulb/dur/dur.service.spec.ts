@@ -260,22 +260,79 @@ describe('DurService', () => {
       );
     });
 
-    it('lets the ULB replace a passed document once the State returned the DUR, and resets the count', async () => {
-      mockDurModel.findById.mockReturnValue(
-        mockQuery(
-          durWithPassedTied(
-            {
-              currentFormStatus: FORM_STATUS.RETURNED_BY_STATE,
-              stateDecision: { status: 'RETURNED', decidedAt: new Date() },
-            },
-            3,
-          ),
-        ),
-      );
+    describe('replacing a passed document on a returned DUR', () => {
+      const HOUR = 60 * 60 * 1000;
+      const RETURNED = [
+        ['the State', FORM_STATUS.RETURNED_BY_STATE],
+        ['the SO', FORM_STATUS.RETURNED_BY_SO],
+        ['MoHUA', FORM_STATUS.RETURNED_BY_MOHUA],
+        ['PMU', FORM_STATUS.RETURNED_BY_PMU],
+      ] as const;
+      /** The tied file was uploaded 1 minute ago; `decidedMsAgo` puts the return before or after that. */
+      const returnedDur = (status: number, decidedMsAgo: number, used: number) => {
+        const decidedAt = new Date(Date.now() - decidedMsAgo);
+        // Only a State return marks stateDecision RETURNED; the others leave the State's approval there.
+        const byState = status === FORM_STATUS.RETURNED_BY_STATE;
+        const byPmu = status === FORM_STATUS.RETURNED_BY_PMU;
+        return durWithPassedTied(
+          {
+            currentFormStatus: status,
+            // For a PMU return only pmuDecision is recent, so the count must read it.
+            stateDecision: { status: byState ? 'RETURNED' : 'APPROVED', decidedAt: byPmu ? new Date(0) : decidedAt },
+            mohuaDecision: byState || byPmu ? null : { status: 'RETURNED', decidedAt },
+            pmuDecision: byPmu ? { status: 'RETURNED', decidedAt } : null,
+          },
+          used,
+        );
+      };
+      const upload = (dur: unknown) => {
+        mockDurModel.findById.mockReturnValue(mockQuery(dur));
+        return service.confirmUpload(dto as any, ulbUser, null, null);
+      };
 
-      await service.confirmUpload(dto as any, ulbUser, null, null);
+      it.each(RETURNED)('counts from 1 for a file uploaded before %s returned it', async (_by, status) => {
+        await upload(returnedDur(status, 0, 3));
 
-      expect(savedCount()).toBe(0);
+        expect(savedCount()).toBe(1);
+      });
+
+      it.each(RETURNED)('allows 3 replacements after %s returned it, then refuses', async (_by, status) => {
+        for (const used of [0, 1, 2]) {
+          mockDurModel.updateOne.mockClear();
+          await upload(returnedDur(status, HOUR, used));
+          expect(savedCount()).toBe(used + 1);
+        }
+
+        mockUploadHistoryModel.create.mockClear();
+        const refused = upload(returnedDur(status, HOUR, 3));
+        await expect(refused).rejects.toBeInstanceOf(ConflictException);
+        await expect(refused).rejects.toThrow(/replaced this file 3 times, which is the limit/);
+        expect(mockUploadHistoryModel.create).not.toHaveBeenCalled();
+      });
+
+      it('does not count replacing a file that failed the checks', async () => {
+        const dur = returnedDur(FORM_STATUS.RETURNED_BY_STATE, HOUR, 3);
+        dur.documents[0] = { ...dur.documents[0], processingStatus: 'FAILED' } as (typeof dur.documents)[0];
+
+        await upload(dur);
+
+        expect(savedCount()).toBeUndefined();
+      });
+
+      it.each([
+        ['full limit for a file from before the return', FORM_STATUS.RETURNED_BY_STATE, 0, 3, 3],
+        ['full limit for a file replaced before this limit existed', FORM_STATUS.RETURNED_BY_STATE, HOUR, 0, 3],
+        ['what is left after 2 replacements', FORM_STATUS.RETURNED_BY_SO, HOUR, 2, 1],
+        ['0 once the limit is used up', FORM_STATUS.RETURNED_BY_MOHUA, HOUR, 3, 0],
+        ['0 while the DUR is not returned', FORM_STATUS.UNDER_REVIEW_BY_STATE, HOUR, 0, 0],
+      ])('status response: %s', async (_case, status, decidedMsAgo, used, left) => {
+        mockDurModel.findById.mockReturnValue(mockQuery(returnedDur(status, decidedMsAgo, used)));
+
+        const result = await service.getProcessingStatus(durId, adminUser);
+
+        expect(result.passedReplacementsLimit).toBe(3);
+        expect(result.documents[0].passedReplacementsLeft).toBe(left);
+      });
     });
 
     it('writes the slot only while it is unchanged since the checks (compare-and-set)', async () => {
@@ -483,7 +540,11 @@ describe('DurService', () => {
         mockDurModel.findById.mockReturnValue(mockQuery(baseDur));
         mockUlbModel.findById.mockReturnValue(mockQuery({ state: stateId, adc: adcId }));
         mockDurModel.findOneAndUpdate.mockReturnValue(
-          mockQuery({ _id: durId, currentFormStatus: FORM_STATUS.APPROVED_BY_STATE, currentFormStatusLabel: 'Approved By State' }),
+          mockQuery({
+            _id: durId,
+            currentFormStatus: FORM_STATUS.APPROVED_BY_STATE,
+            currentFormStatusLabel: 'Approved By State',
+          }),
         );
 
         const result = await service.decideDur(durId, { decision: 'APPROVED' }, adcUser);

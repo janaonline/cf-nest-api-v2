@@ -274,6 +274,7 @@ export class AfsDigitizationController {
   }
 
   /** Digitized files by year x document type, read from afs_metrics. Run metrics-afs first to refresh it. */
+  @Public()
   @Get('metrics-progress')
   async getMetricsProgress() {
     return await this.afsService.getMetricsProgress();
