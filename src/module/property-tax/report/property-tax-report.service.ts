@@ -9,6 +9,7 @@ import {
   REPORT_EXCLUDED_STATE_CODES,
   REPORT_EXCLUDED_STATE_NAMES,
   REPORT_STATE_DISPLAY_NAMES,
+  REPORT_STATE_USER_STATES,
   REPORT_UT_CODES_KEPT,
   STATE_SCOPED_REPORT_ROLES,
 } from './property-tax-report.constants';
@@ -237,6 +238,10 @@ export class PropertyTaxReportService {
       .find(stateQuery, { projection: { name: 1, code: 1, isUT: 1 } })
       .toArray()
       .then((docs) => docs.filter(isReportState));
+    if (isStateScoped(user) && !states.some((s) => STATE_USER_STATE_KEYS.has(normalize(s.name ?? '')))) {
+      // Same rule as the frontend menu: State users outside these states don't get the report.
+      throw new ForbiddenException('The Property Tax report is not available for your state.');
+    }
     if (!states.length) return [];
     const stateNameById = new Map(states.map((s) => [s._id.toString(), reportStateName(s)]));
 
@@ -280,6 +285,8 @@ export function reportStateName(state: StateDoc): string {
   const code = (state.code ?? '').trim().toUpperCase();
   return REPORT_STATE_DISPLAY_NAMES[code] ?? (state.name ?? '').trim();
 }
+
+const STATE_USER_STATE_KEYS = new Set(REPORT_STATE_USER_STATES.map(normalize));
 
 function isStateScoped(user: AuthUser): boolean {
   return STATE_SCOPED_REPORT_ROLES.includes(user.role);
