@@ -253,16 +253,19 @@ describe('PropertyTaxReportService', () => {
     expect(queries.filter((q) => q.collection === 'ledgerlogs')).toHaveLength(2);
   });
 
-  it('offers only states and ULBs that have data', async () => {
+  it('offers every state/UT and ULB the table shows, including those with no figures', async () => {
     const rows = fixture();
     rows['ledgerlogs'] = [];
     const { service } = await build(rows);
     const options = await service.filterOptions(user('MoHUA'));
-    // Kerala's only value was in the ledger; Delhi still has its approved form.
+    // Kerala's only value was in the ledger; it is still in the table (all N/A), so it is offered too.
     expect(options.states).toEqual([
       { name: 'Andhra Pradesh', cities: ['Rajam Municipality', 'Tuni Municipality'] },
+      { name: 'Kerala', cities: ['Kochi Municipal Corporation'] },
       { name: 'The Government of NCT of Delhi', cities: ['New Delhi Municipal Council'] },
     ]);
+    const summary = await service.summary(twoYears, user('MoHUA'));
+    expect(options.states.map((s) => s.name)).toEqual(summary.states.map((s) => s.name));
     expect(options.years[0]).toBe('2017-18');
   });
 

@@ -16,6 +16,8 @@ export interface PropertyTaxWorkbookInput {
   years: string[];
   /** Shown under STATE / UT. */
   statesLabel: string;
+  /** The picked cities, shown under the states when a City filter is applied; empty otherwise. */
+  citiesLabel?: string;
   downloadedOn: Date;
   /** For the Glossary sheet. */
   sources: { glossaryName: string; definition: string }[];
@@ -49,6 +51,8 @@ const GLOSSARY_NOTE = '*Note - Property Tax Collection Figures include Property 
 
 /** Fixed columns before the year columns: Sl. No., State Name, LGD Code, ULB Name. */
 const LEAD_COLUMNS = 4;
+/** Fits any amount up to ₹ 99,999.99 crore in the accounting format. */
+const YEAR_COLUMN_WIDTH = 11;
 
 /** Builds the Property Tax report: a Glossary sheet and the data sheet (one row per ULB, one column per year). */
 export async function buildPropertyTaxWorkbook(input: PropertyTaxWorkbookInput): Promise<Buffer> {
@@ -107,12 +111,14 @@ function addDataSheet(workbook: Workbook, input: PropertyTaxWorkbookInput): void
   const lastYearCol = LEAD_COLUMNS + years.length;
   const sourceCol = lastYearCol + 1;
 
-  // The template's widths (Excel best-fit for its sample), widened only where this report's data would not
-  // fit: Arial 10 text is about 0.82 width units a character; an amount needs its digits plus ~1.8 of padding.
+  // The template's widths, widened only where this report's data would not fit (Arial 10 text is about 0.82
+  // width units a character). Columns A + B hold the 22pt "cityfinance" logo, which needs about 30 units to stay
+  // on one line, so B never goes below 22; year columns get one fixed width that fits any amount, so every
+  // file looks the same whatever the filter.
   const textFit = (min: number, texts: string[]) => Math.min(48, Math.max(min, ...texts.map((t) => t.length * 0.82)));
   sheet.getColumn(1).width = Math.max(8, String(rows.length).length + 4);
   sheet.getColumn(2).width = textFit(
-    12.66,
+    22,
     rows.map((r) => r.stateName),
   );
   sheet.getColumn(3).width = 10.16;
@@ -122,7 +128,7 @@ function addDataSheet(workbook: Workbook, input: PropertyTaxWorkbookInput): void
   );
   years.forEach((_, i) => {
     const widest = Math.max(...rows.map((r) => r.values[i]).map((v) => (v === null ? 0 : amountText(v).length)));
-    sheet.getColumn(firstYearCol + i).width = Math.max(7.83, widest + 1.8);
+    sheet.getColumn(firstYearCol + i).width = Math.max(YEAR_COLUMN_WIDTH, widest + 1.8);
   });
   sheet.getColumn(sourceCol).width = 25.75;
 
@@ -140,7 +146,8 @@ function addDataSheet(workbook: Workbook, input: PropertyTaxWorkbookInput): void
     ],
   };
   brand.font = { ...brandFont, color: { argb: BRAND_BLUE } };
-  brand.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
+  // No wrapping: a narrow logo cell must never break "cityfinance" over two lines.
+  brand.alignment = { horizontal: 'left', vertical: 'middle', wrapText: false };
   sheet.mergeCells(1, ministryCol, 1, sourceCol);
   const ministry = sheet.getCell(1, ministryCol);
   ministry.value = 'Ministry of Housing and Urban Affairs  |  Government of India ';
@@ -165,9 +172,12 @@ function addDataSheet(workbook: Workbook, input: PropertyTaxWorkbookInput): void
   title.font = { name: FONT, size: 26, bold: true, color: { argb: NAVY } };
   title.alignment = { horizontal: 'center', vertical: 'middle' };
 
+  // A City filter is named on its own line under the states.
+  const statesText = input.citiesLabel ? `${input.statesLabel}\nULB: ${input.citiesLabel}` : input.statesLabel;
+
   // Rows 3-4: what the report covers. With a single year there is no room for a separate year block.
   const blocks: { label: string; value: string | Date; from: number; to: number; numFmt?: string }[] = [
-    { label: 'STATE / UT', value: input.statesLabel, from: 1, to: LEAD_COLUMNS },
+    { label: 'STATE / UT', value: statesText, from: 1, to: LEAD_COLUMNS },
     { label: 'FINANCIAL YEAR(S)', value: years.join(', '), from: firstYearCol, to: lastYearCol },
     {
       label: 'DOWNLOADED ON',
@@ -182,7 +192,9 @@ function addDataSheet(workbook: Workbook, input: PropertyTaxWorkbookInput): void
   const blockWidth = (from: number, to: number) =>
     Array.from({ length: to - from + 1 }, (_, i) => sheet.getColumn(from + i).width ?? 8.66).reduce((a, b) => a + b, 0);
   const lines = Math.max(
-    Math.ceil((input.statesLabel.length * 1.25) / blockWidth(1, LEAD_COLUMNS)),
+    statesText
+      .split('\n')
+      .reduce((sum, line) => sum + Math.max(1, Math.ceil((line.length * 1.25) / blockWidth(1, LEAD_COLUMNS))), 0),
     Math.ceil((years.join(', ').length * 1.25) / blockWidth(firstYearCol, lastYearCol)),
     1,
   );
@@ -247,12 +259,13 @@ function addDataSheet(workbook: Workbook, input: PropertyTaxWorkbookInput): void
     const excelRow = sheet.getRow(rowNumber);
     excelRow.height = 23;
     const shade = rowNumber % 2 === 1;
-    const cells: (string | number)[] = [
+    const cells: (string | number | null)[] = [
       index + 1,
       row.stateName,
       toCode(row.lgdCode),
       row.name,
-      ...row.values.map((v) => (v === null ? NOT_AVAILABLE : round(v, 4))),
+      // Full precision (the cell format shows 2 decimals), so Excel rounds exactly like the Report page.
+      ...row.values.map((v) => (v === null ? NOT_AVAILABLE : round(v, 10))),
       row.sources.length ? row.sources.join(', ') : NOT_AVAILABLE,
     ];
     cells.forEach((value, i) => {
@@ -311,7 +324,8 @@ function istDate(date: Date): Date {
 }
 
 /** LGD codes are numeric in the template; keep anything else (including a leading zero) as text. */
-function toCode(code: string): number | string {
+function toCode(code: string): number | string | null {
+  if (!code) return null; // no LGD code: leave the cell empty
   return /^[1-9]\d{0,14}$/.test(code) ? Number(code) : code;
 }
 

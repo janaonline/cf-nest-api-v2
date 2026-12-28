@@ -109,7 +109,8 @@ export class PropertyTaxReportService {
   filterOptions(user: AuthUser): Promise<PropertyTaxReportFilterOptions> {
     return this.matrix(user).then((matrix) => ({
       years: [...matrix.years],
-      states: groupByState(matrix.rows.filter((row) => row.sourceIndexes.some((i) => i >= 0))).map(([name, rows]) => ({
+      // Every state/UT and ULB the table shows, with or without figures, so each table row can be filtered to.
+      states: groupByState(matrix.rows).map(([name, rows]) => ({
         name,
         cities: rows.map((r) => r.city.name),
       })),
@@ -134,8 +135,8 @@ export class PropertyTaxReportService {
   }
 
   /**
-   * One page of a state's ULBs, highest collection first in the latest selected year that has data for the
-   * state (recent years are often still empty); ULBs without a value that year after the rest, by name.
+   * One page of a state's ULBs, highest collection first in the state's ranking year (see `rankingYear`);
+   * ULBs without a value that year after the rest, by name.
    */
   async ulbs(
     query: PropertyTaxReportFilters & { state: string; offset?: number; limit?: number },
@@ -147,7 +148,7 @@ export class PropertyTaxReportService {
     const years = resolveYears(query.years);
     const yearIndexes = years.map((y) => matrix.years.indexOf(y));
     const selected = selectRows(matrix, { ...query, states: [state] });
-    const sortAt = latestYearWithData(selected, yearIndexes);
+    const sortAt = rankingYear(selected, yearIndexes);
     const sortIndex = sortAt >= 0 ? yearIndexes[sortAt] : -1;
 
     const rows = selected.sort((a, b) => {
@@ -183,6 +184,7 @@ export class PropertyTaxReportService {
     return buildPropertyTaxWorkbook({
       years,
       statesLabel: statesLabel(matrix, isStateScoped(user) ? [] : filters.states),
+      citiesLabel: citiesLabel(rows, filters.cities),
       downloadedOn: new Date(),
       sources: PROPERTY_TAX_REPORT_SOURCES,
       rows: groupByState(rows).flatMap(([stateName, list]) =>
@@ -323,13 +325,29 @@ export function statesLabel(matrix: ReportMatrix, picked: string[]): string {
   return names.length <= 3 ? names.join(', ') : `${names.slice(0, 2).join(', ')} (+ ${names.length - 2} more)`;
 }
 
-/** Position (in `yearIndexes`) of the latest selected year in which any row has a value; -1 when none. */
-export function latestYearWithData(rows: ReportMatrixRow[], yearIndexes: number[]): number {
-  for (let at = yearIndexes.length - 1; at >= 0; at--) {
-    const index = yearIndexes[at];
-    if (rows.some((row) => row.values[index] !== null && row.values[index] !== undefined)) return at;
-  }
-  return -1;
+/**
+ * Position (in `yearIndexes`) of the year to rank ULBs by: the selected year in which the most rows have a
+ * value, the later year on a tie; -1 when no row has any value. Recent years are often filled in by only a
+ * few ULBs, and ranking by such a year would push the largest ULBs (which have no figure yet) to the end.
+ */
+export function rankingYear(rows: ReportMatrixRow[], yearIndexes: number[]): number {
+  let best = -1;
+  let bestCount = 0;
+  yearIndexes.forEach((index, at) => {
+    const count = rows.filter((row) => row.values[index] !== null && row.values[index] !== undefined).length;
+    if (count > 0 && count >= bestCount) {
+      best = at;
+      bestCount = count;
+    }
+  });
+  return best;
+}
+
+/** The picked cities that the selection holds, for the Excel header: 1–3 names, else "A, B (+ N more)". */
+export function citiesLabel(rows: ReportMatrixRow[], picked: string[]): string {
+  if (!picked.length) return '';
+  const names = [...new Set(rows.map((row) => row.city.name))].sort((a, b) => collator.compare(a, b));
+  return names.length <= 3 ? names.join(', ') : `${names.slice(0, 2).join(', ')} (+ ${names.length - 2} more)`;
 }
 
 /** The total per selected year, or null for a year where no row has a value. */
