@@ -55,6 +55,7 @@ describe('ClaimLetterUlbRowsService', () => {
         .mockResolvedValue({
           perUlbEligible: new Map(),
           perUlbExemptionNotes: new Map(),
+          perUlbExpiryNotes: new Map(),
           perUlbFailedCriteria: new Map(),
         }),
     };
@@ -121,6 +122,7 @@ describe('ClaimLetterUlbRowsService', () => {
       stateGatePassed: true,
       ineligibleReason: null,
       exemptionNotes: [],
+      expiryNotes: [],
     });
   });
 
@@ -191,6 +193,7 @@ describe('ClaimLetterUlbRowsService', () => {
     eligibilityService.resolveUlbLevelEligibilityForDisplay.mockResolvedValue({
       perUlbEligible: new Map([[String(ulbId), false]]),
       perUlbExemptionNotes: new Map([[String(ulbId), notes]]),
+      perUlbExpiryNotes: new Map(),
       perUlbFailedCriteria: new Map([
         [
           String(ulbId),

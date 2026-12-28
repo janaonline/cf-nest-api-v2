@@ -87,6 +87,7 @@ import type {
   ClaimLetterListMeta,
   ClaimLetterRun,
 } from '../../types/claim-letter-document.types';
+import { istDay, toIsoDay } from 'src/module/xvi-fc/common/utils/row-expiry.util';
 
 /** The parent fields the letter reads. */
 export interface ClaimLetterDocumentParent {
@@ -214,9 +215,10 @@ export class ClaimLetterDocumentService {
 
   // ─── Heavy part: eligibility, counts, lists ────────────────────────────────
 
-  /** `{base}:meta` and `{base}:{list}:{chunk}`; a revision bump starts new keys, old ones expire. */
+  /** `{base}:meta` and `{base}:{list}:{chunk}`; a revision bump or a new IST day (term expiry) starts new keys, old
+   *  ones expire. */
   private cacheKey(parent: ClaimLetterDocumentParent): string {
-    return `claimLetterDocument:${this.env}:${String(parent._id)}:${parent.revision}`;
+    return `claimLetterDocument:${this.env}:${String(parent._id)}:${parent.revision}:${toIsoDay(istDay())}`;
   }
 
   private async getAnnexureMeta(parent: ClaimLetterDocumentParent): Promise<ClaimLetterAnnexureMeta> {

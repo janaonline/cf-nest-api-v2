@@ -41,6 +41,19 @@ describe('ulbIneligibleReason', () => {
     );
   });
 
+  it('says when an elected body term has ended, before other causes', () => {
+    const ended = { ...criterion('Elected Body Constitution', null), termEnded: { endedOn: '2026-12-20' } };
+    expect(ulbIneligibleReason({ ...base, failedCriteria: [ended] })).toBe(
+      'Elected body term ended on 20 Dec 2026, update the election details.',
+    );
+    expect(ulbIneligibleReason({ ...base, failedCriteria: [criterion('SLB', FORM_STATUS.IN_PROGRESS), ended] })).toBe(
+      'Elected body term ended on 20 Dec 2026, update the election details; SLB eligibility criteria not met.',
+    );
+    expect(
+      ulbIneligibleReason({ ...base, failedCriteria: [{ ...ended, termEnded: { endedOn: null } }] }),
+    ).toBe('Elected body term end date is missing, update the election details.');
+  });
+
   it('falls back to a plain sentence when no failing form is known', () => {
     expect(ulbIneligibleReason(base)).toBe(ULB_CRITERIA_NOT_MET_REASON);
   });

@@ -12,6 +12,7 @@ import type { PriorFcCycleLabel } from 'src/module/xvi-fc/state/fc-unspent-decla
 import type {
   ClaimLetterClaimedBatch,
   ClaimLetterExemptionNote,
+  ClaimLetterExpiryNote,
   ClaimLetterFinancialOverview,
 } from '../services/eligibility/claim-letter-eligibility.service';
 import type { ClaimLetterPermissions } from '../helpers/claim-letter-permissions.helpers';
@@ -30,6 +31,8 @@ export interface ClaimLetterUlbOption {
   ineligibleReasonDetail: string | null;
   /** Exemptions under MoHUA review or rejected (row badges). */
   exemptionNotes: ClaimLetterExemptionNote[];
+  /** Elected body terms ended or ending before the cutoff (row hint). */
+  expiryNotes: ClaimLetterExpiryNote[];
   /** Set when the ULB is locked in another letter (reason ALREADY_LOCKED_IN_ANOTHER_CLAIM), with its name and status. */
   claimedInBatch: ClaimLetterClaimedBatch | null;
 }
@@ -51,6 +54,8 @@ export interface ClaimLetterUlbRow {
   ineligibleReason: string | null;
   /** Exemptions under MoHUA review or rejected (row badges). */
   exemptionNotes: ClaimLetterExemptionNote[];
+  /** Elected body terms ended or ending before the cutoff (row hint). */
+  expiryNotes: ClaimLetterExpiryNote[];
 }
 
 /** Whole Rupees, as stored. */

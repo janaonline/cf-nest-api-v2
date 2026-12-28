@@ -1,11 +1,12 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { FilterQuery, Model, Types } from 'mongoose';
+import { FilterQuery, Model, PipelineStage, Types } from 'mongoose';
 import type { AuthUser } from 'src/module/auth/auth-user.interface';
 import { Permission } from 'src/module/auth/enum/roles-xvi-fc.enum';
 import { getEffectivePermissions } from 'src/module/auth/permissions.map';
 import { FORM_STATUS, getFormStatusLabel } from 'src/common/constants/form-status.constants';
 import { escapeRegex } from 'src/common/utils/regex.util';
+import { ROW_LIST_COLLATION, buildRowListSort } from 'src/module/xvi-fc/common/utils/row-list-sort.util';
 import {
   assertCanPmuMutateForm,
   canPmuMutateForm,
@@ -27,8 +28,21 @@ import {
 } from '../constants/elected-urban-local-bodies-pmu-review.constants';
 import { ElectedUrbanLocalBodiesPmuRowReviewDomainService } from './elected-urban-local-bodies-pmu-row-review-domain.service';
 import { GetEulbPmuRowsQueryDto } from '../dto/get-eulb-pmu-rows-query.dto';
-import { BulkApprovePmuRowsDto } from 'src/module/xvi-fc/common/dto/bulk-approve-pmu-rows.dto';
-import { BulkRejectPmuRowsDto } from 'src/module/xvi-fc/common/dto/bulk-reject-pmu-rows.dto';
+import {
+  BulkApproveEulbPmuRowsDto,
+  BulkRejectEulbPmuRowsDto,
+  SelectAllMatchingEulbPmuRowsDto,
+} from '../dto/eulb-pmu-bulk-rows.dto';
+import { EulbFormJsonConfigService } from 'src/module/xvi-fc/state/elected-urban-local-bodies/services/form-json/elected-urban-local-bodies-form-json.service';
+import { EULB_DEFAULT_TERM } from 'src/module/xvi-fc/state/elected-urban-local-bodies/constants/elected-urban-local-bodies.constants';
+import {
+  buildExpiryBeforeFilter,
+  classifyRowExpiry,
+  flaggedExpiry,
+  resolveScreenExpiryWindow,
+  toCalendarDay,
+  type RowExpiryPolicy,
+} from 'src/module/xvi-fc/common/utils/row-expiry.util';
 import type {
   EulbPmuBulkActionData,
   EulbPmuFormLean,
@@ -36,6 +50,64 @@ import type {
   EulbPmuRowLean,
   EulbPmuRowsData,
 } from '../types/elected-urban-local-bodies-pmu-review.types';
+
+const ROW_PROJECTION = {
+  rowNumber: 1,
+  ulbId: 1,
+  censusCode: 1,
+  ulbName: 1,
+  electedBodyStatus: 1,
+  dateOfConstitution: 1,
+  dateOfExpiry: 1,
+  remarks: 1,
+  rowStatus: 1,
+  rejectionRemark: 1,
+};
+const DATE_SORT_FIELDS: readonly string[] = ['dateOfConstitution', 'dateOfExpiry'];
+
+/** Review status order for sorting: awaiting PMU, returned, approved. */
+const ROW_STATUS_RANK = {
+  $switch: {
+    branches: [
+      { case: { $eq: ['$rowStatus', FORM_STATUS.UNDER_REVIEW_BY_PMU] }, then: 0 },
+      {
+        case: {
+          $in: ['$rowStatus', [FORM_STATUS.RETURNED_BY_PMU, FORM_STATUS.RETURNED_BY_SO, FORM_STATUS.RETURNED_BY_MOHUA]],
+        },
+        then: 1,
+      },
+      {
+        case: {
+          $in: [
+            '$rowStatus',
+            [
+              FORM_STATUS.UNDER_REVIEW_BY_SO,
+              FORM_STATUS.UNDER_REVIEW_BY_MOHUA,
+              FORM_STATUS.SUBMISSION_ACKNOWLEDGED_BY_MOHUA,
+            ],
+          ],
+        },
+        then: 2,
+      },
+    ],
+    default: 3,
+  },
+};
+
+/** Sort stages: blank dates last in both directions, status by review order, rowNumber breaks ties. */
+function buildSortStages(sortBy: string | undefined, sortDir: 'asc' | 'desc' | undefined): PipelineStage[] {
+  const dir = sortDir === 'desc' ? -1 : 1;
+  if (sortBy && DATE_SORT_FIELDS.includes(sortBy)) {
+    return [
+      { $addFields: { _blank: { $cond: [{ $eq: [{ $type: `$${sortBy}` }, 'date'] }, 0, 1] } } },
+      { $sort: { _blank: 1, [sortBy]: dir, rowNumber: 1 } },
+    ];
+  }
+  if (sortBy === 'rowStatus') {
+    return [{ $addFields: { _rank: ROW_STATUS_RANK } }, { $sort: { _rank: dir, rowNumber: 1 } }];
+  }
+  return [{ $sort: buildRowListSort(sortBy, sortDir) }];
+}
 
 /**
  * Row-level PMU review concerns: the paginated row list and the two bulk row-decision endpoints.
@@ -49,6 +121,7 @@ export class ElectedUrbanLocalBodiesPmuRowsService {
     private readonly rowModel: Model<EulbRowDocument>,
     private readonly domainService: ElectedUrbanLocalBodiesPmuRowReviewDomainService,
     private readonly formReturnedNotification: FormReturnedNotificationService,
+    private readonly eulbFormJsonConfig: EulbFormJsonConfigService,
   ) {}
 
   /** Paginated, searchable, filterable list of a form's active (current dataset version) rows for
@@ -68,15 +141,24 @@ export class ElectedUrbanLocalBodiesPmuRowsService {
     const limit = query.limit ?? EULB_PMU_PAGINATION_DEFAULT_LIMIT;
     const skip = (page - 1) * limit;
 
-    const baseFilter: FilterQuery<EulbRowDocument> = {
+    const policy = await this.eulbFormJsonConfig.loadExpiryPolicy(yearId);
+    const term = policy ?? EULB_DEFAULT_TERM;
+    const { window, view } = resolveScreenExpiryWindow(policy, query.expiryBefore);
+    const flaggedFilter = buildExpiryBeforeFilter(term, 'electedBodyStatus', window.cutoff);
+
+    const formScope: FilterQuery<EulbRowDocument> = {
       form: form._id,
       datasetVersion: form.activeDatasetVersion,
       isActive: true,
     };
+    const baseFilter: FilterQuery<EulbRowDocument> = { ...formScope };
     if (query.search) {
       const regex = new RegExp(escapeRegex(query.search), 'i');
       baseFilter['$or'] = [{ ulbName: regex }, { censusCode: regex }];
     }
+    if (query.electedBodyStatus) baseFilter['electedBodyStatus'] = query.electedBodyStatus;
+    // The expiry clause has its own $or, so it goes under $and next to the search $or.
+    if (query.flaggedOnly) baseFilter['$and'] = [flaggedFilter];
 
     const filter: FilterQuery<EulbRowDocument> = { ...baseFilter };
     if (query.rowStatus?.length) {
@@ -87,40 +169,47 @@ export class ElectedUrbanLocalBodiesPmuRowsService {
     // resolves to server-side (`PmuRowReviewHelper.loadActiveRowsBySelectAllMatching`), as opposed
     // to `total` (every row matching the search, regardless of status).
     const pendingFilter: FilterQuery<EulbRowDocument> = { ...baseFilter, rowStatus: FORM_STATUS.UNDER_REVIEW_BY_PMU };
+    const flaggedScope: FilterQuery<EulbRowDocument> = { ...formScope, $and: [flaggedFilter] };
 
-    // Allowlisted — only 'ulbName'/'rowStatus' are ever offered as sortable columns in the UI.
-    // Defaults to the original row order when neither is given.
-    const sortField = query.sortBy ?? 'rowNumber';
-    const sortDir = query.sortDir === 'desc' ? -1 : 1;
-
-    const [rawRows, total, pendingTotal] = await Promise.all([
-      this.rowModel
-        .find(filter)
-        .sort({ [sortField]: sortDir })
-        .skip(skip)
-        .limit(limit)
-        .select(
-          'rowNumber ulbId censusCode ulbName electedBodyStatus dateOfConstitution dateOfExpiry remarks rowStatus rejectionRemark',
-        )
-        .lean<EulbPmuRowLean[]>()
-        .exec(),
+    const pipeline: PipelineStage[] = [
+      { $match: filter as Record<string, unknown> },
+      ...buildSortStages(query.sortBy, query.sortDir),
+      { $skip: skip },
+      { $limit: limit },
+      { $project: ROW_PROJECTION },
+    ];
+    const [rawRows, total, pendingTotal, flaggedCount, flaggedPendingCount] = await Promise.all([
+      this.rowModel.aggregate<EulbPmuRowLean>(pipeline).collation(ROW_LIST_COLLATION).exec(),
       this.rowModel.countDocuments(filter).exec(),
       this.rowModel.countDocuments(pendingFilter).exec(),
+      this.rowModel.countDocuments(flaggedScope).exec(),
+      this.rowModel.countDocuments({ ...flaggedScope, rowStatus: FORM_STATUS.UNDER_REVIEW_BY_PMU }).exec(),
     ]);
 
     const canReview =
       getEffectivePermissions(user).includes(Permission.APPROVE_STATE_SUBMISSIONS_PMU) &&
       canPmuMutateForm(form.currentFormStatus);
 
-    const rows: EulbPmuRow[] = rawRows.map((row) => this.mapRowToResponse(row, canReview));
+    const rows: EulbPmuRow[] = rawRows.map((row) => ({
+      ...this.mapRowToResponse(row, canReview),
+      expiry: flaggedExpiry(
+        classifyRowExpiry(
+          row.electedBodyStatus,
+          (row as unknown as Record<string, unknown>)[term.dateField],
+          term,
+          window,
+          row.rowStatus,
+        ),
+      ),
+    }));
 
-    const data: EulbPmuRowsData = { rows };
+    const data: EulbPmuRowsData = { rows, expiry: { ...view, flaggedCount, flaggedPendingCount } };
     return xviFcSuccess('Elected Urban Local Bodies rows fetched.', data, { page, limit, total, pendingTotal });
   }
 
   /** Pending-status requirement and auto-approve rule mirror `FcUnspentPmuRowsService.bulkApproveRows`. */
   async bulkApproveRows(
-    dto: BulkApprovePmuRowsDto,
+    dto: BulkApproveEulbPmuRowsDto,
     user: AuthUser,
     ip: string,
     userAgent: string,
@@ -139,6 +228,7 @@ export class ElectedUrbanLocalBodiesPmuRowsService {
           FORM_STATUS.UNDER_REVIEW_BY_PMU,
           dto.selectAllMatching.search,
           (dto.excludeRowIds ?? []).map((id) => new Types.ObjectId(id)),
+          await this.selectAllConditions(dto.selectAllMatching, dto.yearId),
         )
       : await this.resolveExplicitRows(form, dto.rowIds!, 'rowIds');
 
@@ -191,7 +281,7 @@ export class ElectedUrbanLocalBodiesPmuRowsService {
   /** Each row needs its own required remark; rejection never auto-approves the parent — mirrors
    *  `FcUnspentPmuRowsService.bulkRejectRows`. */
   async bulkRejectRows(
-    dto: BulkRejectPmuRowsDto,
+    dto: BulkRejectEulbPmuRowsDto,
     user: AuthUser,
     ip: string,
     userAgent: string,
@@ -218,6 +308,7 @@ export class ElectedUrbanLocalBodiesPmuRowsService {
         FORM_STATUS.UNDER_REVIEW_BY_PMU,
         dto.selectAllMatching.search,
         (dto.excludeRowIds ?? []).map((id) => new Types.ObjectId(id)),
+        await this.selectAllConditions(dto.selectAllMatching, dto.yearId),
       );
       const sharedRemark = dto.rejectionRemark.trim();
       remarkByRowId = new Map(rows.map((row) => [String(row._id), sharedRemark]));
@@ -299,6 +390,21 @@ export class ElectedUrbanLocalBodiesPmuRowsService {
   }
 
   // ─── Helpers ─────────────────────────────────────────────────────────────────
+
+  /** The list's Elected Body filters for "select all matching": status, and terms ending before a day. */
+  private async selectAllConditions(
+    selection: SelectAllMatchingEulbPmuRowsDto,
+    yearId: string,
+  ): Promise<Record<string, unknown>[]> {
+    const conditions: Record<string, unknown>[] = [];
+    if (selection.electedBodyStatus) conditions.push({ electedBodyStatus: selection.electedBodyStatus });
+    const before = selection.expiryBefore ? toCalendarDay(selection.expiryBefore) : null;
+    if (before) {
+      const policy: RowExpiryPolicy | null = await this.eulbFormJsonConfig.loadExpiryPolicy(yearId);
+      conditions.push(buildExpiryBeforeFilter(policy ?? EULB_DEFAULT_TERM, 'electedBodyStatus', before));
+    }
+    return conditions;
+  }
 
   /** Row review settles the form to `RETURNED_BY_PMU` once no row is pending and at least one was
    *  rejected — reachable from the last approve as well as the last reject, so both call this. One
@@ -385,6 +491,7 @@ export class ElectedUrbanLocalBodiesPmuRowsService {
       remarks: row.remarks ?? null,
       rowStatus: row.rowStatus,
       rejectionRemark: row.rejectionRemark ?? null,
+      expiry: null,
       permissions: {
         canApprove: canReview && isPending,
         canReject: canReview && isPending,

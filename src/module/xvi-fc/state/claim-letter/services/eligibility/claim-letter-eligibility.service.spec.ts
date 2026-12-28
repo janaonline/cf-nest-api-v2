@@ -435,6 +435,61 @@ describe('ClaimLetterEligibilityService', () => {
       expect(result.perCriterion[1].rowEvidence).toEqual(new Map());
     });
 
+    it('marks an ended elected body term on the failed criterion and notes ended / ending terms', async () => {
+      formJsonService.findEnabledClaimEligibilitySources.mockResolvedValue([
+        formAndRowSource({
+          claimEligibility: { ...formAndRowSource().claimEligibility!, shortLabel: 'Elected Bodies' },
+        }),
+      ]);
+      const row = (bucket: 'ELIGIBLE' | 'INELIGIBLE' | 'EXEMPTED', expiry?: object, rowAccepted = true) => ({
+        bucket,
+        rowDocumentId: 'r',
+        rowStatusAtEvaluation: 15,
+        datasetVersion: 1,
+        rowValue: 'Constituted',
+        rowAccepted,
+        exemptionId: null,
+        exemptionStatus: null,
+        exemptionKind: null,
+        ...(expiry ? { expiry } : {}),
+      });
+      const ended = { state: 'ENDED', expiresOn: '2026-12-20', daysLeft: -2 };
+      const ulbD = new Types.ObjectId().toString();
+      evaluatorService.evaluateUlbBulk.mockResolvedValue({
+        perUlb: new Map([
+          [ulbA, 'INELIGIBLE'],
+          [ulbB, 'ELIGIBLE'],
+          [ulbC, 'EXEMPTED'],
+          [ulbD, 'INELIGIBLE'],
+        ]),
+        tally: { eligible: 1, ineligible: 2, exempted: 1, exemptedUnderReview: 0, total: 4 },
+        rowEvidenceByUlbId: new Map([
+          [ulbA, row('INELIGIBLE', ended)],
+          [ulbB, row('ELIGIBLE', { state: 'FLAGGED', expiresOn: '2026-12-26', daysLeft: 4 })],
+          [ulbC, row('EXEMPTED', ended)],
+          // Pending review: the plain reason wins, not the ended term.
+          [ulbD, row('INELIGIBLE', ended, false)],
+        ]),
+        discretionaryExemptionStatusByUlbId: new Map(),
+      });
+      const asOf = new Date('2026-12-22T00:00:00.000Z');
+
+      const result = await service.resolveUlbLevelEligibility(stateId, designYearId, 1, [ulbA, ulbB, ulbC, ulbD], {
+        asOf,
+      });
+
+      expect(evaluatorService.evaluateUlbBulk).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ asOf }));
+      expect(result.perUlbFailedCriteria.get(ulbA)?.[0].termEnded).toEqual({ endedOn: '2026-12-20' });
+      expect(result.perUlbFailedCriteria.get(ulbD)?.[0].termEnded).toBeUndefined();
+      expect(result.perUlbExpiryNotes.get(ulbA)).toEqual([
+        { label: 'Elected Bodies', state: 'ENDED', expiresOn: '2026-12-20', daysLeft: -2 },
+      ]);
+      expect(result.perUlbExpiryNotes.get(ulbB)).toEqual([
+        { label: 'Elected Bodies', state: 'FLAGGED', expiresOn: '2026-12-26', daysLeft: 4 },
+      ]);
+      expect(result.perUlbExpiryNotes.has(ulbC)).toBe(false);
+    });
+
     it('notes an exemption under MoHUA review on an exempted ULB and a rejected one on a failing ULB', async () => {
       const ulbD = new Types.ObjectId().toString();
       formJsonService.findEnabledClaimEligibilitySources.mockResolvedValue([ulbOwnedSource()]);
@@ -563,6 +618,30 @@ describe('ClaimLetterEligibilityService', () => {
       expect(result.perUlbExemptionNotes).toEqual(
         new Map([[ulbA, [{ label: 'Audited Accounts', status: 'UNDER_REVIEW' }]]]),
       );
+    });
+
+    it('keeps expiry notes in the cache, keyed by the IST day, and narrows them', async () => {
+      const note = { label: 'Elected Bodies', state: 'FLAGGED', expiresOn: '2026-12-26', daysLeft: 4 };
+      redis.get.mockResolvedValue(
+        JSON.stringify({
+          perUlbEligible: [
+            [ulbA, true],
+            [ulbB, true],
+          ],
+          standaloneCriteria: [],
+          rowTalliesByFormId: [],
+          perUlbFailedCriteria: [],
+          perUlbExpiryNotes: [
+            [ulbA, [note]],
+            [ulbB, [note]],
+          ],
+        }),
+      );
+
+      const result = await service.resolveUlbLevelEligibilityForDisplay(stateId, designYearId, 1, [ulbA]);
+
+      expect(result.perUlbExpiryNotes).toEqual(new Map([[ulbA, [note]]]));
+      expect(redis.get).toHaveBeenCalledWith(expect.stringMatching(/:ulbLevel:.*:1:\d{4}-\d{2}-\d{2}$/));
     });
 
     it('computes and caches the FULL expected-ULB-set result on a cache miss, then narrows to the caller-requested subset', async () => {
@@ -1029,10 +1108,13 @@ describe('ClaimLetterEligibilityService', () => {
         { ulbId: String(goneUlb), name: 'Melaghar', reason: 'NOT_ACTIVE' },
       ]);
       // Only active ULBs are evaluated against the criteria.
-      expect(service.resolveUlbLevelEligibility).toHaveBeenCalledWith(String(stateOid), String(yearOid), 1, [
-        String(okUlb),
-        String(badUlb),
-      ]);
+      expect(service.resolveUlbLevelEligibility).toHaveBeenCalledWith(
+        String(stateOid),
+        String(yearOid),
+        1,
+        [String(okUlb), String(badUlb)],
+        {},
+      );
     });
 
     it('lists the State-level conditions that now fail', async () => {

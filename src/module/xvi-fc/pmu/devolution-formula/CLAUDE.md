@@ -20,8 +20,8 @@ row access" below).
 - `services/devolution-formula-pmu-review.service.ts` — all business logic.
 - `types/devolution-formula-pmu-review.types.ts` — response-shape interfaces.
 - `constants/devolution-formula-pmu-review.constants.ts` — pagination defaults/cap for the row list.
-- `dto/get-devolution-formula-pmu-rows-query.dto.ts` — row-list query params (`page`/`limit` only;
-  unlike EULB/FC Unspent this read-only row list has no `search`/`rowStatus` filter).
+- `dto/get-devolution-formula-pmu-rows-query.dto.ts` — row-list query params: `search` (ULB name or census code),
+  `page`/`limit`, `sortBy`/`sortDir` over `DF_PMU_SORT_FIELDS`; sorted via `common/utils/row-list-sort.util.ts` (allowlisted `sortBy`, `rowNumber` tie-break, A-Z collation). No `rowStatus` filter.
 
 ## No side-channel collection — this module writes directly to the State's own documents
 

@@ -5,3 +5,15 @@
 export const FC_UNSPENT_PMU_PAGINATION_DEFAULT_PAGE = 1;
 export const FC_UNSPENT_PMU_PAGINATION_DEFAULT_LIMIT = 20;
 export const FC_UNSPENT_PMU_PAGINATION_MAX_LIMIT = 25;
+
+/** Columns PMU can sort the row list by (the DTO allowlist). */
+export const FC_UNSPENT_PMU_SORT_FIELDS = [
+  'ulbName',
+  'censusCode',
+  'allocationAmount',
+  'unspentAmount',
+  'previousFcUnspentBalance',
+  'eligibility',
+  'rowStatus',
+] as const;
+export type FcUnspentPmuSortField = (typeof FC_UNSPENT_PMU_SORT_FIELDS)[number];

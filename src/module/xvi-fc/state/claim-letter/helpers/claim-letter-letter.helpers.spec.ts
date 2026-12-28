@@ -175,6 +175,21 @@ describe('claim letter letter helpers', () => {
       expect(buildAnnexureCell(eb, 'c', 0)).toBe('6th Schedule');
     });
 
+    it('3. an ended elected body term prints Expired with its date', () => {
+      const eb = criterion({
+        type: 'ELECTED_BODY',
+        evaluationLevel: 'FORM_AND_ROW',
+        rowEvidence: new Map([
+          ['a', { ...row('Constituted', true), expiry: { state: 'ENDED', expiresOn: '2026-12-20', daysLeft: -2 } }],
+          ['b', { ...row('Constituted', true), expiry: { state: 'ENDED', expiresOn: null, daysLeft: null } }],
+          ['c', { ...row('Constituted', true), expiry: { state: 'FLAGGED', expiresOn: '2026-12-26', daysLeft: 4 } }],
+        ]),
+      });
+      expect(buildAnnexureCell(eb, 'a', 0)).toBe('Expired (20 Dec 2026)');
+      expect(buildAnnexureCell(eb, 'b', 0)).toBe('Expired');
+      expect(buildAnnexureCell(eb, 'c', 0)).toBe('Constituted');
+    });
+
     it('4. a row-level criterion without a row prints Yes when exempt, else Not submitted', () => {
       const eb = criterion({
         type: 'ELECTED_BODY',

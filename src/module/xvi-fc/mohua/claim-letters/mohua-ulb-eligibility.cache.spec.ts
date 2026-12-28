@@ -5,10 +5,11 @@ import {
   mohuaUlbEligibilityCacheKey,
   readMohuaUlbEligibilityGeneration,
 } from './mohua-ulb-eligibility.cache';
+import { istDay, toIsoDay } from 'src/module/xvi-fc/common/utils/row-expiry.util';
 
 const STATE = '64a1f0c2e4b0a1b2c3d4e5f6';
 const YEAR = '64a1f0c2e4b0a1b2c3d4e5f7';
-const KEY = `mohuaUlbEligibility:v2:test:${STATE}:${YEAR}:1`;
+const KEY = `mohuaUlbEligibility:v3:test:${STATE}:${YEAR}:1:${toIsoDay(istDay())}`;
 
 describe('MoHUA ULB eligibility cache', () => {
   let redis: { get: jest.Mock; del: jest.Mock; incr: jest.Mock; expire: jest.Mock };

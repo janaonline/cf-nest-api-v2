@@ -15,6 +15,7 @@ import { FormJsonService } from 'src/master/form-json/form-json.service';
 import { ConfigService } from '@nestjs/config';
 import { RedisService } from 'src/core/services/redis/redis.service';
 import { RequestExemptionMohuaService } from './request-exemption-mohua.service';
+import { mohuaUlbEligibilityCacheKey } from '../claim-letters/mohua-ulb-eligibility.cache';
 
 /** find/findById/findOne().lean().session().exec() chain mock. */
 function q<T>(value: T) {
@@ -126,7 +127,7 @@ describe('RequestExemptionMohuaService', () => {
   });
 
   describe("the State's ULB Eligibility check", () => {
-    const key = `mohuaUlbEligibility:v2:test:${String(stateId)}:${String(yearId)}:1`;
+    const key = mohuaUlbEligibilityCacheKey('test', String(stateId), String(yearId));
 
     it('is cleared after a decision made on its own commits, bumping its generation so no older build caches', async () => {
       await service.approve(requestId.toString(), 30, mohuaUser, '127.0.0.1', 'jest');
@@ -308,6 +309,28 @@ describe('RequestExemptionMohuaService', () => {
         );
         expect(exemptionModel.findOneAndUpdate).not.toHaveBeenCalled();
         expect(connection.startSession).not.toHaveBeenCalled();
+      });
+
+      it('approves a "Constituted" row whose term has ended (rowExpiry)', async () => {
+        formJsonService.findActiveByDesignYearAndFormId.mockResolvedValue({
+          claimEligibility: {
+            evaluator: {
+              config: {
+                rowEligibleValues: ['Constituted', '6th Schedule'],
+                rowExpiry: { dateField: 'dateOfExpiry', appliesToValues: ['Constituted'], excludeEnded: true },
+              },
+            },
+          },
+        });
+        exemptionModel.findById.mockReturnValue(q(pendingDoc(23)));
+        electedBodyFormModel.findOne.mockReturnValue(q({ activeDatasetVersion: 2 }));
+        electedBodyRowModel.findOne.mockReturnValue(
+          q({ electedBodyStatus: 'Constituted', dateOfExpiry: new Date('2020-01-01T00:00:00.000Z') }),
+        );
+
+        await service.approve(requestId.toString(), 23, mohuaUser, '127.0.0.1', 'jest');
+
+        expect(exemptionModel.findOneAndUpdate).toHaveBeenCalled();
       });
 
       it('blocks with ConflictException when the ULB’s row is already "6th Schedule"', async () => {

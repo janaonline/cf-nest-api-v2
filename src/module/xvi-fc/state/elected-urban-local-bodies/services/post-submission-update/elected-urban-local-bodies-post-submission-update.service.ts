@@ -64,14 +64,31 @@ import type {
   EulbPostSubmissionUpdateValidateRow,
   EulbValidationSummary,
 } from 'src/module/xvi-fc/state/elected-urban-local-bodies/types/elected-urban-local-bodies.types';
+import {
+  buildExpiryBeforeFilter,
+  isSkippedRowStatus,
+  resolveExpiryWindow,
+  toCalendarDay,
+  toIsoDay,
+  type RowExpiryPolicy,
+  type RowExpiryTerm,
+} from 'src/module/xvi-fc/common/utils/row-expiry.util';
+import { EULB_DEFAULT_TERM } from 'src/module/xvi-fc/state/elected-urban-local-bodies/constants/elected-urban-local-bodies.constants';
 
 /**
- * Builds the eligibility `$or` condition: 'Not Constituted' always qualifies; 'Constituted' qualifies only when expired.
- * @param today Start-of-day reference date for the expiry `$lt` comparison.
+ * Rows open for correction: 'Not Constituted' always; 'Constituted' when its term ends before `expiryBefore` (the
+ * `rowExpiry` cutoff, so the State can update a term before it blocks a claim) or has no end date.
+ * @param expiryBefore IST calendar day (UTC midnight); a term ending on it is not included.
  */
-export function buildEligibleRowCondition(today: Date): FilterQuery<EulbRowDocument> {
+export function buildEligibleRowCondition(
+  expiryBefore: Date,
+  policy?: (Pick<RowExpiryPolicy, 'dateField'> & RowExpiryTerm) | null,
+): FilterQuery<EulbRowDocument> {
   return {
-    $or: [{ electedBodyStatus: 'Not Constituted' }, { electedBodyStatus: 'Constituted', dateOfExpiry: { $lt: today } }],
+    $or: [
+      { electedBodyStatus: 'Not Constituted' },
+      buildExpiryBeforeFilter(policy ?? EULB_DEFAULT_TERM, 'electedBodyStatus', expiryBefore),
+    ],
   };
 }
 
@@ -81,14 +98,15 @@ export function buildEligibleRowCondition(today: Date): FilterQuery<EulbRowDocum
  * @param stateId State ID string.
  * @param yearId Year ID string.
  * @param datasetVersion Active dataset version from the form document.
- * @param today Start-of-day reference date passed into `buildEligibleRowCondition`.
+ * @param expiryBefore Passed into `buildEligibleRowCondition`.
  */
 export function buildPostSubmissionEligibleRowsFilter(
   formId: Types.ObjectId,
   stateId: string,
   yearId: string,
   datasetVersion: number,
-  today: Date,
+  expiryBefore: Date,
+  policy?: (Pick<RowExpiryPolicy, 'dateField'> & RowExpiryTerm) | null,
 ): FilterQuery<EulbRowDocument> {
   return {
     form: formId,
@@ -96,7 +114,7 @@ export function buildPostSubmissionEligibleRowsFilter(
     year: new Types.ObjectId(yearId),
     datasetVersion,
     isActive: true,
-    $and: [buildEligibleRowCondition(today)],
+    $and: [buildEligibleRowCondition(expiryBefore, policy)],
   };
 }
 
@@ -144,10 +162,17 @@ export class EulbPostSubmissionUpdateService {
 
     let eligibleRowCount = 0;
     if (canUpdate && formDoc) {
-      const today = this.startOfToday();
+      const { expiryBefore, policy } = await this.correctionWindow(yearId);
       eligibleRowCount = await this.rowModel
         .countDocuments(
-          buildPostSubmissionEligibleRowsFilter(formDoc._id, stateId, yearId, formDoc.activeDatasetVersion ?? 0, today),
+          buildPostSubmissionEligibleRowsFilter(
+            formDoc._id,
+            stateId,
+            yearId,
+            formDoc.activeDatasetVersion ?? 0,
+            expiryBefore,
+            policy,
+          ),
         )
         .exec();
     }
@@ -198,14 +223,14 @@ export class EulbPostSubmissionUpdateService {
     }
     assertCanViewPostSubmissionUpdate(formDoc.currentFormStatus);
 
-    const today = this.startOfToday();
+    const { today, expiryBefore, policy } = await this.correctionWindow(yearId);
     const activeVersion = formDoc.activeDatasetVersion ?? 0;
 
     const page = query.page ?? 1;
     const limit = Math.min(query.limit ?? 50, 200);
     const skip = (page - 1) * limit;
 
-    const filter = buildPostSubmissionEligibleRowsFilter(formDoc._id, stateId, yearId, activeVersion, today);
+    const filter = buildPostSubmissionEligibleRowsFilter(formDoc._id, stateId, yearId, activeVersion, expiryBefore, policy);
 
     if (query.validationStatus) filter['validationStatus'] = query.validationStatus;
     if (query.electedBodyStatus) filter['electedBodyStatus'] = query.electedBodyStatus;
@@ -255,7 +280,8 @@ export class EulbPostSubmissionUpdateService {
       limit,
       eligibleRule: {
         allowedFormStatuses: [...POST_SUBMISSION_UPDATE_ALLOWED_STATUSES],
-        today: today.toISOString().split('T')[0],
+        today: toIsoDay(today),
+        expiryBefore: toIsoDay(expiryBefore),
       },
       statusSummary,
     };
@@ -320,7 +346,7 @@ export class EulbPostSubmissionUpdateService {
     }
     assertCanViewPostSubmissionUpdate(formDoc.currentFormStatus);
 
-    const today = this.startOfToday();
+    const { today, expiryBefore, policy } = await this.correctionWindow(yearId);
     const activeVersion = formDoc.activeDatasetVersion ?? 0;
 
     const submitRowEditFields = getFieldsByType(documentFormJsonFields, 'EULB_ROW_EDIT_FIELDS');
@@ -343,7 +369,7 @@ export class EulbPostSubmissionUpdateService {
       });
     }
 
-    const ineligible = dbRows.filter((r) => !this.isRowEligibleInMemory(r, today));
+    const ineligible = dbRows.filter((r) => !this.isRowEligibleInMemory(r, expiryBefore, policy));
     if (ineligible.length > 0) {
       throwXviFcValidationError({
         rows: [{ message: 'One or more submitted rows are not eligible for post-submission update.' }],
@@ -579,7 +605,7 @@ export class EulbPostSubmissionUpdateService {
       throwXviFcValidationError({ rows: [{ message: 'Duplicate row IDs are not allowed in a single request.' }] });
     }
 
-    const today = this.startOfToday();
+    const { today, expiryBefore, policy } = await this.correctionWindow(yearId);
     const activeVersion = formDoc.activeDatasetVersion ?? 0;
 
     const validateFormJsonFields = await this.eulbFormJsonConfig.loadFields(yearId);
@@ -603,7 +629,7 @@ export class EulbPostSubmissionUpdateService {
       });
     }
 
-    const ineligible = dbRows.filter((r) => !this.isRowEligibleInMemory(r, today));
+    const ineligible = dbRows.filter((r) => !this.isRowEligibleInMemory(r, expiryBefore, policy));
     if (ineligible.length > 0) {
       throwXviFcValidationError({
         rows: [{ message: 'One or more submitted rows are not eligible for post-submission update.' }],
@@ -726,32 +752,26 @@ export class EulbPostSubmissionUpdateService {
     return { canView, canSubmitUpdate };
   }
 
-  /**
-   * In-memory equivalent of `buildEligibleRowCondition` — mirrors the MongoDB `$lt` logic exactly.
-   * @param row Row document to check; only `electedBodyStatus` and `dateOfExpiry` are read.
-   * @param today Start-of-day reference date for the expiry comparison.
-   */
+  /** In-memory equivalent of `buildEligibleRowCondition`, by calendar day. */
   private isRowEligibleInMemory(
-    row: { electedBodyStatus?: string; dateOfExpiry?: Date | string },
-    today: Date,
+    row: { electedBodyStatus?: string; rowStatus?: number | null },
+    expiryBefore: Date,
+    policy: (Pick<RowExpiryPolicy, 'dateField'> & RowExpiryTerm) | null,
   ): boolean {
     if (row.electedBodyStatus === 'Not Constituted') return true;
-    if (row.electedBodyStatus === 'Constituted') {
-      const expiry =
-        row.dateOfExpiry instanceof Date
-          ? row.dateOfExpiry
-          : typeof row.dateOfExpiry === 'string'
-            ? new Date(row.dateOfExpiry)
-            : null;
-      return !!expiry && expiry.getTime() < today.getTime();
-    }
-    return false;
+    const term = policy ?? EULB_DEFAULT_TERM;
+    if (!term.appliesToValues.includes(row.electedBodyStatus) || isSkippedRowStatus(term, row.rowStatus)) return false;
+    const day = toCalendarDay((row as Record<string, unknown>)[term.dateField]);
+    return !day || day < expiryBefore;
   }
 
-  /** Returns midnight of the current local day — used as the reference point for all eligibility date comparisons. */
-  private startOfToday(): Date {
-    const d = new Date();
-    d.setHours(0, 0, 0, 0);
-    return d;
+  /** IST today (date checks) and the day a term must end before to be correctable: today + `rowExpiry.flagWithin`,
+   *  or today without a `rowExpiry` block. */
+  private async correctionWindow(
+    yearId: string,
+  ): Promise<{ today: Date; expiryBefore: Date; policy: RowExpiryPolicy | null }> {
+    const policy = await this.eulbFormJsonConfig.loadExpiryPolicy(yearId);
+    const { today, cutoff } = resolveExpiryWindow(policy);
+    return { today, expiryBefore: policy ? cutoff : today, policy };
   }
 }

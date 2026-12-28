@@ -12,6 +12,7 @@ import {
 } from './mohua-claim-letters.constants';
 import type { GetMohuaUlbEligibilityQueryDto } from './mohua-claim-letters-query.dto';
 import type { MohuaUlbEligibilityBatch, MohuaUlbEligibilityBuildRow } from './mohua-claim-letters.types';
+import { formatExpiryDay } from 'src/module/xvi-fc/common/utils/row-expiry.util';
 
 /** Form statuses that mean the ULB has not started that form. 12 is the automatic stub for a new ULB. */
 const NOT_STARTED_STATUSES: readonly number[] = [
@@ -33,6 +34,31 @@ const LIVE_STATUS_LABELS: Readonly<Partial<Record<number, string>>> = {
 export interface LiveConditionCell {
   text: string;
   amount: number | null;
+  /** Elected Body term ended, or ends within the formjson's `flagWithin`: the cell's tint. */
+  flag: LiveConditionFlag | null;
+  /** Hover text for a flagged cell, e.g. "Elected body term ends in 4 days (26 Dec 2026)". */
+  detail: string | null;
+}
+
+export type LiveConditionFlag = 'ENDED' | 'FLAGGED';
+
+const EXPIRED_TEXT = 'Expired';
+
+/** The term flag of an accepted, not exempted row; null otherwise. */
+function termFlag(criterion: ClaimLetterCriterionDetail, ulbId: string): Pick<LiveConditionCell, 'flag' | 'detail'> {
+  const row = criterion.rowEvidence.get(ulbId);
+  const expiry = row?.expiry;
+  if (!expiry || row.bucket === 'EXEMPTED' || row.rowAccepted === false) return { flag: null, detail: null };
+  const day = formatExpiryDay(expiry.expiresOn);
+  if (expiry.state === 'ENDED') {
+    return { flag: 'ENDED', detail: day ? `Elected body term ended on ${day}` : 'Elected body term end date missing' };
+  }
+  if (expiry.state === 'FLAGGED' && day) {
+    const days = expiry.daysLeft ?? 0;
+    const when = days === 0 ? 'today' : days === 1 ? 'tomorrow' : `in ${days} days`;
+    return { flag: 'FLAGGED', detail: `Elected body term ends ${when} (${day})` };
+  }
+  return { flag: null, detail: null };
 }
 
 const EXEMPTION_RETURNED = 'Exemption returned';
@@ -62,6 +88,8 @@ export function buildLiveConditionCell(
     return {
       text: returned ? EXEMPTION_RETURNED : (discretionaryExemptionText(exemptionStatus) ?? ''),
       amount: unspentRupees,
+      flag: null,
+      detail: null,
     };
   }
   const evidence = criterion.formEvidence.get(ulbId);
@@ -72,7 +100,10 @@ export function buildLiveConditionCell(
   } else {
     text = buildAnnexureCell(criterion, ulbId, unspentRupees);
   }
-  return { text: returned ? `${text} (${EXEMPTION_RETURNED.toLowerCase()})` : text, amount: null };
+  const term = termFlag(criterion, ulbId);
+  // A stable "Expired" for filters; the day is in `detail`.
+  if (term.flag === 'ENDED') text = EXPIRED_TEXT;
+  return { text: returned ? `${text} (${EXEMPTION_RETURNED.toLowerCase()})` : text, amount: null, ...term };
 }
 
 /** Distinct exemption request statuses for one ULB across the conditions, ascending; others (e.g. a draft) and a

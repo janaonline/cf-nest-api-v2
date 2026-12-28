@@ -28,7 +28,8 @@ declaration`'s own form/row/history collections directly.
   (`common/services/`) — read those two classes' own docblocks before changing transition/history
   mechanics here; what stays in this file is exactly what's form-specific (the row snapshot shape,
   `auditRevision` bookkeeping).
-- `types/fc-unspent-pmu-review.types.ts`, `dto/get-fc-unspent-pmu-rows-query.dto.ts` — supporting.
+- `types/fc-unspent-pmu-review.types.ts`, `dto/get-fc-unspent-pmu-rows-query.dto.ts` — supporting. The row
+  list takes search/rowStatus/`eligibility` filters and `sortBy` over `FC_UNSPENT_PMU_SORT_FIELDS`, sorted via `common/utils/row-list-sort.util.ts` (allowlisted `sortBy`, `rowNumber` tie-break, A-Z collation).
   The bulk-approve/bulk-reject/reject-form DTOs are *not* local to this folder — they're the shared
   `common/dto/bulk-approve-pmu-rows.dto.ts` / `bulk-reject-pmu-rows.dto.ts` / `reject-pmu-form.dto.ts`,
   used identically by every row-bearing PMU review controller (unlike MoHUA's module, which still

@@ -32,6 +32,10 @@ Each decision below is cited from several files; read the ADR, not just the loca
   `ULBS_LEFT_OUT_NOT_CONFIRMED`), and the history row keeps the ULBs left out (`ulbsLeftOut`).
 - [docs/adr/0011-waiting-statuses-from-config.md](docs/adr/0011-waiting-statuses-from-config.md) - the statuses a
   ULB form waits at come from its gate (minus 5/7/12) plus the letter's frozen `statusAtEvaluation`, not a fixed 8.
+- [docs/adr/0012-elected-body-term-expiry.md](docs/adr/0012-elected-body-term-expiry.md) - formjson 23
+  `rowExpiry`: a ULB whose Elected Body term has ended (IST day) can't be claimed; one ending before the cutoff is
+  only flagged; the SO re-checks as of `submittedAt`; flags stop once the SO approves (`skipRowStatuses`); nothing
+  is written to the row.
 
 ## Layout
 
@@ -226,6 +230,11 @@ Unspent Declaration, ATR), merged with `pdf-lib`.
   `appliedExemptionIds` is the child's own requests (ADR 0005).
 - Exemption notes (`perUlbExemptionNotes`: under review, or rejected and now failing) feed the ULB row
   badges and the detail summary's `exemptionUnderReviewUlbCount`; they are display-only.
+- Expiry notes (`perUlbExpiryNotes`, ADR 0012) are display-only too: the picker and saved rows carry `expiryNotes`
+  (ENDED or FLAGGED). Only ENDED with `excludeEnded` fails a ULB, through the evaluator, and its reason reads "Elected
+  body term ended on <date>". Anything cached from an eligibility check (display cache, preview) adds the IST day
+  to its key, so a term ending overnight shows the next morning. Rows the SO already approved (formjson 23
+  `rowExpiry.skipRowStatuses`, default 5 and 7) are not checked.
 - Submit's checks run before its transaction and are listed in ADR 0003; the update filter also
   pins `signedClaimFile.path`, `letterDetailsUpdatedAt` and `finalClaimPdf.sourceKey` as read. Inside the
   transaction it writes the per-State guard (`touchClaimUndoGuard`, as the SO's approve and return do) and

@@ -144,6 +144,23 @@ describe('UlbStateConditionsService', () => {
     expect(ebRow.findOne).toHaveBeenCalledWith(expect.objectContaining({ datasetVersion: 3 }));
   });
 
+  it('shows an ended Elected Body term as "Expired (date)"', async () => {
+    allAt(5);
+    formJson.findActiveByDesignYearAndFormId.mockResolvedValue({
+      data: [],
+      claimEligibility: {
+        evaluator: { config: { rowExpiry: { dateField: 'dateOfExpiry', appliesToValues: ['Constituted'] } } },
+      },
+    });
+    ebRow.findOne.mockReturnValue(
+      q({ electedBodyStatus: 'Constituted', dateOfExpiry: new Date('2020-01-31T00:00:00.000Z') }),
+    );
+
+    const result = await service.resolve(stateId, ulbId, yearId);
+
+    expect(result.electedBody).toMatchObject({ visible: true, value: 'Expired (31 Jan 2020)' });
+  });
+
   it('lets a whole-State SFC exemption stand in for SFC, shown as "Exempted"', async () => {
     allAt(FORM_STATUS.UNDER_REVIEW_BY_SO);
     sfcModel.findOne.mockReturnValue(q(null));

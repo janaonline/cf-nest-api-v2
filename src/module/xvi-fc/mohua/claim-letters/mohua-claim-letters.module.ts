@@ -18,6 +18,13 @@ import { RequestExemptionMohuaModule } from '../request-exemption/request-exempt
 import { MohuaClaimLettersController } from './mohua-claim-letters.controller';
 import { MohuaClaimLettersService } from './mohua-claim-letters.service';
 import { MohuaUlbEligibilityService } from './mohua-ulb-eligibility.service';
+import { FormJsonModule } from 'src/master/form-json/form-json.module';
+import {
+  ElectedUrbanLocalBodiesRow,
+  ElectedUrbanLocalBodiesRowSchema,
+} from 'src/schemas/xvi-fc/state/elected-urban-local-bodies-row.schema';
+import { EulbFormJsonConfigService } from 'src/module/xvi-fc/state/elected-urban-local-bodies/services/form-json/elected-urban-local-bodies-form-json.service';
+import { MohuaClaimLetterExpiryService } from './mohua-claim-letter-expiry.service';
 
 /** MoHUA-side claim letter screens — read-only, decoupled from the State-side claim-letter module. */
 @Module({
@@ -32,12 +39,19 @@ import { MohuaUlbEligibilityService } from './mohua-ulb-eligibility.service';
       { name: XviFcEligibilityExemption.name, schema: XviFcEligibilityExemptionSchema },
       { name: OmUlb.name, schema: OmUlbSchema },
       { name: Om.name, schema: OmSchema },
+      { name: ElectedUrbanLocalBodiesRow.name, schema: ElectedUrbanLocalBodiesRowSchema },
     ]),
     XviFcCommonModule,
     ClaimLetterModule,
     RequestExemptionMohuaModule,
+    FormJsonModule,
   ],
   controllers: [MohuaClaimLettersController],
-  providers: [MohuaClaimLettersService, MohuaUlbEligibilityService],
+  providers: [
+    MohuaClaimLettersService,
+    MohuaUlbEligibilityService,
+    MohuaClaimLetterExpiryService,
+    EulbFormJsonConfigService,
+  ],
 })
 export class MohuaClaimLettersModule {}

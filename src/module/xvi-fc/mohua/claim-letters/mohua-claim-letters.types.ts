@@ -3,6 +3,7 @@ import type {
   MOHUA_CLAIM_LETTERS_ULB_STATUS,
 } from './mohua-claim-letters.constants';
 import type { ClaimLetterColumnKind } from 'src/module/xvi-fc/state/claim-letter/types/claim-letter-document.types';
+import type { RowExpiryClassification, RowExpiryView } from 'src/module/xvi-fc/common/utils/row-expiry.util';
 
 /** All money is whole Rupees, as everywhere else in xvi-fc; the UI converts to crore for display. */
 export interface MohuaClaimLettersStateRow {
@@ -208,6 +209,26 @@ export interface MohuaClaimLetterUlbRow {
   soDecision: MohuaClaimLetterSoDecision | null;
   /** The ULB's own discretionary exemptions the letter relied on, with their live status (5, 6 or 7). */
   exemptions: MohuaClaimLetterUlbExemption[];
+  /** The Elected Body term the letter relied on, when it has ended or ends before the cutoff. */
+  expiry: MohuaClaimLetterUlbExpiry | null;
+}
+
+export interface MohuaClaimLetterUlbExpiry extends RowExpiryClassification {
+  /** Ended after the letter was submitted (it passed then), so the SO decides. */
+  afterSubmission: boolean;
+}
+
+/** The cutoff in use and which of the letter's ULBs it flags (the whole letter, before search). */
+export interface MohuaClaimLetterExpiry extends RowExpiryView {
+  flaggedCount: number;
+  flaggedUlbIds: string[];
+}
+
+/** The SO's bulk return mark: who was marked, and who was left for a one-by-one decision. */
+export interface MohuaClaimLetterBulkDecision {
+  markedUlbIds: string[];
+  skipped: { ulbId: string; name: string; reason: string }[];
+  soDecision: MohuaClaimLetterSoDecision | null;
 }
 
 export interface MohuaClaimLetterUlbExemption {
@@ -232,6 +253,8 @@ export interface MohuaClaimLetterSoDecision {
 export interface MohuaClaimLetterUlbs {
   items: MohuaClaimLetterUlbRow[];
   pagination: { page: number; limit: number; total: number; totalPages: number };
+  /** Null once the letter is past SO approval (`rowExpiry.skipRowStatuses`): the page shows no term flags. */
+  expiry: MohuaClaimLetterExpiry | null;
 }
 
 // ─── ULB Eligibility page ───────────────────────────────────────────────────
@@ -258,6 +281,10 @@ export interface MohuaUlbEligibilityBuildRow {
   cells: string[];
   /** Whole Rupees for an amount column (14th FC unspent, 0 = Nil), null for the others. */
   amounts: (number | null)[];
+  /** Per column: Elected Body term ENDED / FLAGGED (ends within `flagWithin`), else null. */
+  flags: ('ENDED' | 'FLAGGED' | null)[];
+  /** Per column: hover text for a flagged cell, else null. */
+  details: (string | null)[];
   eligible: boolean;
   /** Criterion types the ULB fails, plus NO_ALLOCATION. */
   failedConditions: string[];
@@ -304,6 +331,8 @@ export interface MohuaUlbEligibilityRow {
   untied: number | null;
   cells: string[];
   amounts: (number | null)[];
+  flags: MohuaUlbEligibilityBuildRow['flags'];
+  details: (string | null)[];
   eligible: boolean;
   failedConditions: string[];
   exemptionStatuses: number[];
