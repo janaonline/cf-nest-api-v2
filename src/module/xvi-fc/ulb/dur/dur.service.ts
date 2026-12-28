@@ -432,6 +432,10 @@ export class DurService {
       {
         _id: dur._id,
         currentFormStatus: { $in: ULB_EDITABLE_STATUS_IDS },
+        // A new return restarts the replacement count, so the count above only holds for these decisions.
+        'stateDecision.decidedAt': dur.stateDecision?.decidedAt ?? null,
+        'mohuaDecision.decidedAt': dur.mohuaDecision?.decidedAt ?? null,
+        'pmuDecision.decidedAt': dur.pmuDecision?.decidedAt ?? null,
         documents: { $elemMatch: unchangedSlotMatch(dto.docId, docSlot) },
       },
       {

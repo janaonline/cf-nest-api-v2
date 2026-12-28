@@ -295,6 +295,46 @@ describe('DurService', () => {
         expect(savedCount()).toBeUndefined();
       });
 
+      it.each(RETURNED)(
+        'saves the count only while the decisions it was read from are unchanged: %s',
+        async (_by, status) => {
+          const dur = returnedDur(status, HOUR, 1) as ReturnType<typeof returnedDur> &
+            Record<'stateDecision' | 'mohuaDecision' | 'pmuDecision', { decidedAt: Date } | null>;
+
+          await upload(dur);
+
+          expect(mockDurModel.updateOne).toHaveBeenCalledWith(
+            {
+              _id: durId,
+              currentFormStatus: { $in: ULB_EDITABLE_STATUS_IDS },
+              'stateDecision.decidedAt': dur.stateDecision?.decidedAt,
+              'mohuaDecision.decidedAt': dur.mohuaDecision?.decidedAt ?? null,
+              'pmuDecision.decidedAt': dur.pmuDecision?.decidedAt ?? null,
+              documents: {
+                $elemMatch: { docId: 'tiedGrant', 'currentUpload.uploadId': null, processingStatus: 'PASSED' },
+              },
+            },
+            expect.anything(),
+          );
+        },
+      );
+
+      it('returns 409 and saves nothing when the DUR was submitted and returned again during the upload', async () => {
+        const returnedAgainAt = new Date();
+        // As MongoDB would: a pinned date that is not the stored one matches nothing.
+        mockDurModel.updateOne.mockImplementation((filter: Record<string, unknown>) => {
+          const pinned = filter['stateDecision.decidedAt'];
+          return Promise.resolve({ modifiedCount: pinned === undefined || pinned === returnedAgainAt ? 1 : 0 });
+        });
+
+        const result = upload(returnedDur(FORM_STATUS.RETURNED_BY_STATE, HOUR, 2));
+
+        await expect(result).rejects.toBeInstanceOf(ConflictException);
+        await expect(result).rejects.toThrow(/changed while your request was being processed/);
+        expect(mockUploadHistoryModel.create).not.toHaveBeenCalled();
+        expect(mockDurQueue.add).not.toHaveBeenCalled();
+      });
+
       it.each([
         ['full limit for a file from before the return', FORM_STATUS.RETURNED_BY_STATE, 0, 3, 3],
         ['full limit for a file replaced before this limit existed', FORM_STATUS.RETURNED_BY_STATE, HOUR, 0, 3],
@@ -318,6 +358,9 @@ describe('DurService', () => {
         {
           _id: durId,
           currentFormStatus: { $in: ULB_EDITABLE_STATUS_IDS },
+          'stateDecision.decidedAt': null,
+          'mohuaDecision.decidedAt': null,
+          'pmuDecision.decidedAt': null,
           documents: { $elemMatch: { docId: 'tiedGrant', 'currentUpload.uploadId': null, processingStatus: null } },
         },
         expect.anything(),
