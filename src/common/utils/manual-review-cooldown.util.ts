@@ -71,12 +71,20 @@ export const DUR_FIRST_ATTEMPT_MESSAGE = firstAttemptMessage(DUR_MIN_FAILED_UPLO
 
 /** How many times a ULB may throw away a document that already PASSED validation (remove it or upload
  *  over it). 0: a passed document is locked as soon as it passes. A State/SO return lifts the lock.
- *  The UI mirrors this value (upload-documents / dur components). */
+ *  The UI mirrors this value (upload-documents). A returned DUR has its own limit, below. */
 export const MAX_PASSED_REPLACEMENTS = 0;
 
 export const PASSED_REPLACEMENTS_EXHAUSTED_MESSAGE =
   `This document has passed validation and is locked. ` +
   `If it needs to change, please email ${MANUAL_REVIEW_SUPPORT_EMAIL}.`;
+
+/** DUR only: how many times a ULB may replace each PASSED file after a return. Every return starts the count again. */
+export const DUR_MAX_REPLACEMENTS_AFTER_RETURN = 3;
+
+export const DUR_REPLACEMENTS_EXHAUSTED_MESSAGE =
+  `You have replaced this file ${DUR_MAX_REPLACEMENTS_AFTER_RETURN} times, which is the limit. ` +
+  `If the file is correct, submit the form. ` +
+  `If it still needs to change, email ${MANUAL_REVIEW_SUPPORT_EMAIL}.`;
 
 /**
  * Discarding the current upload of a slot: is it allowed, and what should `passedReplacementsUsed` become?

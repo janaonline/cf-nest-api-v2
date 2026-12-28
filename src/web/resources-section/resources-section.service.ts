@@ -130,22 +130,22 @@ export class ResourcesSectionService {
   // Raw PDF files (before 2019-20)
   async getRawFilesBefore1920(query: QueryResourcesSectionDto) {
     const pipeline = getRawFilesBefore1920Pipeline(query);
-    const results = await this.dataCollectionModel.aggregate(pipeline).exec();
+    const results = await this.dataCollectionModel.aggregate<DataSets>(pipeline).exec();
     return this.responseStructure(true, results);
   }
 
   // Budget files. From 2026-27, only once the ULB's OM is generated.
   async getBudget(query: QueryResourcesSectionDto) {
     const pipeline = getBudgetPipeline(query, await this.getPublicUlbs(query));
-    const results = await this.budgetDocModel.aggregate(pipeline).exec();
+    const results = await this.budgetDocModel.aggregate<DataSets>(pipeline).exec();
     return this.responseStructure(true, results);
   }
 
-  // Response formatting helper
+  // Response formatting helper. A ULB found in both sources has two rows but counts once.
   private responseStructure(
     success: boolean,
-    results: any[],
-    message = `${results.length} ULB(s) found for selected filters.`,
+    results: DataSets[],
+    message = `${new Set(results.map((row) => String(row.ulbId))).size} ULB(s) found for selected filters.`,
   ) {
     return {
       success,

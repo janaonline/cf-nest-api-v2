@@ -990,6 +990,89 @@ describe('BankAccountService scope enforcement', () => {
     expect(res.data?.ifscVerified).toBe(false);
   });
 
+  it('POST refuses to replace a form the State is reviewing, so the State decides on what it opened', async () => {
+    bankAccountModel.findOne.mockReturnValue(q({ currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_STATE }));
+    const user = makeUser({ role: UserRole.ULB, scope: Scope.ULB, accessLevel: AccessLevel.ADMIN, ulb: ulbId });
+
+    await expect(service.submitBankAccount(makeSubmitDto(), user)).rejects.toThrow(ConflictException);
+    expect(bankAccountModel.findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  it('POST refuses when a concurrent submit put the form under review between the check and the write', async () => {
+    bankAccountModel.findOne
+      .mockReturnValueOnce(q(null)) // the status check before the write
+      .mockReturnValueOnce(q({ currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_STATE })); // after the write is refused
+    bankAccountModel.findOneAndUpdate.mockImplementation(() => ({
+      lean: jest.fn().mockReturnThis(),
+      exec: jest.fn().mockRejectedValue(Object.assign(new Error('E11000 duplicate key'), { code: 11000 })),
+    }));
+    const user = makeUser({ role: UserRole.ULB, scope: Scope.ULB, accessLevel: AccessLevel.ADMIN, ulb: ulbId });
+
+    await expect(service.submitBankAccount(makeSubmitDto(), user)).rejects.toThrow('cannot be submitted while its status');
+  });
+
+  it('POST still succeeds when only the SUBMITTED log write fails, since the form is saved', async () => {
+    bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) => q({ _id: new Types.ObjectId(), ...update.$set }));
+    formLogModel.create.mockRejectedValue(new Error('log store down'));
+    const user = makeUser({ role: UserRole.ULB, scope: Scope.ULB, accessLevel: AccessLevel.ADMIN, ulb: ulbId });
+
+    const res = await service.submitBankAccount(makeSubmitDto(), user);
+
+    expect(res.success).toBe(true);
+  });
+
+  describe('STATE decision - IFSC not verified and changed forms (TS-1537)', () => {
+    const admin = () => makeUser({ role: UserRole.ADMIN, scope: Scope.ADMIN, accessLevel: AccessLevel.ADMIN });
+    const underReview = (overrides: Record<string, unknown> = {}) => ({
+      _id: new Types.ObjectId(),
+      ulb: ulbId,
+      designYear: new Types.ObjectId(),
+      ifscCode: 'SBIN0123456',
+      ifscVerified: true,
+      accountNumberMasked: '********9012',
+      proofFile: { originalName: 'proof.pdf', mimeType: 'application/pdf', sizeKb: 1, s3Key: 'k', sha256: validSha256 },
+      currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_STATE,
+      updatedAt: new Date('2026-12-20T10:00:00.000Z'),
+      ...overrides,
+    });
+
+    it('bulk approve skips a form whose IFSC was not verified, naming why', async () => {
+      const record = underReview({ ifscVerified: false });
+      bankAccountModel.findById.mockReturnValue(q(record));
+
+      const res = await service.bulkDecideBankAccount({ ids: [record._id.toString()], decision: 'APPROVED' } as never, admin());
+
+      expect(res.data?.results[0]).toMatchObject({ success: false, error: expect.stringContaining('IFSC not verified') });
+      expect(bankAccountModel.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it('approves an unverified IFSC one at a time, pinned on the status and last update it read', async () => {
+      const record = underReview({ ifscVerified: false });
+      bankAccountModel.findById.mockReturnValue(q(record));
+      bankAccountModel.findOneAndUpdate.mockImplementation((_filter, update) => q({ ...record, ...update.$set }));
+
+      await service.decideBankAccount(record._id.toString(), { decision: 'APPROVED' } as never, admin());
+
+      const [filter] = bankAccountModel.findOneAndUpdate.mock.calls[0] as [Record<string, unknown>];
+      expect(filter).toEqual({
+        _id: record._id,
+        currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_STATE,
+        updatedAt: record.updatedAt,
+      });
+    });
+
+    it('refuses a decision when the form changed in between, and logs nothing', async () => {
+      const record = underReview();
+      bankAccountModel.findById.mockReturnValue(q(record));
+      bankAccountModel.findOneAndUpdate.mockReturnValue(q(null));
+
+      await expect(
+        service.decideBankAccount(record._id.toString(), { decision: 'APPROVED' } as never, admin()),
+      ).rejects.toThrow(ConflictException);
+      expect(formLogModel.create).not.toHaveBeenCalled();
+    });
+  });
+
   it('POST fails closed when the Razorpay IFSC lookup is unreachable', async () => {
     jest.spyOn(axios, 'get').mockRejectedValue(new Error('network error'));
     jest.spyOn(axios, 'isAxiosError').mockReturnValue(false);
@@ -1098,6 +1181,22 @@ describe('BankAccountService scope enforcement', () => {
     expect(filter).toEqual({
       ulb: new Types.ObjectId(dto.ulbId),
       designYear: new Types.ObjectId(dto.designYearId),
+      // Only a form the ULB may still submit is replaced (TS-1537).
+      $or: [
+        {
+          currentFormStatus: {
+            $in: [
+              FORM_STATUS.NOT_STARTED,
+              FORM_STATUS.IN_PROGRESS,
+              FORM_STATUS.RETURNED_BY_STATE,
+              FORM_STATUS.RETURNED_BY_MOHUA,
+              FORM_STATUS.RETURNED_BY_PMU,
+              FORM_STATUS.RETURNED_BY_SO,
+            ],
+          },
+        },
+        { currentFormStatus: null },
+      ],
     });
     expect(options).toMatchObject({ upsert: true, new: true, runValidators: true });
   });

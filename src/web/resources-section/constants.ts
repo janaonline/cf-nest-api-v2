@@ -338,7 +338,7 @@ export const getBudgetPipeline = (query: QueryResourcesSectionDto, publicUlbs: P
   };
 
   if (state) matchCondition2['ulbData.state'] = new Types.ObjectId(state);
-  if (popCat) matchCondition2['ulbData.state'] = popCat;
+  if (popCat) matchCondition2['popCat'] = popCat;
   if (ulbType) matchCondition2['ulbData.ulbType'] = new Types.ObjectId(ulbType);
 
   return [
