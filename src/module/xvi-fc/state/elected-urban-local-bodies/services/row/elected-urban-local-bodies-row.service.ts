@@ -43,7 +43,10 @@ import {
 import { Ulb, UlbDocument } from 'src/schemas/ulb.schema';
 import { UlbEligibilityService } from 'src/module/ulb-eligibility/ulb-eligibility.service';
 import { CANTONMENT_BOARD_XVIFC_INELIGIBLE_MESSAGE } from 'src/module/ulb-eligibility/ulb-eligibility.constants';
-import { ERROR_EXCEL_HEADERS } from 'src/module/xvi-fc/state/elected-urban-local-bodies/constants/elected-urban-local-bodies.constants';
+import {
+  ERROR_EXCEL_HEADERS,
+  EULB_DEFAULT_TERM,
+} from 'src/module/xvi-fc/state/elected-urban-local-bodies/constants/elected-urban-local-bodies.constants';
 import type { GetElectedUrbanLocalBodiesRowsQueryDto } from 'src/module/xvi-fc/state/elected-urban-local-bodies/dto/get-elected-urban-local-bodies-rows-query.dto';
 import type { UpdateElectedUrbanLocalBodiesRowDto } from 'src/module/xvi-fc/state/elected-urban-local-bodies/dto/update-elected-urban-local-bodies-row.dto';
 import {
@@ -54,6 +57,12 @@ import { EulbFormJsonConfigService } from 'src/module/xvi-fc/state/elected-urban
 import { getFieldsByType } from 'src/module/xvi-fc/state/elected-urban-local-bodies/helpers/elected-urban-local-bodies-form-json.helpers';
 import type { EulbValidationSummary } from 'src/module/xvi-fc/state/elected-urban-local-bodies/types/elected-urban-local-bodies.types';
 import type { EulbValidationStatus } from 'src/schemas/xvi-fc/state/elected-urban-local-bodies-form.schema';
+import {
+  buildExpiryBeforeFilter,
+  classifyRowExpiry,
+  flaggedExpiry,
+  resolveScreenExpiryWindow,
+} from 'src/module/xvi-fc/common/utils/row-expiry.util';
 
 interface UlbLean {
   _id: Types.ObjectId;
@@ -118,12 +127,33 @@ export class ElectedUrbanLocalBodiesRowService {
       filter['$or'] = [{ censusCode: regex }, { ulbName: regex }];
     }
 
-    const [rows, total] = await Promise.all([
+    const policy = await this.eulbFormJsonConfig.loadExpiryPolicy(yearId);
+    const term = policy ?? EULB_DEFAULT_TERM;
+    const { window, view } = resolveScreenExpiryWindow(policy, query.expiryBefore);
+    const flaggedFilter = buildExpiryBeforeFilter(term, 'electedBodyStatus', window.cutoff);
+    // Own $and: the expiry clause has a $or of its own, next to the search $or.
+    if (query.flaggedOnly) filter['$and'] = [flaggedFilter];
+
+    const [rawRows, total, flaggedCount] = await Promise.all([
       this.rowModel.find(filter).sort({ validationStatus: 1, rowNumber: 1 }).skip(skip).limit(limit).lean().exec(),
       this.rowModel.countDocuments(filter).exec(),
+      this.rowModel.countDocuments({ form: formDoc._id, datasetVersion: activeVersion, $and: [flaggedFilter] }).exec(),
     ]);
 
-    return xviFcSuccess('Rows fetched.', { rows, total, page, limit });
+    const rows = rawRows.map((row) => ({
+      ...row,
+      expiry: flaggedExpiry(
+        classifyRowExpiry(
+          row.electedBodyStatus,
+          (row as Record<string, unknown>)[term.dateField],
+          term,
+          window,
+          row.rowStatus,
+        ),
+      ),
+    }));
+
+    return xviFcSuccess('Rows fetched.', { rows, total, page, limit, expiry: { ...view, flaggedCount } });
   }
 
   async updateRow(

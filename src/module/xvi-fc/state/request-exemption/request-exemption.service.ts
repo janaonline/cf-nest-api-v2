@@ -80,6 +80,7 @@ import type {
   RequestExemptionReasonOption,
   RequestExemptionSaveResponseData,
 } from './request-exemption.types';
+import { isEndedTermBlocked, readRowExpiryPolicy } from 'src/module/xvi-fc/common/utils/row-expiry.util';
 
 /** Maps a per-ULB reason formId to its Annual Accounts section type; formId 23 (Elected Body) is
  *  checked separately by `assertElectedBodyRowNotAlreadyEligible`. See CLAUDE.md's Invariants
@@ -649,7 +650,8 @@ export class RequestExemptionService {
   }
 
   /** Elected Body (23): each ULB's value on the active dataset, and the values that already count as
-   *  eligible (Elected Body's own live claim config). Null when nothing has been uploaded yet. */
+   *  eligible (Elected Body's own live claim config). A row whose term has ended is left out, so it can be
+   *  exempted (state/claim-letter ADR 0012). Null when nothing has been uploaded yet. */
   private async loadElectedBodyStatuses(
     ulbs: Types.ObjectId[],
     state: Types.ObjectId,
@@ -662,22 +664,33 @@ export class RequestExemptionService {
       .exec();
     if (!form) return null;
 
-    const [rows, formJson] = await Promise.all([
-      this.electedBodyRowModel
-        .find(
-          { ulbId: { $in: ulbs }, year, datasetVersion: form.activeDatasetVersion, isActive: true },
-          { ulbId: 1, electedBodyStatus: 1 },
-        )
-        .lean<{ ulbId: Types.ObjectId; electedBodyStatus?: string }[]>()
-        .exec(),
-      this.formJsonService.findActiveByDesignYearAndFormId(yearId, EULB_FORM_ID),
-    ]);
+    // The formjson first: the expiry date field it names is part of the row projection.
+    const formJson = await this.formJsonService.findActiveByDesignYearAndFormId(yearId, EULB_FORM_ID);
     const rowMatch = formJson.claimEligibility?.evaluator?.config as ClaimEligibilityRowMatchConfig | undefined;
+    const expiryPolicy = readRowExpiryPolicy(formJson.claimEligibility);
+    const projection: Record<string, 1> = { ulbId: 1, electedBodyStatus: 1, rowStatus: 1 };
+    if (expiryPolicy) projection[expiryPolicy.dateField] = 1;
+    const rows = await this.electedBodyRowModel
+      .find({ ulbId: { $in: ulbs }, year, datasetVersion: form.activeDatasetVersion, isActive: true }, projection)
+      .lean<(Record<string, unknown> & { ulbId: Types.ObjectId; electedBodyStatus?: string })[]>()
+      .exec();
+
+    // An SO-approved row is never "ended" (skipRowStatuses), as in MoHUA's decide-time check.
+    const asOf = new Date();
+    const counted = rows.filter(
+      (row) =>
+        row.electedBodyStatus &&
+        !isEndedTermBlocked(
+          expiryPolicy,
+          row.electedBodyStatus,
+          expiryPolicy ? row[expiryPolicy.dateField] : null,
+          asOf,
+          row['rowStatus'],
+        ),
+    );
     return {
       eligibleValues: rowMatch?.rowEligibleValues ?? [],
-      statusByUlb: new Map(
-        rows.filter((row) => row.electedBodyStatus).map((row) => [String(row.ulbId), row.electedBodyStatus!]),
-      ),
+      statusByUlb: new Map(counted.map((row) => [String(row.ulbId), row.electedBodyStatus!])),
     };
   }
 

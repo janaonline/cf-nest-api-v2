@@ -861,6 +861,65 @@ describe('RequestExemptionService', () => {
         ).rejects.toThrow(ConflictException);
       });
 
+      it('allows filing for a "Constituted" row whose term has ended (rowExpiry)', async () => {
+        formJsonService.findActiveByDesignYearAndFormId.mockResolvedValue({
+          claimEligibility: {
+            evaluator: {
+              config: {
+                rowEligibleValues: ['Constituted', '6th Schedule'],
+                rowExpiry: { dateField: 'dateOfExpiry', appliesToValues: ['Constituted'], excludeEnded: true },
+              },
+            },
+          },
+        });
+        electedBodyFormModel.findOne.mockReturnValue(q({ activeDatasetVersion: 2 }));
+        electedBodyRowModel.findOne.mockReturnValue(
+          q({ electedBodyStatus: 'Constituted', dateOfExpiry: new Date('2020-01-01T00:00:00.000Z') }),
+        );
+        model.create.mockResolvedValue([{ _id: new Types.ObjectId() }]);
+
+        await expect(
+          service.finalSubmit(
+            makeDto({ data: { ...validData, reasonForExemption: [23] } }),
+            stateReviewer,
+            '127.0.0.1',
+            'jest',
+          ),
+        ).resolves.toBeDefined();
+        expect(electedBodyRowModel.findOne).toHaveBeenCalledWith(expect.anything(), {
+          ulbId: 1,
+          electedBodyStatus: 1,
+          rowStatus: 1,
+          dateOfExpiry: 1,
+        });
+      });
+
+      it('blocks (409) filing for an ended "Constituted" row the SO already approved (skipRowStatuses)', async () => {
+        formJsonService.findActiveByDesignYearAndFormId.mockResolvedValue({
+          claimEligibility: {
+            evaluator: {
+              config: {
+                rowEligibleValues: ['Constituted', '6th Schedule'],
+                rowExpiry: { dateField: 'dateOfExpiry', appliesToValues: ['Constituted'], excludeEnded: true },
+              },
+            },
+          },
+        });
+        electedBodyFormModel.findOne.mockReturnValue(q({ activeDatasetVersion: 2 }));
+        electedBodyRowModel.findOne.mockReturnValue(
+          q({ electedBodyStatus: 'Constituted', dateOfExpiry: new Date('2020-01-01T00:00:00.000Z'), rowStatus: 5 }),
+        );
+
+        await expect(
+          service.finalSubmit(
+            makeDto({ data: { ...validData, reasonForExemption: [23] } }),
+            stateReviewer,
+            '127.0.0.1',
+            'jest',
+          ),
+        ).rejects.toThrow(ConflictException);
+      });
+
       it('blocks (409) filing when the ULB’s row is already "6th Schedule" (already eligible)', async () => {
         electedBodyFormModel.findOne.mockReturnValue(q({ activeDatasetVersion: 2 }));
         electedBodyRowModel.findOne.mockReturnValue(q({ electedBodyStatus: '6th Schedule' }));

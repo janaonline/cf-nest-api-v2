@@ -166,6 +166,7 @@ const mockRowTypedFields: EulbTypedFieldConfig[] = [
 
 const mockEulbFormJsonConfigService = {
   loadFields: jest.fn().mockResolvedValue(mockRowTypedFields),
+  loadExpiryPolicy: jest.fn().mockResolvedValue(null),
 };
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
@@ -261,14 +262,30 @@ describe('ElectedUrbanLocalBodiesRowService', () => {
     it('throws ForbiddenException for a state user accessing a different state', async () => {
       const wrongStateUser = stateUser(new Types.ObjectId()); // different from stateOid
       await expect(
-        service.updateRow(stateOid.toString(), yearOid.toString(), rowOid.toString(), {}, wrongStateUser, '127.0.0.1', 'jest'),
+        service.updateRow(
+          stateOid.toString(),
+          yearOid.toString(),
+          rowOid.toString(),
+          {},
+          wrongStateUser,
+          '127.0.0.1',
+          'jest',
+        ),
       ).rejects.toThrow(ForbiddenException);
     });
 
     it('throws NotFoundException when the row does not exist', async () => {
       rowModel['findOne'] = jest.fn().mockReturnValue(q(null));
       await expect(
-        service.updateRow(stateOid.toString(), yearOid.toString(), rowOid.toString(), {}, adminUser, '127.0.0.1', 'jest'),
+        service.updateRow(
+          stateOid.toString(),
+          yearOid.toString(),
+          rowOid.toString(),
+          {},
+          adminUser,
+          '127.0.0.1',
+          'jest',
+        ),
       ).rejects.toThrow(NotFoundException);
     });
 
@@ -370,7 +387,15 @@ describe('ElectedUrbanLocalBodiesRowService', () => {
 
       let caught: unknown;
       try {
-        await service.updateRow(stateOid.toString(), yearOid.toString(), rowOid.toString(), {}, adminUser, '127.0.0.1', 'jest');
+        await service.updateRow(
+          stateOid.toString(),
+          yearOid.toString(),
+          rowOid.toString(),
+          {},
+          adminUser,
+          '127.0.0.1',
+          'jest',
+        );
       } catch (e) {
         caught = e;
       }
@@ -425,13 +450,23 @@ describe('ElectedUrbanLocalBodiesRowService', () => {
       rowModel['findOne'] = jest.fn().mockReturnValue(q({ ...mockRow, rowStatus: FORM_STATUS.UNDER_REVIEW_BY_MOHUA }));
 
       await expect(
-        service.updateRow(stateOid.toString(), yearOid.toString(), rowOid.toString(), {}, adminUser, '127.0.0.1', 'jest'),
+        service.updateRow(
+          stateOid.toString(),
+          yearOid.toString(),
+          rowOid.toString(),
+          {},
+          adminUser,
+          '127.0.0.1',
+          'jest',
+        ),
       ).rejects.toThrow(ForbiddenException);
       expect(rowModel['findByIdAndUpdate']).not.toHaveBeenCalled();
     });
 
     it('allows editing a rejected row even while the form itself is still UNDER_REVIEW_BY_PMU (another row still pending)', async () => {
-      formModel['findOne'] = jest.fn().mockReturnValue(q({ ...mockForm, currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_PMU }));
+      formModel['findOne'] = jest
+        .fn()
+        .mockReturnValue(q({ ...mockForm, currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_PMU }));
       rowModel['findOne'] = jest.fn().mockReturnValue(q({ ...mockRow, rowStatus: FORM_STATUS.RETURNED_BY_PMU }));
       rowModel['findByIdAndUpdate'] = jest
         .fn()
@@ -451,7 +486,9 @@ describe('ElectedUrbanLocalBodiesRowService', () => {
       // Form was already UNDER_REVIEW_BY_PMU — no parent-status flip/history needed (fromStatus ===
       // toStatus); formModel.findByIdAndUpdate is still called once, but only by the unconditional
       // recalculateFormSummary at the end of updateRow, never with a currentFormStatus field.
-      const parentUpdateCalls = formModel['findByIdAndUpdate'].mock.calls as Array<[unknown, { $set: Record<string, unknown> }]>;
+      const parentUpdateCalls = formModel['findByIdAndUpdate'].mock.calls as Array<
+        [unknown, { $set: Record<string, unknown> }]
+      >;
       expect(parentUpdateCalls.every(([, update]) => !('currentFormStatus' in update.$set))).toBe(true);
       expect(historyModel['create']).not.toHaveBeenCalled();
     });
@@ -463,7 +500,9 @@ describe('ElectedUrbanLocalBodiesRowService', () => {
         .mockReturnValue(q({ ...updatedRow, rowStatus: FORM_STATUS.RETURNED_BY_PMU }));
       // form currentFormStatus defaults to IN_PROGRESS in mockForm — override to the settled outcome
       // this scenario starts from.
-      formModel['findOne'] = jest.fn().mockReturnValue(q({ ...mockForm, currentFormStatus: FORM_STATUS.RETURNED_BY_PMU }));
+      formModel['findOne'] = jest
+        .fn()
+        .mockReturnValue(q({ ...mockForm, currentFormStatus: FORM_STATUS.RETURNED_BY_PMU }));
 
       const result = await service.updateRow(
         stateOid.toString(),
@@ -510,7 +549,15 @@ describe('ElectedUrbanLocalBodiesRowService', () => {
       rowModel['bulkWrite'] = jest.fn().mockRejectedValue(new Error('db error'));
 
       await expect(
-        service.updateRow(stateOid.toString(), yearOid.toString(), rowOid.toString(), {}, adminUser, '127.0.0.1', 'jest'),
+        service.updateRow(
+          stateOid.toString(),
+          yearOid.toString(),
+          rowOid.toString(),
+          {},
+          adminUser,
+          '127.0.0.1',
+          'jest',
+        ),
       ).rejects.toThrow();
 
       expect(mockSession.abortTransaction).toHaveBeenCalled();
@@ -546,6 +593,51 @@ describe('ElectedUrbanLocalBodiesRowService', () => {
       const ulbNameRegex = orClauses.find((c) => 'ulbName' in c)?.['ulbName'] as RegExp;
       expect(ulbNameRegex).toBeInstanceOf(RegExp);
       expect(ulbNameRegex.source).toBe('Alpha\\(');
+    });
+
+    describe('term expiry', () => {
+      beforeEach(() => {
+        jest.useFakeTimers({ now: new Date('2026-12-22T06:00:00.000Z'), doNotFake: ['nextTick', 'setImmediate'] });
+      });
+      afterEach(() => jest.useRealTimers());
+
+      it('marks ended and ending terms and reports the cutoff and how many rows it flags', async () => {
+        rowModel['find'] = jest.fn().mockReturnValue(
+          q([
+            { ...mockRow, dateOfExpiry: new Date('2026-12-21T00:00:00.000Z') },
+            { ...mockRow, dateOfExpiry: '2026-12-28' },
+            { ...mockRow, dateOfExpiry: new Date('2031-11-22T00:00:00.000Z') },
+            { ...mockRow, electedBodyStatus: '6th Schedule', dateOfExpiry: null },
+          ]),
+        );
+        rowModel['countDocuments'] = jest.fn().mockReturnValueOnce(q(4)).mockReturnValueOnce(q(2));
+
+        const result = await service.getRows(stateOid.toString(), yearOid.toString(), {}, adminUser);
+        const data = result.data as {
+          rows: Array<{ expiry: { state: string; daysLeft: number } | null }>;
+          expiry: unknown;
+        };
+
+        expect(data.rows.map((r) => r.expiry?.state ?? null)).toEqual(['ENDED', 'FLAGGED', null, null]);
+        expect(data.rows[1].expiry?.daysLeft).toBe(6);
+        expect(data.expiry).toMatchObject({ today: '2026-12-22', cutoff: '2026-12-29', flaggedCount: 2 });
+      });
+
+      it('lists only the flagged rows when asked, next to the search', async () => {
+        rowModel['find'] = jest.fn().mockReturnValue(q([]));
+        rowModel['countDocuments'] = jest.fn().mockReturnValue(q(0));
+
+        await service.getRows(
+          stateOid.toString(),
+          yearOid.toString(),
+          { search: 'City', flaggedOnly: true, expiryBefore: '2027-01-31' },
+          adminUser,
+        );
+
+        const filter = rowModel['find'].mock.calls[0][0] as Record<string, unknown>;
+        expect(filter['$or']).toBeDefined();
+        expect(filter['$and']).toEqual([expect.objectContaining({ electedBodyStatus: { $in: ['Constituted'] } })]);
+      });
     });
   });
 

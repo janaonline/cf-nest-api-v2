@@ -32,6 +32,8 @@ export interface LoadActiveRowsBySelectAllMatchingParams<TRowDoc> extends GetAct
 Searchable fields vary by form and are provided by the caller.
 Skipped when search is absent. */
   buildSearchFilter: (search: string) => Record<string, unknown>;
+  /** Form-specific filters the list also applies (ANDed), e.g. Elected Body's status and term expiry. */
+  extraConditions?: Record<string, unknown>[];
 }
 
 export interface RowTransition<TRow extends PmuRowBase> {
@@ -59,7 +61,11 @@ export interface TransitionPmuRowsParams<TRowDoc, THistoryDoc, TRow extends PmuR
   buildSnapshot?: (row: TRow, newStatus: RowHistoryStatus, rejectionRemark: string | null) => Record<string, unknown>;
 }
 
-export interface UndoPmuRowsParams<TRowDoc, THistoryDoc, TRow extends PmuRowBase & { rejectionRemark?: string | null }> {
+export interface UndoPmuRowsParams<
+  TRowDoc,
+  THistoryDoc,
+  TRow extends PmuRowBase & { rejectionRemark?: string | null },
+> {
   rowModel: Model<TRowDoc>;
   rowHistoryModel: Model<THistoryDoc>;
   formId: Types.ObjectId;
@@ -167,6 +173,7 @@ export class PmuRowReviewHelper {
     if (params.datasetVersion !== undefined) filter['datasetVersion'] = params.datasetVersion;
     if (params.excludeRowIds?.length) filter['_id'] = { $nin: params.excludeRowIds };
     if (params.search) Object.assign(filter, params.buildSearchFilter(params.search));
+    if (params.extraConditions?.length) filter['$and'] = params.extraConditions;
 
     const query = params.rowModel.find(filter as FilterQuery<TRowDoc>).select(params.select);
     if (params.session) query.session(params.session);
@@ -252,7 +259,9 @@ export class PmuRowReviewHelper {
         row: row._id,
         previousStatus: row.rowStatus ?? null,
         currentStatus: FORM_STATUS.UNDO,
-        snapshot: params.buildSnapshot ? params.buildSnapshot(row, FORM_STATUS.UNDO, row.rejectionRemark ?? null) : null,
+        snapshot: params.buildSnapshot
+          ? params.buildSnapshot(row, FORM_STATUS.UNDO, row.rejectionRemark ?? null)
+          : null,
         createdAt: new Date(now),
       },
       {
@@ -260,9 +269,7 @@ export class PmuRowReviewHelper {
         row: row._id,
         previousStatus: FORM_STATUS.UNDO,
         currentStatus: FORM_STATUS.UNDER_REVIEW_BY_PMU,
-        snapshot: params.buildSnapshot
-          ? params.buildSnapshot(row, FORM_STATUS.UNDER_REVIEW_BY_PMU, null)
-          : null,
+        snapshot: params.buildSnapshot ? params.buildSnapshot(row, FORM_STATUS.UNDER_REVIEW_BY_PMU, null) : null,
         createdAt: new Date(now + 1),
       },
     ]);

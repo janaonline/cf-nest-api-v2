@@ -1,4 +1,5 @@
 import { FormStatusType } from 'src/common/constants/form-status.constants';
+import type { RowExpiryClassification } from 'src/module/xvi-fc/common/utils/row-expiry.util';
 
 // ─── formJson.claimEligibility config (brain §7.2) ─────────────────────────────
 
@@ -102,6 +103,8 @@ export interface RowEligibilityEvidence {
   exemptionId: string | null;
   exemptionStatus: number | null;
   exemptionKind: ClaimExemptionKind | null;
+  /** Set only when the source has `rowExpiry` and the row is checked (ENDED / FLAGGED / OK). */
+  expiry?: RowExpiryClassification;
 }
 
 /** One ULB's evidence for a ULB-owned form source (SLB, Annual Accounts, PFMS, DUR), from the same
@@ -143,6 +146,8 @@ export interface ClaimEligibilityRowMatchConfig {
    *  form — editing `rowAcceptedFormStatuses` changes behavior with no code change. */
   rowFormStatusField?: string;
   rowAcceptedFormStatuses?: number[];
+  /** Term expiry on a date field (Elected Body); see common/utils/row-expiry.util.ts. Absent = no expiry check. */
+  rowExpiry?: Record<string, unknown>;
 }
 
 export interface ClaimEligibilityEvaluatorConfig {

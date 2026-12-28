@@ -53,7 +53,8 @@ SO's `session` (a claim letter's approve or return), it leaves that to the SO, w
 formId 30/31 (Annual Accounts) and formId 22 (SFC Status) block approval when the real target form
 already has progress beyond `ULB_EDITABLE_STATUS_IDS`/`STATE_EDITABLE_STATUS_IDS`; formId 23
 (Elected Body) instead checks whether the ULB's current row value already satisfies the eligibility
-requirement, via `assertElectedBodyRowNotAlreadyEligible` — Elected Body has no per-ULB
+requirement, via `assertElectedBodyRowNotAlreadyEligible` (a term that has ended counts as not eligible,
+state/claim-letter ADR 0012) — Elected Body has no per-ULB
 submission-status document to check the way 30/31 do. formId 36 (DUR), 32 (SLB) and 33 (PFMS, found by
 `{ulb}` alone) use `assertUlbFormStillEditable`, the same rule as 30/31, reading the form through the lookup the
 filing check also uses (`common/utils/ulb-target-form-status.util.ts`); formId 25 (FC Unspent balance) uses

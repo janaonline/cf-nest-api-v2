@@ -26,7 +26,7 @@ import { isNationalDashboardScope } from 'src/module/xvi-fc/common/utils/xvi-fc-
 import { ApproveMohuaClaimLetterDto } from './mohua-claim-letters-approve.dto';
 import { ReturnMohuaClaimLetterDto } from './mohua-claim-letters-return.dto';
 import { DecideMohuaClaimLetterStateFormDto } from './mohua-claim-letters-state-form-decision.dto';
-import { DecideMohuaClaimLetterUlbDto } from './mohua-claim-letters-ulb-decision.dto';
+import { DecideMohuaClaimLetterUlbDto, DecideMohuaClaimLetterUlbsDto } from './mohua-claim-letters-ulb-decision.dto';
 import { MOHUA_CLAIM_LETTER_REVIEWER_FORBIDDEN_MESSAGE } from './mohua-claim-letters.constants';
 import { GetMohuaClaimLetterUlbsQueryDto, GetMohuaUlbEligibilityQueryDto } from './mohua-claim-letters-query.dto';
 import { MohuaClaimLettersService } from './mohua-claim-letters.service';
@@ -126,6 +126,21 @@ export class MohuaClaimLettersController {
       'State form decision saved.',
       await this.service.decideStateForm(claimLetterId, formId, dto.status, user),
     );
+  }
+
+  @ApiOperation({
+    summary:
+      "The SO's return mark on several ULBs at once (e.g. every flagged Elected Body term): same forms and remark for each. ULBs eligible via exemption or already marked are skipped and listed",
+  })
+  @Put('letter/:claimLetterId/ulbs/decision')
+  @RequirePermissions(Permission.APPROVE_STATE_SUBMISSIONS)
+  async decideUlbs(
+    @Param('claimLetterId', ParseObjectIdPipe) claimLetterId: string,
+    @Body() dto: DecideMohuaClaimLetterUlbsDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    assertReviewerAccess(user, Scope.MOHUA, MOHUA_CLAIM_LETTER_REVIEWER_FORBIDDEN_MESSAGE);
+    return xviFcSuccess('ULBs marked for return.', await this.service.decideUlbs(claimLetterId, dto, user));
   }
 
   @ApiOperation({ summary: 'The ULBs in one claim letter (search by name or census code, paged)' })

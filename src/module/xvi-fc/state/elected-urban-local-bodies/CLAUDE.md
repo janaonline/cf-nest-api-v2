@@ -121,6 +121,17 @@ service now reads/writes `row.electedBodyStatus` directly, with no field-specifi
 Keep it that way: if a future rename needs the *label* to say something new, change the `id` to
 match rather than reintroducing a mapping layer.
 
+## Term expiry (state/claim-letter ADR 0012)
+
+`dateOfExpiry` also drives claim eligibility through formjson 23
+`claimEligibility.evaluator.config.rowExpiry` (`common/utils/row-expiry.util.ts`). Nothing is written to
+a row because of it: the State's rows list returns `expiry` per row and `data.expiry` (cutoff, windows,
+`flaggedCount`; `expiryBefore` and `flaggedOnly` query params), and the row dialog shows the chip. A
+Constituted row ending before today (IST) can't be claimed; post-submission correction opens rows
+ending before the cutoff, not only ended ones. A row at a `rowExpiry.skipRowStatuses` status (default 5 and 7:
+the SO approved its letter) is not checked at all: no flag, no block, not open for correction.
+`EULB_DEFAULT_TERM` (constants) is the fallback term when formjson has no `rowExpiry`.
+
 ## dateOfExpiry's maxDate: `FIELD:<key>[+-]N[DMY]` cross-field date bound
 
 `dateOfExpiry`'s `maxDate` is `"FIELD:dateOfConstitution+5Y"` — the expiry date can't be more than

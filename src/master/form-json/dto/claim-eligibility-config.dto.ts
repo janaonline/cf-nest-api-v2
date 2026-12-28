@@ -23,6 +23,7 @@ import type {
   ClaimEvaluationType,
   ClaimWorkflowAction,
 } from 'src/module/xvi-fc/common/types/claim-eligibility.type';
+import { validateRowExpiryConfig } from 'src/module/xvi-fc/common/utils/row-expiry.util';
 
 const CLAIM_EVALUATION_TYPES: ClaimEvaluationType[] = [
   'FORM_STATUS',
@@ -91,6 +92,22 @@ class IsEqualityMatchConstraint implements ValidatorConstraintInterface {
   }
 }
 
+/** The evaluator config bag stays free-form, but a `rowExpiry` block in it must be well formed. */
+@ValidatorConstraint({ name: 'isValidRowExpiry', async: false })
+class IsValidRowExpiryConstraint implements ValidatorConstraintInterface {
+  validate(value: unknown): boolean {
+    return rowExpiryErrors(value).length === 0;
+  }
+
+  defaultMessage(args: ValidationArguments): string {
+    return rowExpiryErrors(args.value).join('; ');
+  }
+}
+
+function rowExpiryErrors(bag: unknown): string[] {
+  return validateRowExpiryConfig(bag && typeof bag === 'object' ? (bag as Record<string, unknown>)['rowExpiry'] : undefined);
+}
+
 export class ClaimEligibilitySourceDto {
   @IsOptional()
   @IsString()
@@ -131,6 +148,7 @@ export class ClaimEligibilityEvaluatorConfigDto {
   // further constrained here; each evaluator implementation validates the keys it actually reads.
   @IsOptional()
   @IsObject()
+  @Validate(IsValidRowExpiryConstraint)
   config?: Record<string, unknown>;
 }
 

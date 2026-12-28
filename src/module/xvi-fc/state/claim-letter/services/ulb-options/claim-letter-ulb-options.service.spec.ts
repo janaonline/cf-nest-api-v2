@@ -40,6 +40,7 @@ describe('ClaimLetterUlbOptionsService', () => {
         perUlbEligible: new Map(),
         perUlbFailedCriteria: new Map(),
         perUlbExemptionNotes: new Map(),
+        perUlbExpiryNotes: new Map(),
       }),
       resolveClaimedUlbBatches: jest.fn().mockResolvedValue(new Map()),
     };
@@ -112,6 +113,7 @@ describe('ClaimLetterUlbOptionsService', () => {
       perUlbEligible: new Map([[ulbA.ulbId, true]]),
       perUlbFailedCriteria: new Map(),
       perUlbExemptionNotes: new Map([[ulbA.ulbId, notes]]),
+      perUlbExpiryNotes: new Map(),
     });
 
     const result = await service.getOptions(stateId, yearId, 1, {}, stateUser);
@@ -174,6 +176,7 @@ describe('ClaimLetterUlbOptionsService', () => {
       perUlbEligible: new Map([[ulbB.ulbId, false]]),
       perUlbFailedCriteria: new Map([[ulbB.ulbId, [{ type: 'SLB', label: 'SLB' }]]]),
       perUlbExemptionNotes: new Map(),
+      perUlbExpiryNotes: new Map(),
     });
     eligibilityService.resolveClaimedUlbBatches.mockResolvedValue(
       new Map([
@@ -203,6 +206,7 @@ describe('ClaimLetterUlbOptionsService', () => {
       perUlbEligible: new Map([[ulbA.ulbId, false]]),
       perUlbFailedCriteria: new Map(),
       perUlbExemptionNotes: new Map(),
+      perUlbExpiryNotes: new Map(),
     });
 
     const result = await service.getOptions(stateId, yearId, 1, {}, stateUser);
@@ -231,6 +235,7 @@ describe('ClaimLetterUlbOptionsService', () => {
         ],
       ]),
       perUlbExemptionNotes: new Map(),
+      perUlbExpiryNotes: new Map(),
     });
 
     const result = await service.getOptions(stateId, yearId, 1, {}, stateUser);

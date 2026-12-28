@@ -20,6 +20,7 @@ import { ClaimLetterFormJsonService } from '../form-json/claim-letter-form-json.
 import { ClaimLetterDocumentService } from './claim-letter-document.service';
 import { printedText } from '../../helpers/claim-letter-letter.helpers';
 import type { ClaimLetterParagraph } from '../../types/claim-letter-document.types';
+import { istDay, toIsoDay } from 'src/module/xvi-fc/common/utils/row-expiry.util';
 
 function q<T>(value: T) {
   const chain: Record<string, jest.Mock> = {};
@@ -550,7 +551,7 @@ describe('ClaimLetterDocumentService', () => {
     });
 
     describe('preview cache', () => {
-      const base = `claimLetterDocument:test:${claimLetterId}:3`;
+      const base = `claimLetterDocument:test:${claimLetterId}:3:${toIsoDay(istDay())}`;
       let store: Map<string, string>;
 
       beforeEach(() => {

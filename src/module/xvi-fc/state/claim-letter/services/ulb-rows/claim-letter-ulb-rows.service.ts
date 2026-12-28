@@ -144,6 +144,7 @@ export class ClaimLetterUlbRowsService {
               })
             : null,
         exemptionNotes: ulbLevelEligibility.perUlbExemptionNotes.get(ulbId) ?? [],
+        expiryNotes: ulbLevelEligibility.perUlbExpiryNotes.get(ulbId) ?? [],
       };
     });
 

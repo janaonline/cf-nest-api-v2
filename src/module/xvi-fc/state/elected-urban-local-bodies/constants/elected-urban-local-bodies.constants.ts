@@ -1,7 +1,17 @@
+import { DEFAULT_SKIP_ROW_STATUSES } from 'src/module/xvi-fc/common/utils/row-expiry.util';
+
 export const EULB_FORM_NAME = 'Elected Urban Local Bodies';
 
 export const EULB_FORM_ID = 23;
 export const EULB_FORM_JSON_TYPE = 'ELECTED_BODY';
+
+/** The term checked when formjson 23 has no `claimEligibility...rowExpiry` block: Constituted rows' Date of Expiry,
+ *  until the SO approves the letter claiming the row. */
+export const EULB_DEFAULT_TERM = {
+  dateField: 'dateOfExpiry',
+  appliesToValues: ['Constituted'] as unknown[],
+  skipRowStatuses: [...DEFAULT_SKIP_ROW_STATUSES],
+};
 
 export type EulbFormJsonFieldType =
   | 'EULB_MAIN_FORM_FIELDS'

@@ -277,7 +277,9 @@ describe('ElectedUrbanLocalBodiesPmuReviewService', () => {
     it("returns the State page's status summary: ULBs per elected-body status in the active dataset", async () => {
       formModel['findOne'] = jest
         .fn()
-        .mockReturnValue(q({ _id: formOid, currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_PMU, activeDatasetVersion: 3 }));
+        .mockReturnValue(
+          q({ _id: formOid, currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_PMU, activeDatasetVersion: 3 }),
+        );
 
       const result = await service.getReviewMetadata(stateOid.toString(), yearOid.toString(), pmuUser);
 
@@ -287,6 +289,8 @@ describe('ElectedUrbanLocalBodiesPmuReviewService', () => {
         notConstitutedCount: 2,
         exemptCount: 2,
       });
+      // The row list's status filter offers the same formjson values the cards count.
+      expect(result.data!.electedBodyStatusOptions).toEqual(['Constituted', 'Not Constituted', '6th Schedule']);
       const [pipeline] = rowModel.aggregate.mock.calls.at(-1) as [Array<{ $match?: Record<string, unknown> }>];
       expect(pipeline[0].$match).toMatchObject({ form: formOid, datasetVersion: 3, isActive: true });
     });
@@ -364,7 +368,11 @@ describe('ElectedUrbanLocalBodiesPmuReviewService', () => {
     });
 
     it('also grants approve/reject/row review to a reviewer-subrole PMU user (reviewers hold APPROVE_STATE_SUBMISSIONS_PMU)', async () => {
-      const reviewerUser = { _id: userOid.toString(), scope: Scope.PMU, xviFcSubrole: 'reviewer' } as unknown as AuthUser;
+      const reviewerUser = {
+        _id: userOid.toString(),
+        scope: Scope.PMU,
+        xviFcSubrole: 'reviewer',
+      } as unknown as AuthUser;
       const result = await service.getReviewMetadata(stateOid.toString(), yearOid.toString(), reviewerUser);
       expect(result.data!.permissions).toEqual({
         canView: true,

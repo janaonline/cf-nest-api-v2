@@ -37,6 +37,7 @@ import {
 import { sumAmountsExactly } from '../../helpers/claim-letter-financial.helpers';
 import { failingStateFormNames, stateConditionsBlockMessage } from '../../helpers/claim-letter-returned.helpers';
 import { FormJsonService } from 'src/master/form-json/form-json.service';
+import { istDay, toIsoDay } from 'src/module/xvi-fc/common/utils/row-expiry.util';
 
 /** What no longer holds for a claim letter's ULBs (see `recheckClaimLetter`). Empty lists mean it still holds. */
 export interface ClaimLetterRecheck {
@@ -90,6 +91,17 @@ export interface ClaimLetterFailedCriterion {
   shortLabel: string;
   /** The ULB form's status when it failed (ULB-owned forms only). */
   status?: number | null;
+  /** Set when the row failed only because its term ended (`rowExpiry`); `endedOn` is null when the date is missing. */
+  termEnded?: { endedOn: string | null };
+}
+
+/** A term that has ended or ends before the cutoff (`rowExpiry`), for the row hint. Exempted ULBs get none. */
+export interface ClaimLetterExpiryNote {
+  label: string;
+  state: 'ENDED' | 'FLAGGED';
+  /** YYYY-MM-DD; null when the date is missing. */
+  expiresOn: string | null;
+  daysLeft: number | null;
 }
 
 /** An exemption worth flagging on a ULB's row: a request under MoHUA review (it counts), a rejected one the ULB
@@ -140,6 +152,8 @@ export interface ClaimLetterUlbLevelEligibility {
   perUlbFailedCriteria: Map<string, ClaimLetterFailedCriterion[]>;
   /** Exemptions under review, rejected or automatic, by ULB, for the row badges. */
   perUlbExemptionNotes: Map<string, ClaimLetterExemptionNote[]>;
+  /** Terms ended or ending before the cutoff, by ULB. */
+  perUlbExpiryNotes: Map<string, ClaimLetterExpiryNote[]>;
   /** FORM_AND_ROW row evidence by formId, then ulbId; assembly snapshots it on each child. Not cached:
    *  always empty from the `*ForDisplay` methods. */
   rowEvidenceByFormId: Map<number, Map<string, RowEligibilityEvidence>>;
@@ -189,7 +203,8 @@ export class ClaimLetterEligibilityService {
   }
 
   private getUlbLevelCacheKey(stateId: string, designYearId: string, installment: number): string {
-    return `claimLetterEligibility:${this.env}:ulbLevel:${stateId}:${designYearId}:${installment}`;
+    // The IST day is in the key: term expiry changes with the date.
+    return `claimLetterEligibility:${this.env}:ulbLevel:${stateId}:${designYearId}:${installment}:${toIsoDay(istDay())}`;
   }
 
   /** Cached; read-only display paths only. Create, edit, submit and the letter evaluate fresh, so no
@@ -297,6 +312,7 @@ export class ClaimLetterEligibilityService {
       rowTalliesByFormId: full.rowTalliesByFormId,
       perUlbFailedCriteria: new Map([...full.perUlbFailedCriteria].filter(([id]) => subset.has(id))),
       perUlbExemptionNotes: new Map([...full.perUlbExemptionNotes].filter(([id]) => subset.has(id))),
+      perUlbExpiryNotes: new Map([...full.perUlbExpiryNotes].filter(([id]) => subset.has(id))),
       rowEvidenceByFormId: new Map(),
       perCriterion: [],
     };
@@ -310,6 +326,7 @@ export class ClaimLetterEligibilityService {
       rowTalliesByFormId: [...value.rowTalliesByFormId.entries()],
       perUlbFailedCriteria: [...value.perUlbFailedCriteria.entries()],
       perUlbExemptionNotes: [...value.perUlbExemptionNotes.entries()],
+      perUlbExpiryNotes: [...value.perUlbExpiryNotes.entries()],
     });
   }
 
@@ -321,6 +338,7 @@ export class ClaimLetterEligibilityService {
       perUlbFailedCriteria: [string, ClaimLetterFailedCriterion[]][];
       /** Absent in an entry cached before this field existed (30-second TTL). */
       perUlbExemptionNotes?: [string, ClaimLetterExemptionNote[]][];
+      perUlbExpiryNotes?: [string, ClaimLetterExpiryNote[]][];
     };
     return {
       perUlbEligible: new Map(parsed.perUlbEligible),
@@ -328,6 +346,7 @@ export class ClaimLetterEligibilityService {
       rowTalliesByFormId: new Map(parsed.rowTalliesByFormId),
       perUlbFailedCriteria: new Map(parsed.perUlbFailedCriteria),
       perUlbExemptionNotes: new Map(parsed.perUlbExemptionNotes ?? []),
+      perUlbExpiryNotes: new Map(parsed.perUlbExpiryNotes ?? []),
       rowEvidenceByFormId: new Map(),
       perCriterion: [],
     };
@@ -373,6 +392,8 @@ export class ClaimLetterEligibilityService {
     designYearId: string,
     installment: 1 | 2,
     expectedUlbIds: string[],
+    /** When to judge term expiry; defaults to now. */
+    options: { asOf?: Date } = {},
   ): Promise<ClaimLetterUlbLevelEligibility> {
     const enabledSources = await this.formJsonService.findEnabledClaimEligibilitySources(designYearId);
     const ulbBulkSources = enabledSources.filter(
@@ -385,13 +406,19 @@ export class ClaimLetterEligibilityService {
     const results = await Promise.all(
       ulbBulkSources.map(async (doc) => ({
         doc,
-        ...(await this.evaluator.evaluateUlbBulk(doc, { stateId: stateOid, designYearId, expectedUlbIds })),
+        ...(await this.evaluator.evaluateUlbBulk(doc, {
+          stateId: stateOid,
+          designYearId,
+          expectedUlbIds,
+          asOf: options.asOf,
+        })),
       })),
     );
 
     const perUlbEligible = new Map<string, boolean>(expectedUlbIds.map((id) => [id, true]));
     const perUlbFailedCriteria = new Map<string, ClaimLetterFailedCriterion[]>();
     const perUlbExemptionNotes = new Map<string, ClaimLetterExemptionNote[]>();
+    const perUlbExpiryNotes = new Map<string, ClaimLetterExpiryNote[]>();
     const standaloneCriteria: UlbCriterionSummary[] = [];
     const rowTalliesByFormId = new Map<number, UlbEligibilityTally>();
     const rowEvidenceByFormId = new Map<number, Map<string, RowEligibilityEvidence>>();
@@ -430,7 +457,14 @@ export class ClaimLetterEligibilityService {
         if (bucket !== 'INELIGIBLE') continue;
         perUlbEligible.set(ulbId, false);
         const status = formEvidenceByUlbId?.get(ulbId)?.statusAtEvaluation;
-        const entry = status === undefined ? failedCriterion : { ...failedCriterion, status };
+        const row = rowEvidenceByUlbId?.get(ulbId);
+        const termEnded =
+          row?.expiry?.state === 'ENDED' && row.rowAccepted !== false ? { endedOn: row.expiry.expiresOn } : undefined;
+        const entry: ClaimLetterFailedCriterion = {
+          ...failedCriterion,
+          ...(status !== undefined ? { status } : {}),
+          ...(termEnded ? { termEnded } : {}),
+        };
         const failed = perUlbFailedCriteria.get(ulbId);
         if (failed) failed.push(entry);
         else perUlbFailedCriteria.set(ulbId, [entry]);
@@ -456,6 +490,20 @@ export class ClaimLetterEligibilityService {
         if (isAutomaticExemption(evidence.exemptionKind)) addNote(ulbId, 'AUTOMATIC');
       }
 
+      for (const [ulbId, row] of rowEvidenceByUlbId ?? []) {
+        const expiry = row.expiry;
+        if (row.bucket === 'EXEMPTED' || !expiry || (expiry.state !== 'ENDED' && expiry.state !== 'FLAGGED')) continue;
+        const note: ClaimLetterExpiryNote = {
+          label: shortLabel,
+          state: expiry.state,
+          expiresOn: expiry.expiresOn,
+          daysLeft: expiry.daysLeft,
+        };
+        const notes = perUlbExpiryNotes.get(ulbId);
+        if (notes) notes.push(note);
+        else perUlbExpiryNotes.set(ulbId, [note]);
+      }
+
       if (config.ownerLevel === 'ULB') {
         standaloneCriteria.push({
           displayLabel: config.displayLabel,
@@ -478,6 +526,7 @@ export class ClaimLetterEligibilityService {
       rowTalliesByFormId,
       perUlbFailedCriteria,
       perUlbExemptionNotes,
+      perUlbExpiryNotes,
       rowEvidenceByFormId,
       perCriterion,
     };
@@ -488,13 +537,17 @@ export class ClaimLetterEligibilityService {
    * criteria, and whether each ULB is still active and expected for the State (an inactive ULB drops out of that set).
    * Returns what no longer holds rather than throwing, so the State's submit and the SO's approve each word their own
    * message. A pending (5) exemption still counts; a rejected one fails its ULB.
+   * `asOf` judges term expiry at another time: the SO approve passes the letter's submit time.
    */
-  async recheckClaimLetter(scope: {
-    _id: Types.ObjectId;
-    state: Types.ObjectId;
-    year: Types.ObjectId;
-    installment: 1 | 2;
-  }): Promise<ClaimLetterRecheck> {
+  async recheckClaimLetter(
+    scope: {
+      _id: Types.ObjectId;
+      state: Types.ObjectId;
+      year: Types.ObjectId;
+      installment: 1 | 2;
+    },
+    options: { asOf?: Date } = {},
+  ): Promise<ClaimLetterRecheck> {
     const stateId = String(scope.state);
     const yearId = String(scope.year);
     const [children, gate, expected] = await Promise.all([
@@ -517,6 +570,7 @@ export class ClaimLetterEligibilityService {
       yearId,
       scope.installment,
       active.map((c) => String(c.ulbId)),
+      options,
     );
     const ineligibleUlbs = children.flatMap((c): ClaimLetterRecheck['ineligibleUlbs'] => {
       const ulbId = String(c.ulbId);

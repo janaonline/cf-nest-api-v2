@@ -18,6 +18,14 @@ import { XviFcUnspentStateFormRow } from 'src/schemas/xvi-fc/state/fc-unspent-st
 import { XviFcGtc } from 'src/schemas/xvi-fc/state/gtc-form.schema';
 import { SFC_FORM_ID, SFC_STATUS_FORM_TYPE, XviFcSfcStatus } from 'src/schemas/xvi-fc/state/sfc-status.schema';
 import { ExemptionResolverService } from './common/services/exemption-resolver.service';
+import {
+  classifyRowExpiry,
+  expiredLabel,
+  readRowExpiryPolicy,
+  resolveExpiryWindow,
+  type RowExpiryPolicy,
+} from './common/utils/row-expiry.util';
+import { EULB_FORM_ID } from './state/elected-urban-local-bodies/constants/elected-urban-local-bodies.constants';
 import { DF_FORM_TYPE } from './state/devolution-formula/constants/devolution-formula.constants';
 import { resolveSfcExemptionStatus } from './state/claim-letter/helpers/claim-letter-sfc-exemption.helpers';
 import {
@@ -165,7 +173,7 @@ export class UlbStateConditionsService {
       this.sfc(sfcForm, yearId, pmuDone && (approved(sfcForm) || sfcExempt), sfcExempt).then((c) =>
         withOutcome(c, sfcForm),
       ),
-      this.electedBody(ebForm, ulbId, show(ebForm)).then((c) => withOutcome(c, ebForm)),
+      this.electedBody(ebForm, ulbId, yearId, show(ebForm)).then((c) => withOutcome(c, ebForm)),
       this.devolution(dfForm, ulbId, show(dfForm)).then((c) => withOutcome(c, dfForm)),
       this.fcUnspent(unspentForm, ulbId, show(unspentForm)).then((c) => withOutcome(c, unspentForm)),
     ]);
@@ -212,20 +220,42 @@ export class UlbStateConditionsService {
     }
   }
 
+  /** An ended term (formjson `rowExpiry`) reads "Expired (20 Dec 2026)" instead of the stored status. */
   private async electedBody(
     form: LeanForm | null,
     ulbId: Types.ObjectId,
+    yearId: Types.ObjectId,
     visible: boolean,
   ): Promise<UlbStateCondition> {
     const condition = this.base(form?.currentFormStatus, visible);
     if (!form || !visible) return condition;
 
+    const policy = await this.electedBodyExpiryPolicy(yearId);
     const row = await this.ebRowModel
       .findOne({ form: form._id, datasetVersion: form.activeDatasetVersion ?? 0, isActive: true, ulbId })
-      .select('electedBodyStatus')
-      .lean<{ electedBodyStatus?: string }>()
+      .select(policy ? `electedBodyStatus rowStatus ${policy.dateField}` : 'electedBodyStatus')
+      .lean<Record<string, unknown> & { electedBodyStatus?: string }>()
       .exec();
-    return { ...condition, value: row?.electedBodyStatus || null };
+    const value = row?.electedBodyStatus || null;
+    if (!value || !policy) return { ...condition, value };
+    const expiry = classifyRowExpiry(
+      value,
+      row?.[policy.dateField],
+      policy,
+      resolveExpiryWindow(policy),
+      row?.['rowStatus'],
+    );
+    return { ...condition, value: expiry.state === 'ENDED' ? expiredLabel(expiry.expiresOn) : value };
+  }
+
+  /** Null when the config can't be read: the stored status is shown as before. */
+  private async electedBodyExpiryPolicy(yearId: Types.ObjectId): Promise<RowExpiryPolicy | null> {
+    try {
+      const formJson = await this.formJsonService.findActiveByDesignYearAndFormId(String(yearId), EULB_FORM_ID);
+      return readRowExpiryPolicy(formJson.claimEligibility);
+    } catch {
+      return null;
+    }
   }
 
   private async devolution(form: LeanForm | null, ulbId: Types.ObjectId, visible: boolean): Promise<UlbStateCondition> {
