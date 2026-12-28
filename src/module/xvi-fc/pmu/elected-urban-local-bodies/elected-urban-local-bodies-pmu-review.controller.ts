@@ -9,8 +9,8 @@ import { ParseObjectIdPipe } from 'src/common/pipes/parse-object-id.pipe';
 import { ElectedUrbanLocalBodiesPmuReviewService } from './services/elected-urban-local-bodies-pmu-review.service';
 import { ElectedUrbanLocalBodiesPmuRowsService } from './services/elected-urban-local-bodies-pmu-rows.service';
 import { GetEulbPmuRowsQueryDto } from './dto/get-eulb-pmu-rows-query.dto';
-import { BulkApprovePmuRowsDto } from 'src/module/xvi-fc/common/dto/bulk-approve-pmu-rows.dto';
-import { BulkRejectPmuRowsDto } from 'src/module/xvi-fc/common/dto/bulk-reject-pmu-rows.dto';
+import { EULB_PMU_SORT_FIELDS } from './constants/elected-urban-local-bodies-pmu-review.constants';
+import { BulkApproveEulbPmuRowsDto, BulkRejectEulbPmuRowsDto } from './dto/eulb-pmu-bulk-rows.dto';
 import { RejectPmuFormDto } from 'src/module/xvi-fc/common/dto/reject-pmu-form.dto';
 import { GetPmuWorklistQueryDto } from 'src/module/xvi-fc/common/dto/get-pmu-worklist-query.dto';
 
@@ -27,12 +27,12 @@ export class ElectedUrbanLocalBodiesPmuReviewController {
   ) {}
 
   @ApiOperation({ summary: 'Bulk-approve selected Elected Urban Local Bodies rows' })
-  @ApiBody({ type: BulkApprovePmuRowsDto })
+  @ApiBody({ type: BulkApproveEulbPmuRowsDto })
   @Post('rows/approve')
   @UseGuards(PermissionGuard)
   @RequirePermissions(Permission.APPROVE_STATE_SUBMISSIONS_PMU)
   bulkApproveRows(
-    @Body() dto: BulkApprovePmuRowsDto,
+    @Body() dto: BulkApproveEulbPmuRowsDto,
     @CurrentUser() user: AuthUser,
     @Ip() ip: string,
     @Headers('user-agent') userAgent: string,
@@ -41,12 +41,12 @@ export class ElectedUrbanLocalBodiesPmuReviewController {
   }
 
   @ApiOperation({ summary: 'Bulk-reject selected Elected Urban Local Bodies rows' })
-  @ApiBody({ type: BulkRejectPmuRowsDto })
+  @ApiBody({ type: BulkRejectEulbPmuRowsDto })
   @Post('rows/reject')
   @UseGuards(PermissionGuard)
   @RequirePermissions(Permission.APPROVE_STATE_SUBMISSIONS_PMU)
   bulkRejectRows(
-    @Body() dto: BulkRejectPmuRowsDto,
+    @Body() dto: BulkRejectEulbPmuRowsDto,
     @CurrentUser() user: AuthUser,
     @Ip() ip: string,
     @Headers('user-agent') userAgent: string,
@@ -90,7 +90,8 @@ export class ElectedUrbanLocalBodiesPmuReviewController {
   @ApiQuery({ name: 'page', required: false })
   @ApiQuery({ name: 'limit', required: false })
   @ApiQuery({ name: 'rowStatus', required: false, description: 'Single value or comma-separated list' })
-  @ApiQuery({ name: 'sortBy', required: false, enum: ['ulbName', 'rowStatus'] })
+  @ApiQuery({ name: 'electedBodyStatus', required: false, description: "One of the review's electedBodyStatusOptions" })
+  @ApiQuery({ name: 'sortBy', required: false, enum: EULB_PMU_SORT_FIELDS })
   @ApiQuery({ name: 'sortDir', required: false, enum: ['asc', 'desc'] })
   @Get(':stateId/:yearId/rows')
   @UseGuards(PermissionGuard)

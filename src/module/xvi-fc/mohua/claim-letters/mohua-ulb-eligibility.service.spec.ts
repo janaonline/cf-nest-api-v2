@@ -10,10 +10,11 @@ import type {
 import { parseCellFilters } from './mohua-ulb-eligibility.helpers';
 import { MohuaUlbEligibilityService } from './mohua-ulb-eligibility.service';
 import type { MohuaUlbEligibilityBuild } from './mohua-claim-letters.types';
+import { istDay, toIsoDay } from 'src/module/xvi-fc/common/utils/row-expiry.util';
 
 const STATE = new Types.ObjectId().toString();
 const YEAR = new Types.ObjectId().toString();
-const CACHE_KEY = `mohuaUlbEligibility:v6:test:${STATE}:${YEAR}:1`;
+const CACHE_KEY = `mohuaUlbEligibility:v7:test:${STATE}:${YEAR}:1:${toIsoDay(istDay())}`;
 const LETTER_1 = new Types.ObjectId();
 const LETTER_3 = new Types.ObjectId();
 

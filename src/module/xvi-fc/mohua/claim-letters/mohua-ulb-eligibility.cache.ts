@@ -5,6 +5,7 @@ import {
   MOHUA_CLAIM_LETTERS_INSTALLMENT,
   MOHUA_ULB_ELIGIBILITY_GENERATION_TTL_SECONDS,
 } from './mohua-claim-letters.constants';
+import { istDay, toIsoDay } from 'src/module/xvi-fc/common/utils/row-expiry.util';
 
 const logger = new Logger('MohuaUlbEligibilityCache');
 
@@ -14,12 +15,13 @@ export function mohuaUlbEligibilityCacheEnv(config: ConfigService): string {
 }
 
 /**
- * v6: rows carry `autoFormIds` (2026-12-24); bump the version when the cached row shape or cell text changes. Ids
- * are lower-cased: the route accepts upper-case hex, and the clears build the key from `String(ObjectId)`.
+ * v7: rows carry `autoFormIds` (v6) and the Elected Body term `flags` / `details`; bump the version when the cached
+ * row shape or cell text changes. Ids are lower-cased: the route accepts upper-case hex, and the clears build the key
+ * from `String(ObjectId)`. The IST day ends it, since a term's flag changes at midnight.
  */
 export function mohuaUlbEligibilityCacheKey(env: string, stateId: string, yearId: string): string {
   const ids = `${stateId.toLowerCase()}:${yearId.toLowerCase()}`;
-  return `mohuaUlbEligibility:v6:${env}:${ids}:${MOHUA_CLAIM_LETTERS_INSTALLMENT}`;
+  return `mohuaUlbEligibility:v7:${env}:${ids}:${MOHUA_CLAIM_LETTERS_INSTALLMENT}:${toIsoDay(istDay())}`;
 }
 
 /** Bumped by every clear; a build caches its rows only if this is unchanged since it started. */

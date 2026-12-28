@@ -2,7 +2,11 @@ import { Transform, Type } from 'class-transformer';
 import { IsBoolean, IsIn, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
 import { ROW_REVIEW_STATUS_VALUES } from 'src/module/xvi-fc/common/constants/row-review-status.constants';
 import type { RowReviewStatus } from 'src/module/xvi-fc/common/constants/row-review-status.constants';
-import { FC_UNSPENT_PMU_PAGINATION_MAX_LIMIT } from '../constants/fc-unspent-pmu-review.constants';
+import {
+  FC_UNSPENT_PMU_PAGINATION_MAX_LIMIT,
+  FC_UNSPENT_PMU_SORT_FIELDS,
+  type FcUnspentPmuSortField,
+} from '../constants/fc-unspent-pmu-review.constants';
 
 export class GetFcUnspentPmuRowsQueryDto {
   @IsOptional()
@@ -40,8 +44,8 @@ export class GetFcUnspentPmuRowsQueryDto {
   eligibility?: boolean;
 
   @IsOptional()
-  @IsIn(['ulbName', 'rowStatus'])
-  sortBy?: 'ulbName' | 'rowStatus';
+  @IsIn(FC_UNSPENT_PMU_SORT_FIELDS)
+  sortBy?: FcUnspentPmuSortField;
 
   @IsOptional()
   @IsIn(['asc', 'desc'])

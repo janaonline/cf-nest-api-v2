@@ -1,6 +1,6 @@
 import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
+import { FilterQuery, Model, Types } from 'mongoose';
 import type { AuthUser } from 'src/module/auth/auth-user.interface';
 import { FORM_STATUS, FormHistoryAction, getFormStatusLabel } from 'src/common/constants/form-status.constants';
 import {
@@ -14,6 +14,8 @@ import {
 } from 'src/module/xvi-fc/common/utils/xvi-fc-reviewer-access.util';
 import { buildPmuReviewerFormPermissions } from 'src/module/xvi-fc/common/utils/xvi-fc-reviewer-permissions.util';
 import { buildPmuWorklistRows } from 'src/module/xvi-fc/common/utils/pmu-worklist.util';
+import { ROW_LIST_COLLATION, buildRowListSort } from 'src/module/xvi-fc/common/utils/row-list-sort.util';
+import { escapeRegex } from 'src/common/utils/regex.util';
 import { StateFormPmuReviewHelper } from 'src/module/xvi-fc/common/services/state-form-pmu-review.helper';
 import { XvifcFormActorsService } from 'src/module/xvi-fc/common/services/xvifc-form-actors.service';
 import { FormQuestionHydratorService } from 'src/module/xvi-fc/common/services/form-question-hydrator.service';
@@ -207,12 +209,21 @@ export class DevolutionFormulaPmuReviewService {
     const page = query.page ?? DF_PMU_PAGINATION_DEFAULT_PAGE;
     const limit = query.limit ?? DF_PMU_PAGINATION_DEFAULT_LIMIT;
     const skip = (page - 1) * limit;
-    const filter = { form: form._id, datasetVersion: form.activeDatasetVersion ?? 0, isActive: true };
+    const filter: FilterQuery<DevolutionFormulaRowDocument> = {
+      form: form._id,
+      datasetVersion: form.activeDatasetVersion ?? 0,
+      isActive: true,
+    };
+    if (query.search) {
+      const regex = new RegExp(escapeRegex(query.search), 'i');
+      filter['$or'] = [{ ulbName: regex }, { censusCode: regex }];
+    }
 
     const [rows, total] = await Promise.all([
       this.rowModel
         .find(filter)
-        .sort({ rowNumber: 1 })
+        .sort(buildRowListSort(query.sortBy, query.sortDir))
+        .collation(ROW_LIST_COLLATION)
         .skip(skip)
         .limit(limit)
         .select(

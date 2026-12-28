@@ -52,7 +52,11 @@ import { OM_STATUS, Om, type OmStatus } from 'src/schemas/xvi-fc/mohua/om.schema
 import { copyClaimLetterUlbsToOm, findOmUlbsHeldElsewhere } from '../om/om-ulbs.helper';
 import { isMongoDuplicateKeyError } from 'src/module/xvi-fc/common/utils/xvi-fc-concurrent-write.util';
 import type { ReturnMohuaClaimLetterDto } from './mohua-claim-letters-return.dto';
-import type { DecideMohuaClaimLetterUlbDto } from './mohua-claim-letters-ulb-decision.dto';
+import type {
+  DecideMohuaClaimLetterUlbDto,
+  DecideMohuaClaimLetterUlbsDto,
+} from './mohua-claim-letters-ulb-decision.dto';
+import { MohuaClaimLetterExpiryService } from './mohua-claim-letter-expiry.service';
 import { GrantAllocation } from 'src/schemas/xvi-fc/grant-allocation.schema';
 import { ExpectedUlbSetService } from 'src/module/xvi-fc/common/services/expected-ulb-set.service';
 import { ClaimLetterEligibilityService } from 'src/module/xvi-fc/state/claim-letter/services/eligibility/claim-letter-eligibility.service';
@@ -81,6 +85,7 @@ import type { GetMohuaClaimLetterUlbsQueryDto } from './mohua-claim-letters-quer
 import { AutoExemptionDetailsService } from './auto-exemption-details.service';
 import { MohuaUlbEligibilityService } from './mohua-ulb-eligibility.service';
 import type {
+  MohuaClaimLetterBulkDecision,
   MohuaClaimLetterDetail,
   MohuaClaimLetterListItem,
   MohuaClaimLetterReturnDetails,
@@ -201,6 +206,7 @@ export class MohuaClaimLettersService {
     @InjectModel(Om.name) private readonly omModel: Model<Om>,
     private readonly exemptionRequests: ExemptionRequestDetailsService,
     private readonly autoExemptions: AutoExemptionDetailsService,
+    private readonly expiryService: MohuaClaimLetterExpiryService,
   ) {}
 
   /**
@@ -402,7 +408,7 @@ export class MohuaClaimLettersService {
     const claimLetterOid = new Types.ObjectId(claimLetterId);
     const batch = await this.batchModel
       .findOne(this.listedFilter({ _id: claimLetterOid }))
-      .select('state year installment batchNumber version currentFormStatus')
+      .select('state year installment batchNumber version currentFormStatus submittedAt')
       .lean<LeanBatch>()
       .exec();
     if (!batch) throw new NotFoundException(`Claim letter ${claimLetterId} not found`);
@@ -1022,6 +1028,82 @@ export class MohuaClaimLettersService {
     return status === 'PENDING' ? null : status;
   }
 
+  /**
+   * One return mark on several ULBs, in one write. Same rules as `decideUlb`; a ULB eligible via exemption (returned
+   * only through its exemptions) or already marked is skipped and named, so the SO decides it alone.
+   */
+  async decideUlbs(
+    claimLetterId: string,
+    dto: DecideMohuaClaimLetterUlbsDto,
+    user: AuthUser,
+  ): Promise<MohuaClaimLetterBulkDecision> {
+    const batch = await this.findListedBatch(claimLetterId);
+    if (batch.currentFormStatus !== FORM_STATUS.UNDER_REVIEW_BY_SO) {
+      throw new ConflictException(
+        `ULBs can only be marked while the claim letter is under SO review; this one is ${getFormStatusLabel(batch.currentFormStatus)}.`,
+      );
+    }
+    const ulbFormIds = dto.ulbFormIds ?? [];
+    const rowFormIds = dto.rowFormIds ?? [];
+    if (ulbFormIds.length + rowFormIds.length === 0) {
+      throw new BadRequestException('Pick at least one form to return for these ULBs.');
+    }
+
+    const children = await this.batchUlbModel
+      .find({ claimLetter: batch._id, ulbId: { $in: dto.ulbIds.map((id) => new Types.ObjectId(id)) } })
+      .select('ulbId ulbSnapshot.name eligibilitySources soDecision')
+      .lean<(ChildWithSources & { ulbSnapshot: { name: string }; soDecision?: ClaimLetterSoDecision | null })[]>()
+      .exec();
+    if (children.length !== dto.ulbIds.length) {
+      throw new NotFoundException('One or more ULBs are not in this claim letter. Reload and try again.');
+    }
+    const exemptionsByUlb = await this.loadUlbExemptions(children);
+
+    const skipped: MohuaClaimLetterBulkDecision['skipped'] = [];
+    const toMark: Types.ObjectId[] = [];
+    for (const child of children) {
+      const ulbId = String(child.ulbId);
+      if (exemptionsByUlb.get(ulbId)?.length) {
+        skipped.push({
+          ulbId,
+          name: child.ulbSnapshot.name,
+          reason: 'Eligible via exemption: return it by rejecting its exemption.',
+        });
+      } else if (child.soDecision?.status === 'RETURNED') {
+        skipped.push({ ulbId, name: child.ulbSnapshot.name, reason: 'Already marked for return.' });
+      } else {
+        toMark.push(child.ulbId);
+      }
+    }
+
+    const soDecision: ClaimLetterSoDecision = {
+      status: 'RETURNED',
+      ulbFormIds,
+      rowFormIds,
+      rejectExemptionFormIds: [],
+      remark: dto.remark.trim(),
+      decidedBy: new Types.ObjectId(user._id),
+      decidedAt: new Date(),
+    };
+    if (toMark.length) {
+      // Guarded per ULB, so a mark saved meanwhile is kept.
+      await this.batchUlbModel.bulkWrite(
+        toMark.map((ulbId) => ({
+          updateOne: {
+            filter: { claimLetter: batch._id, ulbId, 'soDecision.status': { $ne: 'RETURNED' } },
+            update: { $set: { soDecision } },
+          },
+        })),
+      );
+    }
+
+    return {
+      markedUlbIds: toMark.map(String),
+      skipped,
+      soDecision: toMark.length ? toSoDecision(soDecision) : null,
+    };
+  }
+
   /** One claim letter: its State-signed file and the headline numbers. */
   async getClaimLetter(claimLetterId: string): Promise<MohuaClaimLetterDetail> {
     const batch = await this.findListedBatch(claimLetterId);
@@ -1167,6 +1249,8 @@ export class MohuaClaimLettersService {
       const pattern = new RegExp(escapeRegex(term), 'i');
       filter.$or = [{ 'ulbSnapshot.name': pattern }, { 'ulbSnapshot.censusCode': pattern }];
     }
+    const { expiry, byUlb: expiryByUlb } = await this.expiryService.describe(batch, query.expiryBefore);
+    if (query.flaggedOnly && expiry) filter.ulbId = { $in: expiry.flaggedUlbIds.map((id) => new Types.ObjectId(id)) };
 
     const [total, rejection] = await Promise.all([
       this.batchUlbModel.countDocuments(filter),
@@ -1244,9 +1328,11 @@ export class MohuaClaimLettersService {
             request: requests.get(exemptionRequestKey(String(row.ulbId), e.formId)) ?? null,
           })),
           autoExemption: autoExemptions.get(String(row.ulbId)) ?? null,
+          expiry: expiryByUlb.get(String(row.ulbId)) ?? null,
         };
       }),
       pagination: { page, limit, total, totalPages },
+      expiry,
     };
   }
 
@@ -1336,15 +1422,19 @@ export class MohuaClaimLettersService {
   /**
    * The SO approves only a letter whose conditions still hold: they are re-run fresh, exactly as at submit. A ULB whose
    * exemption MoHUA rejected, whose relied-on row was deleted, or that is no longer active refuses the approval; the SO
-   * returns the letter instead.
+   * returns the letter instead. Term expiry is judged as of the submit day: a term that ended while the letter waited
+   * shows as a flag for the SO to decide, not a block.
    */
   private async assertStillEligible(batch: LeanBatch): Promise<void> {
-    const { failedStateConditions, ineligibleUlbs } = await this.eligibilityService.recheckClaimLetter({
-      _id: batch._id,
-      state: batch.state,
-      year: batch.year,
-      installment: batch.installment as 1 | 2,
-    });
+    const { failedStateConditions, ineligibleUlbs } = await this.eligibilityService.recheckClaimLetter(
+      {
+        _id: batch._id,
+        state: batch.state,
+        year: batch.year,
+        installment: batch.installment as 1 | 2,
+      },
+      { asOf: batch.submittedAt ?? undefined },
+    );
     const problems: string[] = [];
     if (failedStateConditions.length) {
       problems.push(`the State-level conditions are no longer met (${failedStateConditions.join(', ')})`);

@@ -134,6 +134,8 @@ export class ElectedUrbanLocalBodiesPmuRowReviewDomainService {
     requiredStatus: RowReviewStatus,
     search?: string,
     excludeRowIds?: Types.ObjectId[],
+    /** The list's other filters (status, term expiry), ANDed. */
+    extraConditions?: Record<string, unknown>[],
   ): Promise<EulbPmuRowLean[]> {
     return this.pmuRowReviewHelper.loadActiveRowsBySelectAllMatching<EulbRowDocument, EulbPmuRowLean>({
       rowModel: this.rowModel,
@@ -142,6 +144,7 @@ export class ElectedUrbanLocalBodiesPmuRowReviewDomainService {
       requiredStatus,
       search,
       excludeRowIds,
+      extraConditions,
       select: ROW_LEAN_SELECT,
       buildSearchFilter: (s) => {
         const regex = new RegExp(escapeRegex(s), 'i');

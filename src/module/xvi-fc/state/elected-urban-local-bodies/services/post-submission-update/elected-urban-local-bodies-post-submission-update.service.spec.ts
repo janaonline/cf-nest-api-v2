@@ -121,6 +121,7 @@ interface TestEulbRow {
   validationStatus: 'VALID' | 'INVALID';
   validationErrors: TestEulbRowError[];
   isActive: boolean;
+  rowStatus?: number | null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -148,8 +149,21 @@ function dateValue(value: Date | string | null): Date | null {
 }
 
 function matchesCondition(row: TestEulbRow, condition: Record<string, unknown>): boolean {
+  const statusIn = condition['electedBodyStatus'];
+  if (isRecord(statusIn) && Array.isArray(statusIn['$in']) && !statusIn['$in'].includes(row.electedBodyStatus)) {
+    return false;
+  }
   const orClauses = getOrClauses(condition);
   if (orClauses.length > 0) return orClauses.some((clause) => matchesCondition(row, clause));
+
+  if ('dateOfExpiry' in condition) {
+    const expiryCondition = condition['dateOfExpiry'];
+    if (expiryCondition === null) return row.dateOfExpiry === null || row.dateOfExpiry === undefined;
+    if (expiryCondition === '') return row.dateOfExpiry === '';
+    const expiry = dateValue(row.dateOfExpiry);
+    if (!expiry || !isRecord(expiryCondition) || !(expiryCondition['$lt'] instanceof Date)) return false;
+    return expiry.getTime() < expiryCondition['$lt'].getTime();
+  }
 
   const censusCode = condition['censusCode'];
   if (censusCode instanceof RegExp) return censusCode.test(row.censusCode ?? '');
@@ -159,13 +173,6 @@ function matchesCondition(row: TestEulbRow, condition: Record<string, unknown>):
 
   const electedBodyStatus = condition['electedBodyStatus'];
   if (electedBodyStatus === 'Not Constituted') return row.electedBodyStatus === 'Not Constituted';
-
-  if (electedBodyStatus === 'Constituted') {
-    const expiryCondition = condition['dateOfExpiry'];
-    const expiry = dateValue(row.dateOfExpiry);
-    if (!expiry || !isRecord(expiryCondition) || !(expiryCondition['$lt'] instanceof Date)) return false;
-    return row.electedBodyStatus === 'Constituted' && expiry.getTime() < expiryCondition['$lt'].getTime();
-  }
 
   return true;
 }
@@ -241,45 +248,39 @@ describe('canViewPostSubmissionUpdate', () => {
 // ─── buildEligibleRowCondition ────────────────────────────────────────────────
 
 describe('buildEligibleRowCondition', () => {
-  it('returns the exact candidate-row condition used by the post-submission update page', () => {
-    expect(buildEligibleRowCondition(TODAY)).toEqual({
+  const CUTOFF = new Date('2026-12-29T00:00:00.000Z');
+
+  it('opens Not Constituted rows and Constituted rows ending before the cutoff or with no end date', () => {
+    expect(buildEligibleRowCondition(CUTOFF)).toEqual({
       $or: [
         { electedBodyStatus: 'Not Constituted' },
         {
-          electedBodyStatus: 'Constituted',
-          dateOfExpiry: { $lt: TODAY },
+          electedBodyStatus: { $in: ['Constituted'] },
+          // Past SO approval (5, 7) the term is no longer checked.
+          rowStatus: { $nin: [5, 7] },
+          $or: [
+            { dateOfExpiry: { $lt: new Date('2026-12-28T18:30:00.000Z') } },
+            { dateOfExpiry: null },
+            { dateOfExpiry: '' },
+          ],
         },
       ],
     });
   });
 
-  it('includes Not Constituted rows without a date check', () => {
-    const condition = buildEligibleRowCondition(TODAY);
-    const orClauses = condition['$or'] as Array<Record<string, unknown>>;
-    expect(orClauses).toContainEqual({ electedBodyStatus: 'Not Constituted' });
-  });
-
-  it('includes Constituted rows with dateOfExpiry strictly before today', () => {
-    const condition = buildEligibleRowCondition(TODAY);
-    const orClauses = condition['$or'] as Array<Record<string, unknown>>;
-    expect(orClauses).toContainEqual({
-      electedBodyStatus: 'Constituted',
-      dateOfExpiry: { $lt: TODAY },
+  it('reads the date field and checked statuses from the rowExpiry policy', () => {
+    const condition = buildEligibleRowCondition(CUTOFF, {
+      dateField: 'termEnd',
+      appliesToValues: ['Constituted', 'X'],
     });
-  });
-
-  it('uses $lt (strict less-than) so rows expiring exactly today or in the future are excluded', () => {
-    const condition = buildEligibleRowCondition(TODAY);
-    const orClauses = condition['$or'] as Array<Record<string, unknown>>;
-    const constitutedClause = orClauses.find((c) => c['electedBodyStatus'] === 'Constituted');
-    expect(constitutedClause?.['dateOfExpiry']).toEqual({ $lt: TODAY });
+    const [, expiryClause] = condition['$or'] as Array<Record<string, unknown>>;
+    expect(expiryClause['electedBodyStatus']).toEqual({ $in: ['Constituted', 'X'] });
+    expect(expiryClause['$or']).toContainEqual({ termEnd: null });
   });
 
   it('does not include 6th Schedule rows', () => {
-    const condition = buildEligibleRowCondition(TODAY);
-    const orClauses = condition['$or'] as Array<Record<string, unknown>>;
-    const hasExempt = orClauses.some((c) => c['electedBodyStatus'] === '6th Schedule');
-    expect(hasExempt).toBe(false);
+    const condition = buildEligibleRowCondition(CUTOFF);
+    expect(JSON.stringify(condition)).not.toContain('6th Schedule');
   });
 
   it('POST_SUBMISSION_UPDATE_ALLOWED_STATUSES contains exactly the PMU and SO statuses plus the legacy MoHUA statuses', () => {
@@ -391,6 +392,7 @@ const mockPostSubmitTypedFields: EulbTypedFieldConfig[] = [
 
 const mockEulbFormJsonConfigService = {
   loadFields: jest.fn().mockResolvedValue(mockPostSubmitTypedFields),
+  loadExpiryPolicy: jest.fn().mockResolvedValue(null),
 };
 
 function makeFormSummary(overrides: Record<string, unknown> = {}) {
@@ -533,7 +535,12 @@ describe('EulbPostSubmissionUpdateService', () => {
 
       expect(result.data!.summary.eligibleRowCount).toBe(2);
       expect(rowModel['countDocuments']).toHaveBeenCalledWith(
-        buildPostSubmissionEligibleRowsFilter(formOid, stateOid.toString(), yearOid.toString(), 1, expect.any(Date)),
+        expect.objectContaining({
+          form: formOid,
+          datasetVersion: 1,
+          isActive: true,
+          $and: [expect.objectContaining({ $or: expect.any(Array) })],
+        }),
       );
     });
 
@@ -699,10 +706,12 @@ describe('EulbPostSubmissionUpdateService', () => {
         datasetVersion: 1,
         isActive: true,
       });
-      expect(getAndConditions(findFilter)[0]).toEqual(buildEligibleRowCondition(expect.any(Date)));
+      expect(getAndConditions(findFilter)[0]).toEqual(
+        expect.objectContaining({ $or: expect.arrayContaining([{ electedBodyStatus: 'Not Constituted' }]) }),
+      );
     });
 
-    it('returns only Not Constituted and past-expiry Constituted candidate rows when no filters are provided', async () => {
+    it('returns Not Constituted, past-expiry and no-expiry Constituted rows when no filters are provided', async () => {
       const pastExpiry = new Date(TODAY);
       pastExpiry.setDate(pastExpiry.getDate() - 1);
       const futureExpiry = new Date(TODAY);
@@ -721,8 +730,31 @@ describe('EulbPostSubmissionUpdateService', () => {
 
       const result = await service.getEligibleRows(stateOid.toString(), yearOid.toString(), {}, adminUser);
 
-      expect(result.data!.rows.map((row) => row.rowNumber)).toEqual([1, 2]);
-      expect(result.data!.total).toBe(2);
+      expect(result.data!.rows.map((row) => row.rowNumber)).toEqual([1, 2, 5]);
+      expect(result.data!.total).toBe(3);
+    });
+
+    it('also opens terms ending before the rowExpiry cutoff (today + flagWithin)', async () => {
+      mockEulbFormJsonConfigService.loadExpiryPolicy.mockResolvedValueOnce({
+        dateField: 'dateOfExpiry',
+        appliesToValues: ['Constituted'],
+        excludeEnded: true,
+        flagWithin: '1w',
+        filterWindows: ['1w'],
+      });
+      const inThreeDays = new Date(TODAY);
+      inThreeDays.setDate(inThreeDays.getDate() + 3);
+      const inTenDays = new Date(TODAY);
+      inTenDays.setDate(inTenDays.getDate() + 10);
+      installFilteredRows([
+        makeRow({ rowNumber: 1, electedBodyStatus: 'Constituted', dateOfExpiry: inThreeDays }),
+        makeRow({ rowNumber: 2, electedBodyStatus: 'Constituted', dateOfExpiry: inTenDays }),
+      ]);
+
+      const result = await service.getEligibleRows(stateOid.toString(), yearOid.toString(), {}, adminUser);
+
+      expect(result.data!.rows.map((row) => row.rowNumber)).toEqual([1]);
+      expect(result.data!.eligibleRule.expiryBefore).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     });
 
     it('keeps the mandatory candidate condition when search is provided', async () => {
@@ -753,7 +785,9 @@ describe('EulbPostSubmissionUpdateService', () => {
       expect(result.data!.rows.map((row) => row.rowNumber)).toEqual([1, 4]);
       const findFilter = rowModel['find'].mock.calls[0][0] as Record<string, unknown>;
       expect(getAndConditions(findFilter)).toHaveLength(2);
-      expect(getAndConditions(findFilter)[0]).toEqual(buildEligibleRowCondition(expect.any(Date)));
+      expect(getAndConditions(findFilter)[0]).toEqual(
+        expect.objectContaining({ $or: expect.arrayContaining([{ electedBodyStatus: 'Not Constituted' }]) }),
+      );
       expect(getOrClauses(getAndConditions(findFilter)[1])).toHaveLength(2);
     });
 
@@ -1262,6 +1296,24 @@ describe('EulbPostSubmissionUpdateService', () => {
     it('throws BadRequestException when a submitted row is 6th Schedule (not eligible)', async () => {
       const exemptRow = makeEligibleRow({ electedBodyStatus: '6th Schedule' });
       rowModel['find'] = jest.fn().mockReturnValue(q([exemptRow]));
+
+      await expect(
+        service.validateBatch(
+          stateOid.toString(),
+          yearOid.toString(),
+          { rows: [{ rowId: rowOid.toString(), electedBodyStatus: 'Not Constituted' }] },
+          adminUser,
+        ),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('throws BadRequestException for an ended term the SO already approved (rowStatus 5)', async () => {
+      const approvedRow = makeEligibleRow({
+        electedBodyStatus: 'Constituted',
+        dateOfExpiry: new Date('2020-01-01T00:00:00Z'),
+        rowStatus: 5,
+      });
+      rowModel['find'] = jest.fn().mockReturnValue(q([approvedRow]));
 
       await expect(
         service.validateBatch(

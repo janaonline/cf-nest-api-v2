@@ -6,6 +6,7 @@ import type { EulbValidationStatus } from 'src/schemas/xvi-fc/state/elected-urba
 import type { PmuRowSummaryCore } from 'src/module/xvi-fc/common/types/pmu-row-summary.type';
 import type { PmuReviewPermissions } from 'src/module/xvi-fc/common/types/pmu-review-permissions.type';
 import type { EulbStatusSummary } from 'src/module/xvi-fc/state/elected-urban-local-bodies/types/elected-urban-local-bodies.types';
+import type { RowExpiryClassification, RowExpiryView } from 'src/module/xvi-fc/common/utils/row-expiry.util';
 
 /** Lean form projection read/written by the PMU review domain — scoped to only the fields PMU
  *  review needs, mirroring FC Unspent's own `FcUnspentPmuFormLean`. */
@@ -61,6 +62,8 @@ export interface EulbPmuReviewData {
   /** ULBs per elected-body status in the active dataset (constituted / not / 6th Schedule) — the same
    *  counts the State's own page shows, from the same `computeEulbStatusSummary`. */
   statusSummary: EulbStatusSummary;
+  /** The formjson's elected body statuses, for the row list's status filter. */
+  electedBodyStatusOptions: string[];
   /** Excel upload's validation status — needed by the frontend to bridge the synthetic
    *  `electedBodyExcelValidationStatus` control that `signedElectedbodyFile`'s `visibleWhen`
    *  condition gates on (same mechanism the State's own GET response/page already uses). */
@@ -86,11 +89,21 @@ export interface EulbPmuRow {
   remarks: string | null;
   rowStatus: RowReviewStatus | null;
   rejectionRemark: string | null;
+  /** Set when the term has ended or ends before the cutoff (computed, never stored). */
+  expiry: RowExpiryClassification | null;
   permissions: EulbPmuRowPermissions;
+}
+
+/** The expiry cutoff in use and how many rows it flags (whole form, before search and filters). */
+export interface EulbPmuRowsExpiry extends RowExpiryView {
+  flaggedCount: number;
+  /** Of `flaggedCount`, rows still awaiting PMU (what the one-click return acts on). */
+  flaggedPendingCount: number;
 }
 
 export interface EulbPmuRowsData {
   rows: EulbPmuRow[];
+  expiry: EulbPmuRowsExpiry;
 }
 
 export interface EulbPmuSubmitData {

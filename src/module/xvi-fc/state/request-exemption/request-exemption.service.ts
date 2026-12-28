@@ -62,6 +62,7 @@ import type {
   RequestExemptionReasonOption,
   RequestExemptionSaveResponseData,
 } from './request-exemption.types';
+import { isEndedTermBlocked, readRowExpiryPolicy } from 'src/module/xvi-fc/common/utils/row-expiry.util';
 
 /** Maps a per-ULB reason formId to its Annual Accounts section type; formId 23 (Elected Body) is
  *  checked separately by `assertElectedBodyRowNotAlreadyEligible`. See CLAUDE.md's Invariants
@@ -523,18 +524,28 @@ export class RequestExemptionService {
       .exec();
     if (!form) return; // nothing uploaded yet - nothing to check
 
-    const row = await this.electedBodyRowModel
-      .findOne(
-        { ulbId: ulb, year: new Types.ObjectId(yearId), datasetVersion: form.activeDatasetVersion, isActive: true },
-        { electedBodyStatus: 1 },
-      )
-      .lean<{ electedBodyStatus?: string }>()
-      .exec();
-    if (!row?.electedBodyStatus) return; // no row, or no value yet - nothing to check
-
     const formJson = await this.formJsonService.findActiveByDesignYearAndFormId(yearId, EULB_FORM_ID);
     const rowMatch = formJson.claimEligibility?.evaluator?.config as ClaimEligibilityRowMatchConfig | undefined;
     const eligibleValues = rowMatch?.rowEligibleValues ?? [];
+    const expiryPolicy = readRowExpiryPolicy(formJson.claimEligibility);
+
+    const projection: Record<string, 1> = { electedBodyStatus: 1, rowStatus: 1 };
+    if (expiryPolicy) projection[expiryPolicy.dateField] = 1;
+    const row = await this.electedBodyRowModel
+      .findOne({ ulbId: ulb, year: new Types.ObjectId(yearId), datasetVersion: form.activeDatasetVersion, isActive: true }, projection)
+      .lean<Record<string, unknown> & { electedBodyStatus?: string }>()
+      .exec();
+    if (!row?.electedBodyStatus) return; // no row, or no value yet - nothing to check
+    // A Constituted row whose term has ended is not eligible, so it can be exempted (unless the SO already
+    // approved it: skipRowStatuses, same as MoHUA's decide-time check).
+    const ended = isEndedTermBlocked(
+      expiryPolicy,
+      row.electedBodyStatus,
+      expiryPolicy ? row[expiryPolicy.dateField] : null,
+      undefined,
+      row['rowStatus'],
+    );
+    if (ended) return;
 
     if (eligibleValues.includes(row.electedBodyStatus)) {
       throw new ConflictException(
