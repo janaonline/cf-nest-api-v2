@@ -89,6 +89,7 @@ describe('CopEmailsService', () => {
 
     const sent = job();
     expect(sent.from).toBe('cop@site.test');
+    expect(emailQueue.addEmailJob).toHaveBeenCalledWith(expect.anything(), { retries: 3 });
     expect(sent.html).toContain('https://site.test/fc/cop-registration#profile=tok');
   });
 

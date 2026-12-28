@@ -44,7 +44,18 @@ describe('EmailQueueService', () => {
 
       await service.addEmailJob(emailJob);
 
-      expect(mockQueue.add).toHaveBeenCalledWith('emailJob', emailJob);
+      expect(mockQueue.add).toHaveBeenCalledWith('emailJob', emailJob, undefined);
+    });
+
+    it('retries a rejected job with exponential backoff when asked', async () => {
+      const emailJob = { to: 'test@example.com', subject: 'S', html: '<p>x</p>' };
+
+      await service.addEmailJob(emailJob, { retries: 3 });
+
+      expect(mockQueue.add).toHaveBeenCalledWith('emailJob', emailJob, {
+        attempts: 4,
+        backoff: { type: 'exponential', delay: 30_000 },
+      });
     });
 
     it('should return job id', async () => {

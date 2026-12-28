@@ -9,6 +9,9 @@ import { getPortalUrl } from 'src/core/utils/portal-urls.util';
 import { EmailTemplate, EmailTemplateDocument } from 'src/schemas/email-template.schema';
 import { COP_DEFAULT_EMAIL_FROM, COP_EMAIL_TEMPLATES, COP_REPLY_DAYS } from './cop-registration.constants';
 
+/** Extra delivery attempts for a CoP email the mail server rejects (30 s, 60 s, 120 s apart). */
+const COP_EMAIL_RETRIES = 3;
+
 const p = (text: string) => `<p>${text}</p>`;
 const SIGN_OFF = p('Regards,<br />Team CityFinance');
 
@@ -109,11 +112,15 @@ export class CopEmailsService implements OnModuleInit {
       .lean()
       .exec();
     if (!template) throw new Error(`Email template ${slug} is missing or inactive`);
-    await this.emailQueue.addEmailJob({
-      to,
-      from: this.config.get<string>('COP_EMAIL_FROM') || COP_DEFAULT_EMAIL_FROM,
-      subject: interpolate(template.subject, variables),
-      html: interpolate(template.body, variables),
-    });
+    await this.emailQueue.addEmailJob(
+      {
+        to,
+        from: this.config.get<string>('COP_EMAIL_FROM') || COP_DEFAULT_EMAIL_FROM,
+        subject: interpolate(template.subject, variables),
+        html: interpolate(template.body, variables),
+      },
+      // A mail server hiccup after queueing should not lose the link: retried over about 3.5 minutes.
+      { retries: COP_EMAIL_RETRIES },
+    );
   }
 }

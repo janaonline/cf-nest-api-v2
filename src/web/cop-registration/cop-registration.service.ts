@@ -244,12 +244,15 @@ export class CopRegistrationService {
   private async createPractitioner(dto: RegisterCopDto, tokens: ContactToken[]): Promise<RegisterResult> {
     const { mobile, email } = dto;
 
-    // Someone who did Step 1 before and not Step 2 gets the link again instead of a second registration.
+    // Someone who did Step 1 before (same mobile AND email) and not Step 2 gets the link again instead of a
+    // second registration. If only one contact matches, the taken-contact check below names it, since
+    // "Email me the link again" needs both to match.
     const incomplete = await this.userModel.exists({
       role: Role.PRACTITIONER,
       isDeleted: { $ne: true },
       'practitionerProfile.stage': 'REGISTERED',
-      $or: [{ mobile }, { email: exactIgnoreCase(email) }],
+      mobile,
+      email: exactIgnoreCase(email),
     });
     if (incomplete) {
       throw new ConflictException({
@@ -345,19 +348,21 @@ export class CopRegistrationService {
     return { name: holder.name, email: holder.email };
   }
 
-  /** "Do this later": emails the link now (once; a second click just says it was sent). */
+  /** "Do this later": emails the link now (once; a second click just says it was sent). 503 if it could not be queued. */
   async sendLinkLater(token: string): Promise<{ email: string }> {
     const holder = await this.findLinkHolder(token);
-    await this.sendProfileLinkOnce(holder._id);
+    if ((await this.sendProfileLinkOnce(holder._id)) === 'FAILED') {
+      throw new ServiceUnavailableException('We could not send the email. Please try again.');
+    }
     return { email: holder.email };
   }
 
   /**
    * Email 2, at most once per person: the send is claimed atomically (profileLinkEmailSentAt null → now), so
    * "Do this later" and the one-hour job never both send it. If it cannot be queued the claim is undone,
-   * so the job tries again. Returns whether this call sent it.
+   * so the job tries again. Returns SENT, NOT_DUE (already sent, or the link is no longer open) or FAILED.
    */
-  async sendProfileLinkOnce(userId: Types.ObjectId): Promise<boolean> {
+  async sendProfileLinkOnce(userId: Types.ObjectId): Promise<'SENT' | 'NOT_DUE' | 'FAILED'> {
     const now = new Date();
     const claimed = await this.userModel
       .findOneAndUpdate(
@@ -375,21 +380,25 @@ export class CopRegistrationService {
       .lean()
       .exec();
     const nonce = claimed?.practitionerProfile?.profileLinkNonce;
-    if (!claimed || !nonce) return false;
+    if (!claimed || !nonce) return 'NOT_DUE';
 
     try {
       const token = buildProfileLinkToken(this.linkSecret(), userId.toHexString(), nonce);
       await this.emails.sendCompleteProfile(claimed.email, claimed.name, token);
-      return true;
+      return 'SENT';
     } catch (err) {
       this.logger.error(`CoP email 2 could not be queued for ${userId.toHexString()}: ${String(err)}`);
+      // A failed undo is logged, not thrown, so the job goes on with the rest of its batch.
       await this.userModel
         .updateOne(
           { _id: userId, 'practitionerProfile.profileLinkEmailSentAt': now },
           { $set: { 'practitionerProfile.profileLinkEmailSentAt': null } },
         )
-        .exec();
-      return false;
+        .exec()
+        .catch((undoErr: unknown) =>
+          this.logger.error(`CoP email 2 claim could not be undone for ${userId.toHexString()}: ${String(undoErr)}`),
+        );
+      return 'FAILED';
     }
   }
 
@@ -409,7 +418,7 @@ export class CopRegistrationService {
       .exec();
     let sent = 0;
     for (const { _id } of due) {
-      if (await this.sendProfileLinkOnce(_id)) sent++;
+      if ((await this.sendProfileLinkOnce(_id)) === 'SENT') sent++;
     }
     return sent;
   }
@@ -434,7 +443,7 @@ export class CopRegistrationService {
         mobile: dto.mobile,
         email: exactIgnoreCase(dto.email),
       })
-      .select('_id name email')
+      .select('_id name email practitionerProfile.profileLinkNonce practitionerProfile.profileLinkExpiresAt')
       .lean()
       .exec();
     if (!user) throw new NotFoundException({ message: COP_MESSAGES.notFound, code: COP_ERROR_CODES.NOT_FOUND });
@@ -449,7 +458,11 @@ export class CopRegistrationService {
 
     const now = new Date();
     const nonce = newProfileLinkNonce();
-    await this.userModel
+    const previous = {
+      nonce: user.practitionerProfile?.profileLinkNonce ?? null,
+      expiresAt: user.practitionerProfile?.profileLinkExpiresAt ?? null,
+    };
+    const rotated = await this.userModel
       .updateOne(
         { _id: user._id, 'practitionerProfile.stage': 'REGISTERED' },
         {
@@ -460,8 +473,11 @@ export class CopRegistrationService {
         },
       )
       .exec();
+    // Step 2 was saved in the meantime: there is no link to send any more.
+    if (!rotated.matchedCount)
+      throw new NotFoundException({ message: COP_MESSAGES.notFound, code: COP_ERROR_CODES.NOT_FOUND });
     // The person has the link now, so the one-hour job must not send another.
-    await this.userModel
+    const marked = await this.userModel
       .updateOne(
         { _id: user._id, 'practitionerProfile.profileLinkEmailSentAt': null },
         { $set: { 'practitionerProfile.profileLinkEmailSentAt': now } },
@@ -476,6 +492,7 @@ export class CopRegistrationService {
       );
     } catch (err) {
       this.logger.error(`CoP link re-send could not be queued for ${user._id.toHexString()}: ${String(err)}`);
+      await this.undoResend(user._id, nonce, previous, marked.modifiedCount ? now : null);
       throw new ServiceUnavailableException('We could not send the email. Please try again.');
     }
     return { email: user.email };
@@ -511,6 +528,8 @@ export class CopRegistrationService {
           _id: holder._id,
           'practitionerProfile.stage': 'REGISTERED',
           'practitionerProfile.profileLinkNonce': parsed.nonce,
+          // The link must still be in date when the save happens, not only when the request came in.
+          'practitionerProfile.profileLinkExpiresAt': { $gt: now },
         },
         {
           $set: {
@@ -531,7 +550,11 @@ export class CopRegistrationService {
       .select('_id')
       .lean()
       .exec();
-    if (!saved) throw this.linkInvalid();
+    if (!saved) {
+      // Another submission, a new link or expiry won: this upload belongs to no profile, so remove it.
+      if (cv) await this.deleteCv(cv.key);
+      throw this.linkInvalid();
+    }
 
     try {
       await this.emails.sendApplicationReceived(holder.email, holder.name);
@@ -610,6 +633,48 @@ export class CopRegistrationService {
     const key = `cop-registration/cv/${userId.toHexString()}/${randomUUID()}.pdf`;
     await this.s3.uploadPrivate(key, file.buffer, 'application/pdf');
     return { key, name: (file.originalname || 'document.pdf').slice(0, 200), size: file.size };
+  }
+
+  private async deleteCv(key: string): Promise<void> {
+    await this.s3.deleteObject(key).catch((err: unknown) => {
+      this.logger.error(`Unused CoP CV ${key} could not be deleted: ${String(err)}`);
+    });
+  }
+
+  /**
+   * "Email me the link again" could not be queued: puts the earlier link back (if nothing changed since) and
+   * lets the one-hour job send it again if this call had marked it sent. Failures are logged, not thrown.
+   */
+  private async undoResend(
+    userId: Types.ObjectId,
+    nonce: string,
+    previous: { nonce: string | null; expiresAt: Date | null },
+    markedAt: Date | null,
+  ): Promise<void> {
+    const id = userId.toHexString();
+    const log = (what: string) => (err: unknown) =>
+      this.logger.error(`CoP link re-send: could not ${what} for ${id}: ${String(err)}`);
+    await this.userModel
+      .updateOne(
+        { _id: userId, 'practitionerProfile.stage': 'REGISTERED', 'practitionerProfile.profileLinkNonce': nonce },
+        {
+          $set: {
+            'practitionerProfile.profileLinkNonce': previous.nonce,
+            'practitionerProfile.profileLinkExpiresAt': previous.expiresAt,
+          },
+        },
+      )
+      .exec()
+      .catch(log('restore the earlier link'));
+    if (markedAt) {
+      await this.userModel
+        .updateOne(
+          { _id: userId, 'practitionerProfile.profileLinkEmailSentAt': markedAt },
+          { $set: { 'practitionerProfile.profileLinkEmailSentAt': null } },
+        )
+        .exec()
+        .catch(log('reopen the automatic email'));
+    }
   }
 
   // ─── Helpers ────────────────────────────────────────────────────────────────
