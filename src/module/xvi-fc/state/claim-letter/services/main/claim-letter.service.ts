@@ -407,10 +407,15 @@ export class ClaimLetterService {
     summary.varianceLowerPercent = formConfig.varianceLowerPercent;
     summary.varianceUpperPercent = formConfig.varianceUpperPercent;
     summary.stateName = stateName;
+    const letterDetails = (doc['letterDetails'] as Record<string, unknown> | undefined) ?? {};
     summary.letterDetailsComplete = this.letterDetailsService.evaluate(
-      (doc['letterDetails'] as Record<string, unknown> | undefined) ?? {},
+      letterDetails,
       formConfig,
-      this.letterDetailsService.letterQuestionsFor(formConfig, sfcExempted),
+      this.letterDetailsService.letterQuestionsFor(formConfig, sfcExempted, {
+        installment,
+        currentFormStatus: doc['currentFormStatus'] as number,
+        letterDetails,
+      }),
     ).isComplete;
     this.applySignedFileValue(summary.questions, doc['signedClaimFile']);
     this.applySignedFileSupportingContent(summary.questions, doc, summary.permissions, summary.blockedReason);

@@ -77,6 +77,11 @@ function formConfig(overrides: Partial<ClaimLetterFormConfig> = {}): ClaimLetter
   };
 }
 
+const GTC_QUESTIONS = [
+  { key: 'gtcInstallment', formFieldType: 'select', label: 'Installment', options: ['1st', '2nd'] },
+  { key: 'gtcYear', formFieldType: 'select', label: 'Financial year', options: ['2022-23', '2025-26'] },
+].map((f) => ({ ...f, validations: [required] })) as unknown as FieldConfig[];
+
 describe('ClaimLetterLetterDetailsService', () => {
   const stateOid = new Types.ObjectId();
   const claimLetterId = new Types.ObjectId().toString();
@@ -100,6 +105,7 @@ describe('ClaimLetterLetterDetailsService', () => {
       _id: new Types.ObjectId(claimLetterId),
       state: stateOid,
       year: new Types.ObjectId(),
+      installment: 1,
       currentFormStatus: 2,
       isAbandoned: false,
       signedClaimFile: null,
@@ -342,6 +348,75 @@ describe('ClaimLetterLetterDetailsService', () => {
       formJson.loadFormConfig.mockResolvedValue(formConfig({ letterConfigured: false }));
       await expect(service.assertComplete(parent as never, 'submitting')).rejects.toThrow(/not configured/);
       expect(service.evaluate({}, formConfig({ letterConfigured: false }), []).isComplete).toBe(false);
+    });
+  });
+
+  describe("the State's last claim (row A a)", () => {
+    const selected = { gtcInstallment: '2nd', gtcYear: '2022-23' };
+    const details = () => parent['letterDetails'] as Record<string, unknown>;
+
+    beforeEach(() => {
+      details()['sfcAtrDate'] = '2026-03-14T00:00:00.000Z';
+      formJson.loadFormConfig.mockResolvedValue(
+        formConfig({ letterQuestions: [...Object.values(QUESTIONS), ...GTC_QUESTIONS] }),
+      );
+    });
+
+    it('starts blank on a draft and blocks Download and Submit until both are selected', async () => {
+      const { data } = await service.get(claimLetterId, editor);
+      expect(data!.fields.filter((f) => f.key.startsWith('gtcI') || f.key === 'gtcYear')).toEqual([
+        expect.objectContaining({ key: 'gtcInstallment', value: undefined }),
+        expect.objectContaining({ key: 'gtcYear', value: undefined }),
+      ]);
+      expect(data!.missingFields).toEqual(['Installment', 'Financial year']);
+
+      await expect(service.assertComplete(parent as never, 'downloading')).rejects.toThrow(
+        'Complete the letter details before downloading: Installment, Financial year.',
+      );
+      details()['gtcInstallment'] = '2nd';
+      await expect(service.assertComplete(parent as never, 'submitting')).rejects.toThrow(
+        'submitting: Financial year.',
+      );
+      details()['gtcYear'] = '2022-23';
+      await expect(service.assertComplete(parent as never, 'submitting')).resolves.toBeUndefined();
+    });
+
+    it('saves one listed option each and refuses any other value', async () => {
+      const { data } = await service.save(claimLetterId, { data: selected }, editor);
+      expect(data!.values).toMatchObject(selected);
+      expect(data!.isComplete).toBe(true);
+
+      const err = await caught(
+        service.save(claimLetterId, { data: { gtcInstallment: ['1st', '2nd'], gtcYear: '2019-20' } }, editor),
+      );
+      const { errors } = err.getResponse() as { errors: Record<string, { code: string }[]> };
+      expect([errors['gtcInstallment'][0].code, errors['gtcYear'][0].code]).toEqual(['type', 'option']);
+    });
+
+    it('is not asked of a letter submitted without it, which stays complete', async () => {
+      parent['currentFormStatus'] = 15;
+      const { data } = await service.get(claimLetterId, editor);
+      expect(data!.fields.map((f) => f.key)).not.toContain('gtcYear');
+      expect(data!.isComplete).toBe(true);
+      await expect(service.assertComplete(parent as never, 'downloading')).resolves.toBeUndefined();
+    });
+
+    it('is not asked of an installment 2 letter', async () => {
+      parent['installment'] = 2;
+      await expect(service.assertComplete(parent as never, 'submitting')).resolves.toBeUndefined();
+    });
+
+    it("is offered for prefill from the State's earlier letter", async () => {
+      batchModel.findOne.mockImplementation((filter: Record<string, unknown>) =>
+        q(
+          filter['_id'] === claimLetterId
+            ? parent
+            : { year: new Types.ObjectId(), installment: 1, batchNumber: 1, letterDetails: selected },
+        ),
+      );
+      const { data } = await service.get(claimLetterId, editor);
+      expect(data!.previous!.values).toEqual(selected);
+      expect(data!.values).not.toHaveProperty('gtcYear');
     });
   });
 
