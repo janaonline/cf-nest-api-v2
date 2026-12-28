@@ -35,6 +35,7 @@ import {
   otpStateKey,
   otpVerifiedKey,
 } from './otp/otp-redis.types';
+import { practitionerLoginRefusal, practitionerMayLogIn } from './practitioner-login.util';
 
 /** Contact-ownership OTP purposes: no user lookup, no tokens; a pass is recorded under otpVerifiedKey. */
 type ContactVerifyPurpose = 'mobile-verify' | 'email-verify';
@@ -88,13 +89,7 @@ export class OtpService {
     // reason why. (The public auth/check-user already returns every account's status, so a silent reply
     // would hide nothing and only leave the person waiting for an OTP.) No rejection reason: the caller
     // has not proven they own the account.
-    if (!this.practitionerMayLogIn(user)) {
-      throw new ForbiddenException(
-        user.status === 'REJECTED'
-          ? 'Your registration was not approved.'
-          : "Your registration is waiting for MoHUA's review.",
-      );
-    }
+    if (!this.practitionerMayLogIn(user)) throw new ForbiddenException(this.practitionerRefusal(user));
 
     await this.assertNotLocked(purpose, id);
     await this.assertCooldownClear(purpose, id);
@@ -468,9 +463,8 @@ export class OtpService {
     );
   }
 
-  /** A PRACTITIONER may sign in only once MoHUA has approved the registration; every other role may. */
   private practitionerMayLogIn(user: { role?: string; status?: string }): boolean {
-    return user.role !== Role.PRACTITIONER || user.status === 'APPROVED';
+    return practitionerMayLogIn(user);
   }
 
   /**
@@ -483,7 +477,14 @@ export class OtpService {
     if (user.status === 'REJECTED') {
       throw new ForbiddenException(`Your request has been rejected. Reason: ${user.rejectReason ?? ''}`);
     }
-    throw new ForbiddenException('Waiting for admin action on request.');
+    throw new ForbiddenException(
+      user.status === 'NA' ? this.practitionerRefusal(user) : 'Waiting for admin action on request.',
+    );
+  }
+
+  /** Without the rejection reason: the caller of sendOtp has not proven they own the account. */
+  private practitionerRefusal(user: { status?: string }): string {
+    return practitionerLoginRefusal(user);
   }
 
   // ─── Redis state helpers ────────────────────────────────────────────────────

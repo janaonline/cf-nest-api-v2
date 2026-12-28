@@ -19,6 +19,7 @@ import { buildUserResponsePayload } from './auth-user-response.helper';
 import { UlbEligibilityService } from 'src/module/ulb-eligibility/ulb-eligibility.service';
 import { CANTONMENT_BOARD_XVIFC_INELIGIBLE_MESSAGE } from 'src/module/ulb-eligibility/ulb-eligibility.constants';
 import { User } from './enum/role.enum';
+import { practitionerLoginRefusal, practitionerMayLogIn } from './practitioner-login.util';
 @Injectable()
 export class LoginService {
   constructor(
@@ -132,7 +133,9 @@ export class LoginService {
     }
 
     if ((dto.type === '16thFC' || dto.type === 'XVIFC') && user.isXviFcdeleted) {
-      throw new ForbiddenException('Your access to the XVI-FC portal has been removed. Please contact your administrator.');
+      throw new ForbiddenException(
+        'Your access to the XVI-FC portal has been removed. Please contact your administrator.',
+      );
     }
 
     if (dto.type) {
@@ -197,6 +200,10 @@ export class LoginService {
     ) {
       throw new ForbiddenException(CANTONMENT_BOARD_XVIFC_INELIGIBLE_MESSAGE);
     }
+
+    // A practitioner signs in only once MoHUA approves the registration (also covers the USER_IDENTITY master
+    // password). Checked after the credentials, so an unauthenticated caller learns nothing about the account.
+    if (!practitionerMayLogIn(user)) throw new ForbiddenException(practitionerLoginRefusal(user));
 
     const tokens = await this.authService.generateTokens(userId, dto.type ?? 'WEB');
     await this.authService.saveRefreshToken(userId, tokens.refreshToken);

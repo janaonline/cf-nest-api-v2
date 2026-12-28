@@ -18,6 +18,7 @@ import { UsersRepository } from 'src/module/users/users.repository';
 import { UlbEligibilityService } from 'src/module/ulb-eligibility/ulb-eligibility.service';
 import { CANTONMENT_BOARD_XVIFC_INELIGIBLE_MESSAGE } from 'src/module/ulb-eligibility/ulb-eligibility.constants';
 import { AuthService } from './auth.service';
+import { Role } from './enum/role.enum';
 import { LoginService } from './login.service';
 
 const mockLoginUser = {
@@ -229,6 +230,43 @@ describe('LoginService', () => {
       await expect(service.login({ identifier: 'test@example.com', password: 'pass' }, mockRes)).rejects.toThrow(
         ForbiddenException,
       );
+    });
+
+    describe('practitioner approval gate (CoP registration)', () => {
+      const practitioner = { ...mockLoginUser, role: Role.PRACTITIONER, status: 'NA' };
+
+      it('refuses a practitioner still at Step 1 even with valid credentials (e.g. the master password)', async () => {
+        mockUsersRepository.findByIdentifierWithSensitiveFields.mockResolvedValue(practitioner);
+        (bcrypt.compare as jest.Mock).mockResolvedValue(true);
+
+        await expect(service.login({ identifier: 'test@example.com', password: 'pass' }, mockRes)).rejects.toThrow(
+          'Your registration is not complete. Use the link we emailed you to complete your profile.',
+        );
+        expect(mockAuthService.generateTokens).not.toHaveBeenCalled();
+      });
+
+      it('says nothing about the account to a caller with a wrong password', async () => {
+        mockUsersRepository.findByIdentifierWithSensitiveFields.mockResolvedValue(practitioner);
+        (bcrypt.compare as jest.Mock).mockResolvedValue(false);
+
+        await expect(service.login({ identifier: 'test@example.com', password: 'x' }, mockRes)).rejects.toThrow(
+          UnauthorizedException,
+        );
+      });
+
+      it('lets an approved practitioner in', async () => {
+        mockUsersRepository.findByIdentifierWithSensitiveFields.mockResolvedValue({
+          ...practitioner,
+          status: 'APPROVED',
+        });
+        (bcrypt.compare as jest.Mock).mockResolvedValue(true);
+
+        await expect(
+          service.login({ identifier: 'test@example.com', password: 'pass' }, mockRes),
+        ).resolves.toMatchObject({
+          token: 'mock-token',
+        });
+      });
     });
 
     describe('Cantonment Board / XVI-FC eligibility gate', () => {

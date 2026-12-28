@@ -2,7 +2,7 @@ import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
 import { IsEmail, IsOptional, Matches, MaxLength, ValidateIf } from 'class-validator';
 import { PRACTITIONER_LIMITS } from 'src/schemas/user/practitioner-profile.schema';
-import { MOBILE_REGEX, VERIFICATION_TOKEN_REGEX } from './create-cop-registration.dto';
+import { MOBILE_REGEX, VERIFICATION_TOKEN_REGEX } from './register-cop.dto';
 
 /**
  * Checked right after a contact passes its OTP, so the person learns early that it is already

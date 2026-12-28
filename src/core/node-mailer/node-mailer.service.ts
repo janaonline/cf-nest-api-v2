@@ -58,10 +58,13 @@ export class NodeMailerService {
     attachments?: EmailAttachment[],
     bcc?: string | string[],
     replyTo?: string,
+    /** Sender for this email; omitted = the transport default (MAIL_FROM). */
+    from?: string,
   ): Promise<void> {
     try {
       this.logger.log(`Sending HTML email to: ${Array.isArray(to) ? to.join(', ') : to}`);
       await this.mailerService.sendMail({
+        ...(from ? { from } : {}),
         to,
         subject,
         html,

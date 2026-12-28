@@ -10,8 +10,16 @@ export class EmailQueueService {
 
   constructor(@InjectQueue(EMAIL_QUEUE) private readonly queue: Queue<EmailJob>) {}
 
-  async addEmailJob(payload: EmailJob): Promise<void> {
-    const job = await this.queue.add('emailJob', payload);
+  /**
+   * `retries` (optional): how many more times BullMQ retries a job the mail server rejected, with exponential
+   * backoff from 30 s. Without it a job is tried once (the queue default).
+   */
+  async addEmailJob(payload: EmailJob, options: { retries?: number } = {}): Promise<void> {
+    const job = await this.queue.add(
+      'emailJob',
+      payload,
+      options.retries ? { attempts: options.retries + 1, backoff: { type: 'exponential', delay: 30_000 } } : undefined,
+    );
     const to = Array.isArray(payload.to) ? `[${payload.to.join(', ')}]` : payload.to;
     this.logger.log(`Queued job ${job.id}: "${payload.subject}" → ${to}`);
   }
