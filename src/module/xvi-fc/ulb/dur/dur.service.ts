@@ -387,7 +387,13 @@ export class DurService {
     // that changed meanwhile (validation passed it, a concurrent upload replaced it) is never
     // overwritten. Before the history row and the job, so a 409 leaves neither behind.
     const written = await this.durModel.updateOne(
-      { _id: dur._id, documents: { $elemMatch: unchangedSlotMatch(dto.docId, docSlot) } },
+      {
+        _id: dur._id,
+        // A new return restarts the replacement count, so the count above only holds for these decisions.
+        'stateDecision.decidedAt': dur.stateDecision?.decidedAt ?? null,
+        'mohuaDecision.decidedAt': dur.mohuaDecision?.decidedAt ?? null,
+        documents: { $elemMatch: unchangedSlotMatch(dto.docId, docSlot) },
+      },
       {
         $set: {
           'documents.$.currentUpload': currentUpload,
