@@ -95,7 +95,7 @@ describe('PropertyTaxService', () => {
 
   it('queries the mapper by displayPriority "1.20" (Total Property Tax Collection), not AFS line-item 11001', async () => {
     await service.getCollectionTrend(ulbOid.toString(), ulbUser);
-    const filterArg = mapperModel.find.mock.calls[0][0] as { displayPriority: string };
+    const [filterArg] = mapperModel.find.mock.calls[0] as [{ displayPriority: string }];
     expect(filterArg.displayPriority).toBe('1.20');
   });
 });

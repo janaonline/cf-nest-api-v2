@@ -251,6 +251,36 @@ describe('PropertyTaxReportService', () => {
     expect((await service.summary(twoYears, user(role))).states.map((s) => s.name)).toEqual(['Andhra Pradesh']);
   });
 
+  it('refuses a State user whose state is not one of the report states (AP, Telangana, Kerala)', async () => {
+    const { service, queries } = await build();
+    const outside = user('STATE', delhi);
+    await expect(service.summary(twoYears, outside)).rejects.toThrow(ForbiddenException);
+    await expect(service.filterOptions(outside)).rejects.toThrow(ForbiddenException);
+    await expect(service.ulbs({ ...twoYears, state: 'GNCT of Delhi' }, outside)).rejects.toThrow(ForbiddenException);
+    await expect(service.buildReport(twoYears, outside)).rejects.toThrow(ForbiddenException);
+    // Refused on the states lookup, before any ULB or figure is read.
+    expect(new Set(queries.map((q) => q.collection))).toEqual(new Set(['states']));
+    // Kerala is a report state, so its State user gets the report.
+    const keralaSummary = await service.summary(twoYears, user('XVIFC_STATE', kerala));
+    expect(keralaSummary.states.map((s) => s.name)).toEqual(['Kerala']);
+  });
+
+  it("gives a State user only their own state's ULBs and Excel rows", async () => {
+    const { service } = await build();
+    const other = await service.ulbs({ ...twoYears, state: 'Kerala' }, user('STATE'));
+    expect(other.total).toBe(0);
+    expect(other.rows).toEqual([]);
+
+    const workbook = new Workbook();
+    await workbook.xlsx.load((await service.buildReport(twoYears, user('STATE'))) as never);
+    const sheet = workbook.getWorksheet(PROPERTY_TAX_SHEET_NAME)!;
+    const names: unknown[] = [];
+    sheet.eachRow((row, n) => {
+      if (n >= 8 && row.getCell(4).value) names.push(row.getCell(4).value);
+    });
+    expect(names).toEqual(['Rajam Municipality', 'Tuni Municipality']);
+  });
+
   it('refuses a State user whose profile has no state, before reading any data', async () => {
     const { service, queries } = await build();
     await expect(service.summary(twoYears, user('STATE', null))).rejects.toThrow(ForbiddenException);

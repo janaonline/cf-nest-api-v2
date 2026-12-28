@@ -24,6 +24,12 @@ export const PROPERTY_TAX_REPORT_ROLES: Role[] = [Role.MoHUA, Role.STATE, Role.X
 export const STATE_SCOPED_REPORT_ROLES: readonly string[] = [Role.STATE, Role.XVIFC_STATE];
 
 /**
+ * The only states whose State users get the report (MoHUA sees every report state). Matched on `states.name`,
+ * ignoring case and spacing. Keep in step with the frontend's `DALGO_ENABLED_STATES`, which hides the menu item.
+ */
+export const REPORT_STATE_USER_STATES: readonly string[] = ['Andhra Pradesh', 'Telangana', 'Kerala'];
+
+/**
  * Which `states` rows the report covers: states only (no union territories), except Delhi, which is kept.
  * TEST STATE is a QA fixture and never shown. Matched on `states.code` (and the name, for TEST STATE).
  */

@@ -33,7 +33,9 @@ const REPORT_SUMMARY =
 export class PropertyTaxReportController {
   constructor(private readonly reports: PropertyTaxReportService) {}
 
-  @ApiOperation({ summary: 'Years, and states with the ULBs that have Property Tax data, for the Report filters' })
+  @ApiOperation({
+    summary: 'Years, and every report state with its active ULBs (with or without figures), for the Report filters',
+  })
   @Get('filter-options')
   filterOptions(@CurrentUser() user: AuthUser): Promise<PropertyTaxReportFilterOptions> {
     return this.reports.filterOptions(user);
