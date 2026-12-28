@@ -1,59 +1,25 @@
 import { Workbook } from 'exceljs';
 import { Types } from 'mongoose';
-import { extractDashboardFilters } from './dalgo-permalink.service';
 import { PROPERTY_TAX_REPORT_YEARS } from './property-tax-report.constants';
-import { buildPropertyTaxWorkbook } from './property-tax-report.excel';
+import { buildPropertyTaxWorkbook, PROPERTY_TAX_SHEET_NAME } from './property-tax-report.excel';
 import {
-  citiesWithData,
-  dashboardIndicators,
   mergeSources,
   ReportCity,
+  ReportMatrix,
   resolveYears,
+  statesLabel,
+  sumColumns,
+  toUlbRow,
 } from './property-tax-report.service';
-import { PROPERTY_TAX_REPORT_SOURCES, SourceValues, toAmount, valueKey } from './property-tax-report.sources';
+import {
+  PROPERTY_TAX_REPORT_SOURCES,
+  SourceValues,
+  sumLineItems,
+  toAmount,
+  valueKey,
+} from './property-tax-report.sources';
 
 describe('Property Tax report', () => {
-  describe('extractDashboardFilters', () => {
-    it('reads the State, City and Year selections from a permalink data mask', () => {
-      const filters = extractDashboardFilters({
-        state: {
-          dataMask: {
-            'NATIVE_FILTER-state': {
-              extraFormData: { filters: [{ col: 'state', op: 'IN', val: ['Andhra Pradesh', 'Kerala'] }] },
-            },
-            'NATIVE_FILTER-city': {
-              extraFormData: { filters: [{ col: 'ulb', op: 'IN', val: ['Rajam Municipality'] }] },
-            },
-            'NATIVE_FILTER-year': { extraFormData: { filters: [{ col: 'year', op: 'IN', val: ['2023-24'] }] } },
-            'NATIVE_FILTER-unset': { extraFormData: {} },
-          },
-        },
-      });
-      expect(filters).toEqual({
-        states: ['Andhra Pradesh', 'Kerala'],
-        cities: ['Rajam Municipality'],
-        years: ['2023-24'],
-      });
-    });
-
-    it('treats a missing or empty data mask as no filters', () => {
-      expect(extractDashboardFilters({})).toEqual({ states: [], cities: [], years: [] });
-      expect(extractDashboardFilters(null)).toEqual({ states: [], cities: [], years: [] });
-    });
-
-    it('ignores other columns and non-IN operators', () => {
-      const filters = extractDashboardFilters({
-        state: {
-          dataMask: {
-            a: { extraFormData: { filters: [{ col: 'headOfAccount', op: 'IN', val: ['Revenue'] }] } },
-            b: { extraFormData: { filters: [{ col: 'state', op: '==', val: 'Kerala' }] } },
-          },
-        },
-      });
-      expect(filters).toEqual({ states: [], cities: [], years: [] });
-    });
-  });
-
   describe('resolveYears', () => {
     it('uses the default range when no year is selected', () => {
       expect(resolveYears([])).toEqual([...PROPERTY_TAX_REPORT_YEARS]);
@@ -61,8 +27,8 @@ describe('Property Tax report', () => {
       expect(resolveYears([]).at(-1)).toBe('2026-27');
     });
 
-    it('uses only the selected valid years', () => {
-      expect(resolveYears(['2024-25', 'bad', '2019-20', '2024-25'])).toEqual(['2019-20', '2024-25']);
+    it('uses only the selected years the report covers, sorted and without repeats', () => {
+      expect(resolveYears(['2024-25', 'bad', '2019-20', '2024-25', '2010-11'])).toEqual(['2019-20', '2024-25']);
     });
   });
 
@@ -77,165 +43,204 @@ describe('Property Tax report', () => {
     });
   });
 
-  describe('mergeSources', () => {
-    const rajam: ReportCity = {
-      _id: new Types.ObjectId(),
-      name: 'Rajam Municipality',
-      stateName: 'Andhra Pradesh',
-      censusCode: '802940',
-      population: 42197,
-    };
-    const chimakurthy: ReportCity = {
-      _id: new Types.ObjectId(),
-      name: 'Chimakurthy Town Panchayat',
-      stateName: 'Andhra Pradesh',
-      censusCode: null,
-      sbCode: '900098',
-      population: 30332,
-    };
-    const years = ['2019-20', '2020-21', '2021-22'];
+  describe('sumLineItems', () => {
+    const codes = ['11001', '11002', '11003'];
 
-    it('takes each value from the highest-priority source that has it, else N/A', () => {
-      const realTime: SourceValues = new Map([[valueKey(rajam._id, '2019-20'), 4.9]]);
-      const xvfc: SourceValues = new Map([
-        [valueKey(rajam._id, '2019-20'), 99], // lower priority: ignored
-        [valueKey(rajam._id, '2020-21'), 20.77],
-      ]);
-      const afs: SourceValues = new Map([[valueKey(chimakurthy._id, '2021-22'), 5.66]]);
-
-      const excelUpload: SourceValues = new Map();
-      const rows = mergeSources([rajam, chimakurthy], years, PROPERTY_TAX_REPORT_SOURCES, [
-        realTime,
-        excelUpload,
-        xvfc,
-        afs,
-      ]);
-
-      expect(rows.map((r) => [r.cityName, r.year, r.source, r.valueInCrore])).toEqual([
-        ['Rajam Municipality', '2019-20', 'Real-Time API', 4.9],
-        ['Rajam Municipality', '2020-21', 'XVFC Property Tax Form', 20.77],
-        ['Rajam Municipality', '2021-22', '', null],
-        ['Chimakurthy Town Panchayat', '2019-20', '', null],
-        ['Chimakurthy Town Panchayat', '2020-21', '', null],
-        ['Chimakurthy Town Panchayat', '2021-22', 'Annual Financial Statement', 5.66],
-      ]);
+    it('adds Property Tax, Water Tax and Sewerage Tax, counting a missing code as 0', () => {
+      expect(sumLineItems({ '11001': 100, '11002': '50', '11003': null }, codes, true)).toBe(150);
+      expect(sumLineItems({ '11003': 7 }, codes, true)).toBe(7);
     });
 
-    it('uses the census code, falling back to the SBM code', () => {
-      const rows = mergeSources(
-        [rajam, chimakurthy],
-        ['2019-20'],
-        PROPERTY_TAX_REPORT_SOURCES,
-        PROPERTY_TAX_REPORT_SOURCES.map(() => new Map<string, number>()),
-      );
-      expect(rows.map((r) => r.cityCode)).toEqual(['802940', '900098']);
-    });
-
-    it('labels values uploaded through the ULB Data Hub Excel upload separately from the API', () => {
-      const excelUpload: SourceValues = new Map([[valueKey(rajam._id, '2019-20'), 3.2]]);
-      const none: SourceValues = new Map();
-      const rows = mergeSources([rajam], ['2019-20'], PROPERTY_TAX_REPORT_SOURCES, [none, excelUpload, none, none]);
-      expect(rows[0]).toEqual(expect.objectContaining({ source: 'ULB Data Hub (Excel Upload)', valueInCrore: 3.2 }));
+    it('is missing when no code has a value, or when they add up to a zero placeholder', () => {
+      expect(sumLineItems({}, codes, true)).toBeNull();
+      expect(sumLineItems(undefined, codes, true)).toBeNull();
+      expect(sumLineItems({ '11001': 0, '11002': 0 }, codes, true)).toBeNull();
+      expect(sumLineItems({ '11001': 0, '11002': 0 }, codes, false)).toBe(0);
     });
   });
 
-  describe('filter options', () => {
-    const city = (name: string, stateName: string): ReportCity => ({ _id: new Types.ObjectId(), name, stateName });
+  it('uses API, then Excel upload, then the form, then AFS, with the form read from 1.18 under MoHUA review', () => {
+    expect(PROPERTY_TAX_REPORT_SOURCES.map((s) => s.label)).toEqual([
+      'Real-Time API',
+      'ULB Data Hub (Excel Upload)',
+      'XVFC Property Tax Form',
+      'Annual Financial Statement',
+    ]);
+    const form = PROPERTY_TAX_REPORT_SOURCES[2];
+    expect(form.kind === 'xvfcPropertyTaxForm' && form.displayPriority).toBe('1.18');
+    expect(form.kind === 'xvfcPropertyTaxForm' && form.formStatuses).toEqual([4, 6]);
+  });
 
-    it('keeps only cities with data, with the year indexes they have data for, states and cities sorted', () => {
-      const rajam = city('Rajam Municipality', 'Andhra Pradesh');
-      const adoni = city('Adoni Municipality', 'Andhra Pradesh');
-      const kochi = city('Kochi Municipal Corporation', 'Kerala');
-      const noData = city('Empty Town', 'Goa');
-      const years = ['2023-24', '2024-25'];
-      const states = citiesWithData([kochi, rajam, adoni, noData], years, [
-        new Map([[valueKey(rajam._id, '2024-25'), 1]]),
-        new Map([
-          [valueKey(adoni._id, '2023-24'), 1],
-          [valueKey(kochi._id, '2024-25'), 1],
-        ]),
-      ]);
-      expect(states).toEqual([
-        {
-          name: 'Andhra Pradesh',
-          cities: [
-            { name: 'Adoni Municipality', years: [0] },
-            { name: 'Rajam Municipality', years: [1] },
-          ],
-        },
-        { name: 'Kerala', cities: [{ name: 'Kochi Municipal Corporation', years: [1] }] },
-      ]);
+  describe('statesLabel (Export Logic)', () => {
+    const states = ['Andhra Pradesh', 'Delhi', 'Karnataka', 'Kerala', 'Telangana'];
+    const matrix = (names: string[]): ReportMatrix => ({
+      years: [],
+      rows: names.map((stateName, i) => ({
+        city: { _id: new Types.ObjectId(), name: `ULB ${i}`, stateName, lgdCode: '' },
+        values: [],
+        sourceIndexes: [],
+      })),
     });
 
-    it('builds the Indicator and Revenue/Expenditure values the way Dalgo shows them', () => {
-      const { indicators, headsOfAccount } = dashboardIndicators([
-        { name: 'Tax Revenue', majorCode: '110', nmamCode: '110' },
-        { name: 'Property Tax', majorCode: '110', nmamCode: '11001' }, // not a major head
-        { name: 'Interest & Finance Expenses', majorCode: '240', nmamCode: '240' },
-        { name: 'Interest Earned', majorCode: '171', nmamCode: '171' },
+    it('shows "- All -" with no State filter or every state picked', () => {
+      expect(statesLabel(matrix(states), [])).toBe('- All -');
+      expect(statesLabel(matrix(states), [...states].reverse())).toBe('- All -');
+    });
+
+    it('shows up to three names, then the first two and the rest as a count', () => {
+      expect(statesLabel(matrix(states), ['delhi'])).toBe('Delhi');
+      expect(statesLabel(matrix(states), ['Delhi', 'Karnataka', 'Kerala'])).toBe('Delhi, Karnataka, Kerala');
+      expect(statesLabel(matrix(states), ['Delhi', 'Karnataka', 'Kerala', 'Telangana'])).toBe(
+        'Delhi, Karnataka (+ 2 more)',
+      );
+    });
+
+    it('uses the filter even when it returns no rows, and a State user’s own state', () => {
+      expect(statesLabel(matrix(states), ['Goa'])).toBe('Goa');
+      expect(statesLabel(matrix(['Kerala', 'Kerala']), [])).toBe('Kerala');
+    });
+  });
+
+  describe('mergeSources / sumColumns / toUlbRow', () => {
+    const city: ReportCity = { _id: new Types.ObjectId(), name: 'Rajam', stateName: 'Andhra Pradesh', lgdCode: '1' };
+    const other: ReportCity = { ...city, _id: new Types.ObjectId(), name: 'Tuni' };
+    const years = ['2023-24', '2024-25', '2025-26'];
+    const api: SourceValues = new Map([[valueKey(city._id, '2024-25'), 4]]);
+    const afs: SourceValues = new Map([
+      [valueKey(city._id, '2023-24'), 2],
+      [valueKey(city._id, '2024-25'), 99],
+      [valueKey(other._id, '2023-24'), 1],
+    ]);
+    const rows = mergeSources([city, other], years, [api, new Map<string, number>(), new Map<string, number>(), afs]);
+
+    it('takes each value from the highest-priority source that has it, else null', () => {
+      expect(rows[0].values).toEqual([2, 4, null]);
+      expect(rows[0].sourceIndexes).toEqual([3, 0, -1]);
+    });
+
+    it('totals the selected years, null where no ULB has a value', () => {
+      expect(sumColumns(rows, [0, 1, 2])).toEqual([3, 4, null]);
+    });
+
+    it('lists the sources a row used, in priority order', () => {
+      expect(toUlbRow(rows[0], [0, 1], PROPERTY_TAX_REPORT_SOURCES).sources).toEqual([
+        'Real-Time API',
+        'Annual Financial Statement',
       ]);
-      expect(indicators).toEqual(['Interest earned', 'Interest & finance expenses', 'Tax revenue']);
-      expect(headsOfAccount).toEqual(['Revenue', 'Expenditure']);
+      expect(toUlbRow(rows[0], [2], PROPERTY_TAX_REPORT_SOURCES)).toEqual({
+        id: city._id.toString(),
+        lgdCode: '1',
+        name: 'Rajam',
+        values: [null],
+        sources: [],
+      });
     });
   });
 
   describe('buildPropertyTaxWorkbook', () => {
-    it('writes the template layout: title row, header row, data rows and the N/A note', async () => {
-      const buffer = await buildPropertyTaxWorkbook([
-        {
-          cityCode: '802940',
-          stateName: 'Andhra Pradesh',
-          cityName: 'Rajam Municipality',
-          population: 42197,
-          year: '2017-18',
-          source: 'XVFC Property Tax Form',
-          valueInCrore: 16.91971234,
-        },
-        {
-          cityCode: '900098',
-          stateName: 'Andhra Pradesh',
-          cityName: 'Chimakurthy Town Panchayat',
-          population: 30332,
-          year: '2020-21',
-          source: '',
-          valueInCrore: null,
-        },
-      ]);
-
+    const load = async (buffer: Buffer) => {
       const workbook = new Workbook();
       await workbook.xlsx.load(buffer as never);
-      const sheet = workbook.getWorksheet('Property Tax')!;
+      return workbook;
+    };
 
-      expect(sheet.getCell('A1').value).toBe('Ministry of Housing and Urban Affairs');
-      expect(sheet.getCell('D1').value).toBe('Property Tax Data (₹Cr.)');
-      expect(sheet.getCell('H1').value).toBe('cityfinance');
-      expect(sheet.getCell('J1').value).toBe('*N/A: No Data Available');
-      expect(sheet.getRow(2).values).toEqual([
-        undefined,
-        'S No.',
-        'City Code',
-        'State name',
-        'City name',
-        'Census 2011 Population',
-        'Source',
-        'Year',
-        'Property Tax',
+    it('writes the template layout: glossary, title block, header, rows grouped by state', async () => {
+      const workbook = await load(
+        await buildPropertyTaxWorkbook({
+          years: ['2023-24', '2024-25'],
+          statesLabel: 'Andhra Pradesh, Chhattisgarh',
+          downloadedOn: new Date('2026-12-23T20:00:00Z'), // 24 Dec in India
+          sources: PROPERTY_TAX_REPORT_SOURCES,
+          rows: [
+            {
+              stateName: 'Andhra Pradesh',
+              lgdCode: '802965',
+              name: 'Narasapur',
+              values: [8.63, null],
+              sources: ['Real-Time API'],
+            },
+            { stateName: 'Andhra Pradesh', lgdCode: '080123', name: 'Tuni', values: [1.23456, 2], sources: [] },
+            {
+              stateName: 'Chhattisgarh',
+              lgdCode: '802008',
+              name: 'Bhilai',
+              values: [4.2, 4.9],
+              sources: ['Annual Financial Statement'],
+            },
+          ],
+        }),
+      );
+
+      expect(workbook.worksheets.map((s) => s.name)).toEqual(['Glossary', PROPERTY_TAX_SHEET_NAME]);
+      const glossary = workbook.getWorksheet('Glossary')!;
+      expect(glossary.getCell('A1').value).toBe('Data Source');
+      expect(glossary.getCell('A2').value).toBe('Real-Time API');
+      expect(glossary.getCell(7, 1).text).toContain('Property Tax, Water Tax and Sewerage Tax');
+
+      const sheet = workbook.getWorksheet(PROPERTY_TAX_SHEET_NAME)!;
+      // Logo as in the template: "city" in brand blue, "finance" in slate, on the grey band; emblem by the ministry.
+      expect(sheet.getCell('A1').text).toBe('cityfinance');
+      const logo = (sheet.getCell('A1').value as { richText: { text: string; font: { color: { argb: string } } }[] })
+        .richText;
+      expect(logo.map((part) => [part.text, part.font.color.argb])).toEqual([
+        ['city', 'FF00A9E0'],
+        ['finance', 'FF4A5E71'],
       ]);
-      expect(sheet.getRow(3).values).toEqual([
+      expect(sheet.getCell('D1').text).toContain('Ministry of Housing and Urban Affairs');
+      expect(sheet.getImages()).toHaveLength(1);
+      expect(sheet.getCell('A2').value).toBe('Property Tax Collection Data');
+      expect(sheet.getCell('A3').value).toBe('STATE / UT');
+      expect(sheet.getCell('A4').value).toBe('Andhra Pradesh, Chhattisgarh');
+      expect(sheet.getCell('E3').value).toBe('FINANCIAL YEAR(S)');
+      expect(sheet.getCell('G3').value).toBe('DOWNLOADED ON');
+      expect((sheet.getCell('G4').value as Date).toISOString().slice(0, 10)).toBe('2026-12-24');
+      expect(sheet.getCell('A5').value).toBe('N/A: No Data Available');
+      expect(sheet.getCell('A6').value).toBe(' AMOUNTS IN ₹ CRORE');
+      expect(sheet.getRow(7).values).toEqual([
+        undefined,
+        'Sl. No.',
+        'State Name',
+        'LGD Code',
+        'ULB Name',
+        '2023-24',
+        '2024-25',
+        'Source',
+      ]);
+      expect(sheet.getRow(8).values).toEqual([
         undefined,
         1,
-        802940,
         'Andhra Pradesh',
-        'Rajam Municipality',
-        42197,
-        'XVFC Property Tax Form',
-        '2017-18',
-        16.9197,
+        802965,
+        'Narasapur',
+        8.63,
+        'N/A',
+        'Real-Time API',
       ]);
-      expect(sheet.getCell('H3').numFmt).toBe('#,##0.00');
-      expect(sheet.getCell('H4').value).toBe('N/A');
-      expect(sheet.getCell('F4').value).toBeFalsy();
-      expect(sheet.rowCount).toBe(4);
+      expect(sheet.getCell('E9').value).toBe(1.2346);
+      expect(sheet.getCell('G9').value).toBe('N/A');
+      // An LGD code with a leading zero stays text, so the zero is kept.
+      expect(sheet.getCell('C9').value).toBe('080123');
+      // The state name spans its ULBs.
+      expect(sheet.getCell('B9').isMerged).toBe(true);
+      expect(sheet.getCell('B9').master.address).toBe('B8');
+      expect(sheet.getCell('B10').value).toBe('Chhattisgarh');
+      expect(sheet.getCell('E8').numFmt).toContain('#,##0.00');
+      expect(sheet.views[0]).toEqual(expect.objectContaining({ state: 'frozen', ySplit: 7 }));
+    });
+
+    it('says so when nothing matches', async () => {
+      const workbook = await load(
+        await buildPropertyTaxWorkbook({
+          years: ['2024-25'],
+          statesLabel: 'Kerala',
+          downloadedOn: new Date(),
+          sources: PROPERTY_TAX_REPORT_SOURCES,
+          rows: [],
+        }),
+      );
+      expect(workbook.getWorksheet(PROPERTY_TAX_SHEET_NAME)!.getCell('A8').value).toBe(
+        'No ULBs match the selected filters.',
+      );
     });
   });
 });

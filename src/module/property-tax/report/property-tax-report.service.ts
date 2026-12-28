@@ -1,10 +1,14 @@
-import { ForbiddenException, Injectable } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
 import { InjectConnection } from '@nestjs/mongoose';
 import { Connection, Types } from 'mongoose';
 import type { AuthUser } from '../../auth/auth-user.interface';
-import { DashboardFilters } from './dalgo-permalink.service';
-import { PROPERTY_TAX_REPORT_YEARS, STATE_SCOPED_REPORT_ROLES } from './property-tax-report.constants';
-import { buildPropertyTaxWorkbook, PropertyTaxReportRow } from './property-tax-report.excel';
+import {
+  DEFAULT_ULB_PAGE_SIZE,
+  MAX_ULB_PAGE_SIZE,
+  PROPERTY_TAX_REPORT_YEARS,
+  STATE_SCOPED_REPORT_ROLES,
+} from './property-tax-report.constants';
+import { buildPropertyTaxWorkbook } from './property-tax-report.excel';
 import {
   loadSource,
   PROPERTY_TAX_REPORT_SOURCES,
@@ -13,40 +17,75 @@ import {
   valueKey,
 } from './property-tax-report.sources';
 
+/** Filters chosen on the Report page. An empty list means "all". */
+export interface PropertyTaxReportFilters {
+  states: string[];
+  cities: string[];
+  years: string[];
+}
+
 export interface ReportCity {
   _id: Types.ObjectId;
   name: string;
   stateName: string;
-  censusCode?: string | null;
-  sbCode?: string | null;
-  population?: number | null;
+  lgdCode: string;
+}
+
+/** One ULB's figure for every report year (₹ crore, null = N/A) and which source each came from (-1 = none). */
+export interface ReportMatrixRow {
+  city: ReportCity;
+  values: (number | null)[];
+  sourceIndexes: number[];
+}
+
+/** Every ULB in a user's scope × every report year. Filters are applied to it in memory. */
+export interface ReportMatrix {
+  years: string[];
+  rows: ReportMatrixRow[];
+}
+
+export interface PropertyTaxReportFilterOptions {
+  years: string[];
+  states: { name: string; cities: string[] }[];
+}
+
+export interface PropertyTaxReportSummary {
+  years: string[];
+  /** Per state: its ULB count and its ULBs' total per year (null when none of them has a value). */
+  states: { name: string; ulbCount: number; values: (number | null)[] }[];
+  total: { ulbCount: number; values: (number | null)[] };
+}
+
+export interface PropertyTaxUlbRow {
+  /** The ULB's id: unique, unlike name or LGD code. */
+  id: string;
+  lgdCode: string;
+  name: string;
+  values: (number | null)[];
+  /** The sources the values came from, in priority order (empty when the ULB has no value). */
+  sources: string[];
+}
+
+export interface PropertyTaxUlbPage {
+  state: string;
+  years: string[];
+  /** ULBs of the state matching the filters (all pages). */
+  total: number;
+  offset: number;
+  /** The year the ULBs are ranked by: the latest selected year in which any ULB of the state has a value. */
+  sortYear: string | null;
+  rows: PropertyTaxUlbRow[];
 }
 
 /**
- * What the Data Hub filter bar offers, mirroring Dalgo's own filter bar: only states and cities that
- * have Property Tax data, each city with the years it has data for (so Year and City narrow each other
- * the way Dalgo's cascading filters do), plus the dashboard's Indicator and Revenue/Expenditure values.
+ * The matrix is cached per scope (all India, or one state) for this long: building it reads every source
+ * for every ULB, and the Report page asks for it several times per visit (summary, each state, download).
  */
-export interface PropertyTaxReportFilterOptions {
-  years: string[];
-  /** `cities[].years` are indexes into `years`. */
-  states: { name: string; cities: { name: string; years: number[] }[] }[];
-  indicators: string[];
-  headsOfAccount: string[];
-}
-
-/** Filter options are cached per scope for this long (they only change when new data arrives). */
-const FILTER_OPTIONS_TTL_MS = 10 * 60 * 1000;
-
-/** Head of account per major-code prefix, as the dashboard's dbt model derives it. */
-const HEAD_OF_ACCOUNT_BY_PREFIX: Record<string, string> = {
-  '1': 'Revenue',
-  '2': 'Expenditure',
-  '3': 'Liability',
-  '4': 'Asset',
-};
+const MATRIX_TTL_MS = 5 * 60 * 1000;
 
 const FINANCIAL_YEAR = /^\d{4}-\d{2}$/;
+const ALL_LABEL = '- All -';
+const collator = new Intl.Collator('en', { sensitivity: 'base' });
 
 // Fields read from the raw collections (projections only).
 interface StateDoc {
@@ -55,111 +94,159 @@ interface StateDoc {
 interface UlbDoc {
   name?: string;
   state?: Types.ObjectId | null;
-  censusCode?: string | null;
-  sbCode?: string | null;
-  population?: unknown;
+  lgdCode?: string | number | null;
 }
 interface YearDoc {
   year?: string;
 }
-interface LineItemLegendDoc {
-  name?: string;
-  majorCode?: string | number;
-  nmamCode?: string | number;
-}
 
 @Injectable()
 export class PropertyTaxReportService {
-  private readonly optionsCache = new Map<
-    string,
-    { expires: number; value: Promise<PropertyTaxReportFilterOptions> }
-  >();
+  private readonly matrixCache = new Map<string, { expires: number; value: Promise<ReportMatrix> }>();
 
   constructor(@InjectConnection() private readonly db: Connection) {}
 
-  /** The Excel report for the cities and years the dashboard filters select, within the user's own scope. */
-  async buildReport(filters: DashboardFilters, user: AuthUser): Promise<Buffer> {
-    const years = resolveYears(filters.years);
-    const cities = await this.findCities(filters, user);
-    if (!cities.length) return buildPropertyTaxWorkbook([]);
-
-    const ctx = {
-      ulbIds: cities.map((c) => c._id),
-      years,
-      yearIdByName: await this.yearIds(years),
-    };
-    const sourceValues = await Promise.all(PROPERTY_TAX_REPORT_SOURCES.map((s) => loadSource(this.db, s, ctx)));
-    return buildPropertyTaxWorkbook(mergeSources(cities, years, PROPERTY_TAX_REPORT_SOURCES, sourceValues));
+  filterOptions(user: AuthUser): Promise<PropertyTaxReportFilterOptions> {
+    return this.matrix(user).then((matrix) => ({
+      years: [...matrix.years],
+      states: groupByState(matrix.rows.filter((row) => row.sourceIndexes.some((i) => i >= 0))).map(([name, rows]) => ({
+        name,
+        cities: rows.map((r) => r.city.name),
+      })),
+    }));
   }
 
-  /** Filter bar options within the user's scope (cached briefly — computing them reads every source). */
-  filterOptions(user: AuthUser): Promise<PropertyTaxReportFilterOptions> {
-    const scope = STATE_SCOPED_REPORT_ROLES.includes(user.role) ? `state:${user.state?.toString() ?? ''}` : 'all';
-    const cached = this.optionsCache.get(scope);
+  /** State rows (with their ULB counts and yearly totals) and the overall total, for the selection. */
+  async summary(filters: PropertyTaxReportFilters, user: AuthUser): Promise<PropertyTaxReportSummary> {
+    const matrix = await this.matrix(user);
+    const years = resolveYears(filters.years);
+    const yearIndexes = years.map((y) => matrix.years.indexOf(y));
+    const rows = selectRows(matrix, filters);
+    return {
+      years,
+      states: groupByState(rows).map(([name, list]) => ({
+        name,
+        ulbCount: list.length,
+        values: sumColumns(list, yearIndexes),
+      })),
+      total: { ulbCount: rows.length, values: sumColumns(rows, yearIndexes) },
+    };
+  }
+
+  /**
+   * One page of a state's ULBs, highest collection first in the latest selected year that has data for the
+   * state (recent years are often still empty); ULBs without a value that year after the rest, by name.
+   */
+  async ulbs(
+    query: PropertyTaxReportFilters & { state: string; offset?: number; limit?: number },
+    user: AuthUser,
+  ): Promise<PropertyTaxUlbPage> {
+    const state = query.state.trim();
+    if (!state) throw new BadRequestException('state is required');
+    const matrix = await this.matrix(user);
+    const years = resolveYears(query.years);
+    const yearIndexes = years.map((y) => matrix.years.indexOf(y));
+    const selected = selectRows(matrix, { ...query, states: [state] });
+    const sortAt = latestYearWithData(selected, yearIndexes);
+    const sortIndex = sortAt >= 0 ? yearIndexes[sortAt] : -1;
+
+    const rows = selected.sort((a, b) => {
+      const va = sortIndex >= 0 ? (a.values[sortIndex] ?? null) : null;
+      const vb = sortIndex >= 0 ? (b.values[sortIndex] ?? null) : null;
+      if (va !== vb) {
+        if (va === null) return 1;
+        if (vb === null) return -1;
+        return vb - va;
+      }
+      return collator.compare(a.city.name, b.city.name);
+    });
+
+    const offset = Math.max(0, Math.floor(query.offset ?? 0));
+    const limit = Math.min(MAX_ULB_PAGE_SIZE, Math.max(1, Math.floor(query.limit ?? DEFAULT_ULB_PAGE_SIZE)));
+    return {
+      state,
+      years,
+      total: rows.length,
+      offset,
+      sortYear: sortAt >= 0 ? years[sortAt] : null,
+      rows: rows.slice(offset, offset + limit).map((row) => toUlbRow(row, yearIndexes, PROPERTY_TAX_REPORT_SOURCES)),
+    };
+  }
+
+  /** The Excel report for the selection: every matching ULB, grouped by state, ULBs by name. */
+  async buildReport(filters: PropertyTaxReportFilters, user: AuthUser): Promise<Buffer> {
+    const matrix = await this.matrix(user);
+    const years = resolveYears(filters.years);
+    const yearIndexes = years.map((y) => matrix.years.indexOf(y));
+    const rows = selectRows(matrix, filters);
+
+    return buildPropertyTaxWorkbook({
+      years,
+      statesLabel: statesLabel(matrix, isStateScoped(user) ? [] : filters.states),
+      downloadedOn: new Date(),
+      sources: PROPERTY_TAX_REPORT_SOURCES,
+      rows: groupByState(rows).flatMap(([stateName, list]) =>
+        list.map((row) => ({ stateName, ...toUlbRow(row, yearIndexes, PROPERTY_TAX_REPORT_SOURCES) })),
+      ),
+    });
+  }
+
+  /** Every ULB in the user's scope with its value (and source) for every report year, cached briefly. */
+  private matrix(user: AuthUser): Promise<ReportMatrix> {
+    if (isStateScoped(user) && !user.state) {
+      // A State user only ever gets their own state; without one there is nothing they may see.
+      throw new ForbiddenException('Your state could not be determined from your profile.');
+    }
+    const scope = isStateScoped(user) ? `state:${user.state?.toString() ?? ''}` : 'all';
+    const cached = this.matrixCache.get(scope);
     if (cached && cached.expires > Date.now()) return cached.value;
 
-    const value = this.computeFilterOptions(user);
-    this.optionsCache.set(scope, { expires: Date.now() + FILTER_OPTIONS_TTL_MS, value });
-    value.catch(() => this.optionsCache.delete(scope));
+    const value = this.buildMatrix(user);
+    this.matrixCache.set(scope, { expires: Date.now() + MATRIX_TTL_MS, value });
+    value.catch(() => this.matrixCache.delete(scope));
     return value;
   }
 
-  private async computeFilterOptions(user: AuthUser): Promise<PropertyTaxReportFilterOptions> {
+  private async buildMatrix(user: AuthUser): Promise<ReportMatrix> {
     const years = [...PROPERTY_TAX_REPORT_YEARS];
-    const [cities, legends] = await Promise.all([
-      this.findCities({ states: [], cities: [], years: [] }, user),
-      this.db
-        .collection<LineItemLegendDoc>('lineitemslegends')
-        .find({ isActive: { $ne: false } }, { projection: { name: 1, majorCode: 1, nmamCode: 1 } })
-        .toArray(),
-    ]);
+    const cities = await this.findCities(user);
+    if (!cities.length) return { years, rows: [] };
 
-    let sourceValues: SourceValues[] = [];
-    if (cities.length) {
-      const ctx = { ulbIds: cities.map((c) => c._id), years, yearIdByName: await this.yearIds(years) };
-      sourceValues = await Promise.all(PROPERTY_TAX_REPORT_SOURCES.map((s) => loadSource(this.db, s, ctx)));
-    }
-
-    return {
-      years,
-      states: citiesWithData(cities, years, sourceValues),
-      ...dashboardIndicators(legends),
-    };
+    const ctx = { ulbIds: cities.map((c) => c._id), years, yearIdByName: await this.yearIds(years) };
+    const sourceValues = await Promise.all(PROPERTY_TAX_REPORT_SOURCES.map((s) => loadSource(this.db, s, ctx)));
+    return { years, rows: mergeSources(cities, years, sourceValues) };
   }
 
-  private async findCities(filters: DashboardFilters, user: AuthUser): Promise<ReportCity[]> {
+  /**
+   * Active ULBs in the user's scope: their own state for a State user, every state and union territory
+   * for MoHUA.
+   */
+  private async findCities(user: AuthUser): Promise<ReportCity[]> {
     const stateQuery: Record<string, unknown> = { isActive: { $ne: false } };
-    if (STATE_SCOPED_REPORT_ROLES.includes(user.role)) {
-      // A State user only ever gets their own state, whatever the State filter says.
-      if (!user.state) throw new ForbiddenException('Your state could not be determined from your profile.');
-      stateQuery['_id'] = new Types.ObjectId(user.state.toString());
-    } else if (filters.states.length) {
-      stateQuery['name'] = { $in: filters.states.map((n) => n.trim()) };
-    }
+    if (isStateScoped(user)) stateQuery['_id'] = new Types.ObjectId(user.state!.toString());
     const states = await this.db
       .collection<StateDoc>('states')
       .find(stateQuery, { projection: { name: 1 } })
       .toArray();
     if (!states.length) return [];
-    const stateNameById = new Map(states.map((s) => [s._id.toString(), s.name ?? '']));
+    const stateNameById = new Map(states.map((s) => [s._id.toString(), (s.name ?? '').trim()]));
 
-    const ulbQuery: Record<string, unknown> = { isActive: true, state: { $in: states.map((s) => s._id) } };
-    if (filters.cities.length) ulbQuery['name'] = { $in: filters.cities.map((n) => n.trim()) };
     const ulbs = await this.db
       .collection<UlbDoc>('ulbs')
-      .find(ulbQuery, { projection: { name: 1, state: 1, censusCode: 1, sbCode: 1, population: 1 } })
+      .find(
+        { isActive: true, state: { $in: states.map((s) => s._id) } },
+        { projection: { name: 1, state: 1, lgdCode: 1 } },
+      )
       .toArray();
 
     return ulbs
       .map((u) => ({
         _id: u._id,
-        name: u.name ?? '',
+        name: (u.name ?? '').trim(),
         stateName: stateNameById.get(u.state?.toString() ?? '') ?? '',
-        censusCode: u.censusCode ?? null,
-        sbCode: u.sbCode ?? null,
-        population: typeof u.population === 'number' ? u.population : null,
+        lgdCode: u.lgdCode === null || u.lgdCode === undefined ? '' : String(u.lgdCode).trim(),
       }))
-      .sort((a, b) => a.stateName.localeCompare(b.stateName) || a.name.localeCompare(b.name));
+      .sort((a, b) => collator.compare(a.stateName, b.stateName) || collator.compare(a.name, b.name));
   }
 
   private async yearIds(years: string[]): Promise<Map<string, Types.ObjectId>> {
@@ -171,81 +258,107 @@ export class PropertyTaxReportService {
   }
 }
 
-/** The dashboard's selected year(s), or the report's default range when none is selected. */
+function isStateScoped(user: AuthUser): boolean {
+  return STATE_SCOPED_REPORT_ROLES.includes(user.role);
+}
+
+/** The selected year(s) the report covers, or the report's default range when none is selected. */
 export function resolveYears(selected: string[]): string[] {
-  const chosen = selected.filter((y) => FINANCIAL_YEAR.test(y));
+  const known = new Set<string>(PROPERTY_TAX_REPORT_YEARS);
+  const chosen = selected.filter((y) => FINANCIAL_YEAR.test(y) && known.has(y));
   return chosen.length ? [...new Set(chosen)].sort() : [...PROPERTY_TAX_REPORT_YEARS];
 }
 
-/** One row per city per year, taking the value from the first source (in priority order) that has one. */
-export function mergeSources(
-  cities: ReportCity[],
-  years: string[],
-  sources: PropertyTaxSourceConfig[],
-  sourceValues: SourceValues[],
-): PropertyTaxReportRow[] {
-  const rows: PropertyTaxReportRow[] = [];
-  for (const city of cities) {
+/** For every city and year, the value from the first source (in priority order) that has one. */
+export function mergeSources(cities: ReportCity[], years: string[], sourceValues: SourceValues[]): ReportMatrixRow[] {
+  return cities.map((city) => {
+    const values: (number | null)[] = [];
+    const sourceIndexes: number[] = [];
     for (const year of years) {
       const key = valueKey(city._id, year);
-      const index = sourceValues.findIndex((values) => values.has(key));
-      rows.push({
-        cityCode: city.censusCode || city.sbCode || '',
-        stateName: city.stateName,
-        cityName: city.name,
-        population: city.population ?? null,
-        year,
-        source: index === -1 ? '' : sources[index].label,
-        valueInCrore: index === -1 ? null : (sourceValues[index].get(key) ?? null),
-      });
+      const index = sourceValues.findIndex((v) => v.has(key));
+      sourceIndexes.push(index);
+      values.push(index === -1 ? null : (sourceValues[index].get(key) ?? null));
     }
-  }
-  return rows;
+    return { city, values, sourceIndexes };
+  });
 }
 
-/** States (sorted) with their cities that have a value in any source, each with the year indexes it has data for. */
-export function citiesWithData(
-  cities: ReportCity[],
-  years: string[],
-  sourceValues: SourceValues[],
-): PropertyTaxReportFilterOptions['states'] {
-  const byState = new Map<string, { name: string; years: number[] }[]>();
-  for (const city of cities) {
-    const withData = years
-      .map((year, index) => (sourceValues.some((v) => v.has(valueKey(city._id, year))) ? index : -1))
-      .filter((index) => index >= 0);
-    if (!withData.length) continue;
-    const list = byState.get(city.stateName) ?? [];
-    list.push({ name: city.name, years: withData });
-    byState.set(city.stateName, list);
+/** The matrix rows matching the State and City filters (names compared case-insensitively). */
+export function selectRows(matrix: ReportMatrix, filters: Pick<PropertyTaxReportFilters, 'states' | 'cities'>) {
+  const states = new Set(filters.states.map(normalize).filter(Boolean));
+  const cities = new Set(filters.cities.map(normalize).filter(Boolean));
+  // City names repeat across states: with states picked, a city only matches inside them.
+  return matrix.rows.filter(
+    (row) =>
+      (!states.size || states.has(normalize(row.city.stateName))) &&
+      (!cities.size || cities.has(normalize(row.city.name))),
+  );
+}
+
+/** Rows grouped by state name, states sorted (rows keep their order). */
+export function groupByState(rows: ReportMatrixRow[]): [string, ReportMatrixRow[]][] {
+  const byState = new Map<string, ReportMatrixRow[]>();
+  for (const row of rows) {
+    const list = byState.get(row.city.stateName) ?? [];
+    list.push(row);
+    byState.set(row.city.stateName, list);
   }
-  const collator = new Intl.Collator('en', { sensitivity: 'base' });
-  return [...byState]
-    .sort(([a], [b]) => collator.compare(a, b))
-    .map(([name, list]) => ({ name, cities: list.sort((a, b) => collator.compare(a.name, b.name)) }));
+  return [...byState].sort(([a], [b]) => collator.compare(a, b));
 }
 
 /**
- * The dashboard's Indicator values (each major head's name, sentence-cased as Dalgo's dbt model does)
- * and Revenue/Expenditure values (from the major-code prefixes in use), ordered as Dalgo lists them.
+ * STATE / UT in the workbook header, from the filter (not the rows returned), per the template's Export Logic:
+ * "- All -" with no State filter or every state picked; up to 3 names; otherwise the first two "(+ N more)".
+ * A State user's report is always their own state.
  */
-export function dashboardIndicators(
-  legends: LineItemLegendDoc[],
-): Pick<PropertyTaxReportFilterOptions, 'indicators' | 'headsOfAccount'> {
-  const indicators = new Set<string>();
-  const heads = new Set<string>();
-  for (const legend of legends) {
-    const major = String(legend.majorCode ?? '').trim();
-    if (!major || String(legend.nmamCode ?? '').trim() !== major) continue;
-    const name = (legend.name ?? '').trim().toLowerCase();
-    if (name) indicators.add(name.charAt(0).toUpperCase() + name.slice(1));
-    const head = HEAD_OF_ACCOUNT_BY_PREFIX[major.charAt(0)];
-    if (head) heads.add(head);
+export function statesLabel(matrix: ReportMatrix, picked: string[]): string {
+  const universe = groupByState(matrix.rows).map(([name]) => name);
+  if (!picked.length) return universe.length === 1 ? universe[0] : ALL_LABEL;
+  const canonical = new Map(universe.map((name) => [name.trim().toLowerCase(), name]));
+  const names = [...new Set(picked.map((name) => canonical.get(name.trim().toLowerCase()) ?? name.trim()))];
+  if (universe.length > 1 && names.length >= universe.length && names.every((n) => universe.includes(n))) {
+    return ALL_LABEL;
   }
-  const collator = new Intl.Collator('en', { sensitivity: 'base', ignorePunctuation: true });
+  return names.length <= 3 ? names.join(', ') : `${names.slice(0, 2).join(', ')} (+ ${names.length - 2} more)`;
+}
+
+/** Position (in `yearIndexes`) of the latest selected year in which any row has a value; -1 when none. */
+export function latestYearWithData(rows: ReportMatrixRow[], yearIndexes: number[]): number {
+  for (let at = yearIndexes.length - 1; at >= 0; at--) {
+    const index = yearIndexes[at];
+    if (rows.some((row) => row.values[index] !== null && row.values[index] !== undefined)) return at;
+  }
+  return -1;
+}
+
+/** The total per selected year, or null for a year where no row has a value. */
+export function sumColumns(rows: ReportMatrixRow[], yearIndexes: number[]): (number | null)[] {
+  return yearIndexes.map((index) => {
+    let total: number | null = null;
+    for (const row of rows) {
+      const value = row.values[index];
+      if (value !== null && value !== undefined) total = (total ?? 0) + value;
+    }
+    return total;
+  });
+}
+
+export function toUlbRow(
+  row: ReportMatrixRow,
+  yearIndexes: number[],
+  sources: PropertyTaxSourceConfig[],
+): PropertyTaxUlbRow {
+  const used = new Set(yearIndexes.map((i) => row.sourceIndexes[i] ?? -1).filter((i) => i >= 0));
   return {
-    indicators: [...indicators].sort((a, b) => collator.compare(a, b)),
-    // Dalgo lists this filter in descending order (Revenue before Expenditure).
-    headsOfAccount: [...heads].sort((a, b) => collator.compare(b, a)),
+    id: String(row.city._id),
+    lgdCode: row.city.lgdCode,
+    name: row.city.name,
+    values: yearIndexes.map((i) => row.values[i] ?? null),
+    sources: [...used].sort((a, b) => a - b).map((i) => sources[i].label),
   };
+}
+
+function normalize(name: string): string {
+  return name.trim().toLowerCase().replace(/\s+/g, ' ');
 }

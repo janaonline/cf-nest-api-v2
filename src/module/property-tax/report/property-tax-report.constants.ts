@@ -1,6 +1,6 @@
 import { Role } from '../../auth/enum/role.enum';
 
-/** Financial years the report covers when the dashboard's Year filter is empty (one row per city per year). */
+/** Financial years the report covers when no year is selected (one column per year). */
 export const PROPERTY_TAX_REPORT_YEARS = [
   '2017-18',
   '2018-19',
@@ -15,8 +15,8 @@ export const PROPERTY_TAX_REPORT_YEARS = [
 ] as const;
 
 /**
- * Only MoHUA and State users download the report: a ULB can read its own figures on the dashboard,
- * and the State/MoHUA reports are the ones too large to read there.
+ * Only MoHUA and State users get the Property Tax report (the "Report" page and its Excel download):
+ * a ULB can read its own figures on the Data Hub dashboard.
  */
 export const PROPERTY_TAX_REPORT_ROLES: Role[] = [Role.MoHUA, Role.STATE, Role.XVIFC_STATE];
 
@@ -28,17 +28,8 @@ export const LAKHS_PER_CRORE = 100;
 
 /** Shown in the Property Tax cell when no source has a value. */
 export const NOT_AVAILABLE = 'N/A';
-export const NOT_AVAILABLE_NOTE = '*N/A: No Data Available';
+export const NOT_AVAILABLE_NOTE = 'N/A: No Data Available';
 
-/** Dalgo's Superset, which hosts the Real-Time Municipal Finance dashboard. Override with DALGO_SUPERSET_URL. */
-export const DEFAULT_DALGO_SUPERSET_URL = 'https://janaagraha.dalgo.org';
-
-/**
- * Dataset columns behind the dashboard's State / City / Year native filters (the Property Tax tab
- * uses these three). Filters are read by column, not by filter id, so a re-created filter keeps working.
- */
-export const DALGO_FILTER_COLUMNS = {
-  state: 'state',
-  city: 'ulb',
-  year: 'year',
-} as const;
+/** The report page shows this many ULBs of a state at a time (more load on request). */
+export const DEFAULT_ULB_PAGE_SIZE = 25;
+export const MAX_ULB_PAGE_SIZE = 200;
