@@ -71,7 +71,8 @@ export class PropertyTaxService {
   }
 
   private validateUlbAccess(ulbId: string, user: AuthUser) {
-    if (user.scope === Scope.ULB && user.ulb?.toString() !== ulbId) {
+    // Compare as ObjectIds: the same id may arrive in upper- or lowercase hex.
+    if (user.scope === Scope.ULB && !(user.ulb && new Types.ObjectId(ulbId).equals(user.ulb))) {
       throw new ForbiddenException('You can only access your own ULB data');
     }
   }

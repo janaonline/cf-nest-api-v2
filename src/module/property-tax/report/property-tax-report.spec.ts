@@ -285,6 +285,20 @@ describe('Property Tax report', () => {
       );
     });
 
+    it('writes each amount unrounded, so Excel shows the same 2 decimals as the Report page', async () => {
+      const value = 12349999.9999 / 1_00_00_000; // ₹12,349,999.9999 = 1.23499999999 crore: shows 1.23
+      const workbook = await load(
+        await buildPropertyTaxWorkbook({
+          years: ['2024-25'],
+          statesLabel: 'Kerala',
+          downloadedOn: new Date(),
+          sources: PROPERTY_TAX_REPORT_SOURCES,
+          rows: [{ stateName: 'Kerala', lgdCode: '801234', name: 'Kochi', values: [value], sources: [] }],
+        }),
+      );
+      expect(workbook.getWorksheet(PROPERTY_TAX_SHEET_NAME)!.getCell('E8').value).toBe(value);
+    });
+
     it('says so when nothing matches', async () => {
       const workbook = await load(
         await buildPropertyTaxWorkbook({
