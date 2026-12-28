@@ -40,6 +40,7 @@ import { XvFcReviewAdminModule } from './module/xv-fc/xv-fc-review/admin/xv-fc-r
 import { DigitizationDbModule } from './core/database/digitization-db.module';
 import { ForumDbModule } from './core/database/forum-db.module';
 import { ForumModule } from './module/forum/forum.module';
+import { PropertyTaxModule } from './module/property-tax/property-tax.module';
 /** Fails app startup before Mongoose ever attempts a connection if MONGO_URI/MONGO_DB_NAME are
  *  missing or blank — MongooseModule.forRootAsync below would otherwise pass `undefined` through
  *  silently and only surface the problem once something tries to read/write. */
@@ -139,6 +140,7 @@ function getQueryCaller(): string {
     AdcModule,
     XvFcReviewModule,
     XvFcReviewAdminModule,
+    PropertyTaxModule,
     DataCollectionModule,
     ForumModule,
   ],
