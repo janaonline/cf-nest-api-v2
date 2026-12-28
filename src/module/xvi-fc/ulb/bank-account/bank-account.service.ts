@@ -49,6 +49,7 @@ import {
   canStateReviewForm,
   canStateUndoFormApproval,
   canUlbSubmitForm,
+  ULB_EDITABLE_STATUS_IDS,
 } from 'src/module/xvi-fc/common/utils/xvi-fc-form-status-access.util';
 import {
   getNationalUlbStatusLabel,
@@ -253,6 +254,12 @@ export class BankAccountService {
     });
   }
 
+  private submitBlockedError(status: number): ConflictException {
+    return new ConflictException(
+      `This form cannot be submitted while its status is ${getUlbAudienceStatusLabel(status)}.`,
+    );
+  }
+
   /** True for MongoDB/Mongoose duplicate-key errors (E11000) - the code path that means the {ulb}
    *  partial unique index rejected a second ONCE_EVER doc for this ulb, i.e. the race window
    *  assertNoCrossYearBankAccountRecord's preflight check can't fully close on its own. */
@@ -296,15 +303,14 @@ export class BankAccountService {
     const submissionScope: SubmissionScope = formConfig?.submissionScope ?? 'PER_YEAR';
     await this.assertNoCrossYearBankAccountRecord(ulbObjectId, dto.designYearId, submissionScope);
 
-    // A resubmit is allowed only while the ULB may edit; never over a State, PMU or SO decision.
+    // A resubmit is allowed only while the ULB may edit; never over a State, PMU or SO decision, so the State
+    // always decides on what it opened.
     const existing = await this.bankAccountModel
       .findOne({ ulb: ulbObjectId, designYear: new Types.ObjectId(dto.designYearId) }, { currentFormStatus: 1 })
       .lean()
       .exec();
-    if (existing && !canUlbSubmitForm(existing.currentFormStatus)) {
-      throw new ConflictException(
-        `This form cannot be submitted while its status is ${getUlbAudienceStatusLabel(existing.currentFormStatus)}.`,
-      );
+    if (existing?.currentFormStatus != null && !canUlbSubmitForm(existing.currentFormStatus)) {
+      throw this.submitBlockedError(existing.currentFormStatus);
     }
 
     // A code Razorpay does not know yet (e.g. a newly opened branch) is accepted with the ULB-typed details and
@@ -371,9 +377,15 @@ export class BankAccountService {
       // Pinned on the status read above; only a first submit upserts.
       record = await this.bankAccountModel
         .findOneAndUpdate(
+          // A first submit replaces only a form the ULB may still submit: if a concurrent submit already put one
+          // under review, it is not matched and the upsert's insert hits the {ulb, designYear} unique index.
           existing
             ? { _id: existing._id, currentFormStatus: existing.currentFormStatus }
-            : { ulb: ulbObjectId, designYear: designYearObjectId },
+            : {
+                ulb: ulbObjectId,
+                designYear: designYearObjectId,
+                $or: [{ currentFormStatus: { $in: [...ULB_EDITABLE_STATUS_IDS] } }, { currentFormStatus: null }],
+              },
           { $set: payload },
           { upsert: !existing, new: true, runValidators: true },
         )
@@ -386,6 +398,14 @@ export class BankAccountService {
       // is what actually enforces this atomically; translate its violation into the same
       // ConflictException shape the preflight check throws in the non-racing case.
       if (this.isDuplicateKeyError(error)) {
+        // This year's form became protected after the check above (a concurrent submit): it stays unchanged.
+        const sameYear = await this.bankAccountModel
+          .findOne({ ulb: ulbObjectId, designYear: designYearObjectId }, { currentFormStatus: 1 })
+          .lean()
+          .exec();
+        if (sameYear?.currentFormStatus != null && !canUlbSubmitForm(sameYear.currentFormStatus)) {
+          throw this.submitBlockedError(sameYear.currentFormStatus);
+        }
         const other = await this.bankAccountModel.findOne({ ulb: ulbObjectId }, { designYear: 1 }).lean().exec();
         throw new ConflictException({
           message:
@@ -397,19 +417,28 @@ export class BankAccountService {
     }
     if (!record) throw new ConflictException(ULB_FORM_CHANGED_MESSAGE);
 
-    await this.formLogModel.create({
-      bankAccountId: record._id,
-      ulb: ulbObjectId,
-      designYear: designYearObjectId,
-      action: 'SUBMITTED',
-      toStatus: FORM_STATUS.UNDER_REVIEW_BY_STATE,
-      toStatusLabel: getFormStatusLabel(FORM_STATUS.UNDER_REVIEW_BY_STATE),
-      actorStage: 'ULB',
-      userInfo: { userId: new Types.ObjectId(user._id), role: user.role, ipAddress, userAgent },
-      filePath: proofFileS3Key,
-      ifscCode: record.ifscCode,
-      accountNumberMasked: record.accountNumberMasked,
-    });
+    // ponytail: the form is already saved and now locked against resubmits, so a failed log write is reported, not
+    // thrown (a retry could not repair it). Put both writes in one transaction if the log must never miss a submit.
+    await this.formLogModel
+      .create({
+        bankAccountId: record._id,
+        ulb: ulbObjectId,
+        designYear: designYearObjectId,
+        action: 'SUBMITTED',
+        toStatus: FORM_STATUS.UNDER_REVIEW_BY_STATE,
+        toStatusLabel: getFormStatusLabel(FORM_STATUS.UNDER_REVIEW_BY_STATE),
+        actorStage: 'ULB',
+        userInfo: { userId: new Types.ObjectId(user._id), role: user.role, ipAddress, userAgent },
+        filePath: proofFileS3Key,
+        ifscCode: record.ifscCode,
+        accountNumberMasked: record.accountNumberMasked,
+      })
+      .catch((error: unknown) =>
+        this.logger.error(
+          `Bank account SUBMITTED log not written - id=${String(record._id)}`,
+          error instanceof Error ? error.stack : String(error),
+        ),
+      );
 
     return xviFcSuccess(
       'Bank account form submitted.',
@@ -430,6 +459,13 @@ export class BankAccountService {
     const record = await this.bankAccountModel.findById(new Types.ObjectId(id)).lean().exec();
     if (!record) throw new NotFoundException('Bank account form not found');
     await this.assertCanStateDecideBankAccount(user, record);
+    // Bulk approval never covers an IFSC missing from the bank list: the ULB typed those bank details, so the
+    // State must open the form and check them against the proof.
+    if (batchId !== null && dto.decision === 'APPROVED' && record.ifscVerified === false) {
+      throw new ConflictException(
+        'IFSC not verified: open this form and check its bank details against the proof before approving.',
+      );
+    }
 
     // State approval now lands on APPROVED_BY_STATE first — STATE can still undo it from
     // there before the (separately-built) Generate Claim Letter feature moves it onward.
@@ -440,9 +476,14 @@ export class BankAccountService {
     const deciderName = await resolveDeciderName(this.userModel, user._id);
     const decision = buildDecisionRecord(dto.decision, dto.note, user, ipAddress, userAgent, deciderName);
 
+    // Pinned on the status and last update read above: a form that changed in between is not decided.
     const updated = await this.bankAccountModel
       .findOneAndUpdate(
-        { _id: record._id, currentFormStatus: record.currentFormStatus },
+        {
+          _id: record._id,
+          currentFormStatus: record.currentFormStatus,
+          ...(record.updatedAt && { updatedAt: record.updatedAt }),
+        },
         {
           $set: {
             currentFormStatus: newStatus,
