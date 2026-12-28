@@ -27,6 +27,7 @@
     "migrate:xvifc-rejection-remarks": "ts-node -r tsconfig-paths/register scripts/migrate-xvifc-rejection-remarks.ts",
     "migrate:pmu-role-rename": "ts-node -r tsconfig-paths/register scripts/migrate-pmu-role-rename.ts",
     "migrate:cop-practitioner-email-index": "ts-node -r tsconfig-paths/register scripts/create-practitioner-email-index.ts",
+    "migrate:cop-delete-legacy-practitioners": "ts-node -r tsconfig-paths/register scripts/delete-legacy-cop-practitioners.ts",
     "seed:xvifc-mohua-claims-menu": "ts-node -r tsconfig-paths/register scripts/seed-xvifc-mohua-claims-menu.ts",
     "seed:xvifc-mohua-om-menu": "ts-node -r tsconfig-paths/register scripts/seed-xvifc-mohua-om-menu.ts"
   },

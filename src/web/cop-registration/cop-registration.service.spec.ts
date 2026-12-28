@@ -91,7 +91,7 @@ const mockRedis = {
   releaseLock: jest.fn(),
 };
 const mockConfig = { get: jest.fn((k: string) => (k === 'JWT_SECRET' ? SECRET : undefined)) };
-const mockS3 = { uploadPrivate: jest.fn() };
+const mockS3 = { uploadPrivate: jest.fn(), deleteObject: jest.fn() };
 const mockCities = { citiesOf: jest.fn(), isCityOf: jest.fn() };
 const mockEmails = { sendCompleteProfile: jest.fn(), sendApplicationReceived: jest.fn() };
 
@@ -139,13 +139,14 @@ describe('CopRegistrationService', () => {
     mockRedis.restoreIfAbsent.mockResolvedValue(undefined);
     mockUserModel.exists.mockResolvedValue(null);
     mockUserModel.create.mockResolvedValue({});
-    mockUserModel.updateOne.mockReturnValue(query({}));
+    mockUserModel.updateOne.mockReturnValue(query({ matchedCount: 1, modifiedCount: 1 }));
     mockUlbModel.countDocuments.mockImplementation((q: { _id: { $in: unknown[] } }) =>
       Promise.resolve(q._id.$in.length),
     );
     mockEmails.sendCompleteProfile.mockResolvedValue(undefined);
     mockEmails.sendApplicationReceived.mockResolvedValue(undefined);
     mockS3.uploadPrivate.mockImplementation((key: string) => Promise.resolve(key));
+    mockS3.deleteObject.mockResolvedValue(undefined);
   });
 
   // ─── Step 1 ────────────────────────────────────────────────────────────────
@@ -266,6 +267,11 @@ describe('CopRegistrationService', () => {
       });
       expect(mockRedis.claimAll).not.toHaveBeenCalled();
       expect(mockUserModel.create).not.toHaveBeenCalled();
+      // Only when BOTH contacts are that person's: "Email me the link again" needs both to match.
+      const [incompleteFilter] = mockUserModel.exists.mock.calls[0] as [Record<string, unknown>];
+      expect(incompleteFilter).toMatchObject({ 'practitionerProfile.stage': 'REGISTERED', mobile: '9876543210' });
+      expect(incompleteFilter.email).toBeDefined();
+      expect(incompleteFilter).not.toHaveProperty('$or');
     });
 
     it('refuses a contact that belongs to another account (409), without using the passes', async () => {
@@ -361,7 +367,7 @@ describe('CopRegistrationService', () => {
     it('sends nothing when it was already sent (the claim finds nothing)', async () => {
       mockUserModel.findOneAndUpdate.mockReturnValue(query(null));
 
-      await expect(service.sendProfileLinkOnce(USER_ID)).resolves.toBe(false);
+      await expect(service.sendProfileLinkOnce(USER_ID)).resolves.toBe('NOT_DUE');
       expect(mockEmails.sendCompleteProfile).not.toHaveBeenCalled();
     });
 
@@ -369,10 +375,35 @@ describe('CopRegistrationService', () => {
       mockUserModel.findOneAndUpdate.mockReturnValue(query(claimed));
       mockEmails.sendCompleteProfile.mockRejectedValue(new Error('queue down'));
 
-      await expect(service.sendProfileLinkOnce(USER_ID)).resolves.toBe(false);
+      await expect(service.sendProfileLinkOnce(USER_ID)).resolves.toBe('FAILED');
       expect(mockUserModel.updateOne).toHaveBeenCalledWith(expect.objectContaining({ _id: USER_ID }), {
         $set: { 'practitionerProfile.profileLinkEmailSentAt': null },
       });
+    });
+
+    it('"Do this later" answers 503 when the email could not be queued (not a false "sent")', async () => {
+      mockUserModel.findOne.mockReturnValue(query(holder()));
+      mockUserModel.findOneAndUpdate.mockReturnValue(query(claimed));
+      mockEmails.sendCompleteProfile.mockRejectedValue(new Error('queue down'));
+
+      await expect(service.sendLinkLater(TOKEN)).rejects.toMatchObject({ status: 503 });
+    });
+
+    it('"Do this later" a second time still says it was sent (the link went out before)', async () => {
+      mockUserModel.findOne.mockReturnValue(query(holder()));
+      mockUserModel.findOneAndUpdate.mockReturnValue(query(null));
+
+      await expect(service.sendLinkLater(TOKEN)).resolves.toEqual({ email: 'asha@example.com' });
+    });
+
+    it('a failed undo is logged, not thrown, so the job goes on with its batch', async () => {
+      mockUserModel.find.mockReturnValue(query([{ _id: USER_ID }, { _id: new Types.ObjectId() }]));
+      mockUserModel.findOneAndUpdate.mockReturnValue(query(claimed));
+      mockEmails.sendCompleteProfile.mockRejectedValueOnce(new Error('queue down')).mockResolvedValue(undefined);
+      mockUserModel.updateOne.mockReturnValueOnce({ exec: jest.fn().mockRejectedValue(new Error('db down')) });
+
+      await expect(service.sendOverdueProfileLinks()).resolves.toBe(1);
+      expect(mockEmails.sendCompleteProfile).toHaveBeenCalledTimes(2);
     });
 
     it('the one-hour job picks only Step 1 practitioners registered an hour ago with email 2 not sent', async () => {
@@ -435,6 +466,42 @@ describe('CopRegistrationService', () => {
       const sentToken = (mockEmails.sendCompleteProfile.mock.calls[0] as string[])[2];
       expect(parseProfileLinkToken(SECRET, sentToken)).toEqual({ userId: USER_ID.toHexString(), nonce: newNonce });
     });
+
+    it('sends nothing when Step 2 was saved in the meantime (the new link matched no one)', async () => {
+      mockUserModel.findOne.mockReturnValue(query({ _id: USER_ID, name: 'Asha Rao', email: 'asha@example.com' }));
+      mockUserModel.updateOne.mockReturnValueOnce(query({ matchedCount: 0, modifiedCount: 0 }));
+
+      await expect(service.resendProfileLink(dto)).rejects.toMatchObject({ status: 404 });
+      expect(mockEmails.sendCompleteProfile).not.toHaveBeenCalled();
+    });
+
+    it('puts the earlier link back and lets the job send it when the email cannot be queued', async () => {
+      const oldExpiry = new Date(Date.now() + 24 * HOUR);
+      mockUserModel.findOne.mockReturnValue(
+        query({
+          _id: USER_ID,
+          name: 'Asha Rao',
+          email: 'asha@example.com',
+          practitionerProfile: { profileLinkNonce: NONCE, profileLinkExpiresAt: oldExpiry },
+        }),
+      );
+      mockEmails.sendCompleteProfile.mockRejectedValue(new Error('queue down'));
+
+      await expect(service.resendProfileLink(dto)).rejects.toMatchObject({ status: 503 });
+
+      const calls = mockUserModel.updateOne.mock.calls as [
+        Record<string, unknown>,
+        { $set: Record<string, unknown> },
+      ][];
+      const newNonce = calls[0][1].$set['practitionerProfile.profileLinkNonce'];
+      const restore = calls.find(([f]) => f['practitionerProfile.profileLinkNonce'] === newNonce);
+      expect(restore?.[1].$set).toEqual({
+        'practitionerProfile.profileLinkNonce': NONCE,
+        'practitionerProfile.profileLinkExpiresAt': oldExpiry,
+      });
+      const reopen = calls.find(([f]) => f['practitionerProfile.profileLinkEmailSentAt'] instanceof Date);
+      expect(reopen?.[1].$set).toEqual({ 'practitionerProfile.profileLinkEmailSentAt': null });
+    });
   });
 
   // ─── Step 2 ────────────────────────────────────────────────────────────────
@@ -464,7 +531,10 @@ describe('CopRegistrationService', () => {
         Record<string, unknown>,
         { $set: Record<string, unknown> },
       ];
-      expect(filter).toMatchObject({ 'practitionerProfile.profileLinkNonce': NONCE });
+      expect(filter).toMatchObject({
+        'practitionerProfile.profileLinkNonce': NONCE,
+      });
+      expect(filter['practitionerProfile.profileLinkExpiresAt']).toEqual({ $gt: expect.any(Date) as unknown });
       expect(update.$set).toMatchObject({
         status: 'PENDING',
         'practitionerProfile.stage': 'SUBMITTED',
@@ -535,6 +605,23 @@ describe('CopRegistrationService', () => {
         response: { code: COP_ERROR_CODES.LINK_INVALID },
       });
       expect(mockEmails.sendApplicationReceived).not.toHaveBeenCalled();
+    });
+
+    it('deletes the uploaded CV when the save loses (another submission, a new link or expiry)', async () => {
+      mockUserModel.findOneAndUpdate.mockReturnValue(query(null));
+      const pdf = { buffer: Buffer.from('%PDF-1.7 ...'), size: 1000, originalname: 'cv.pdf' };
+
+      await expect(service.completeProfile(profile(), pdf)).rejects.toMatchObject({
+        response: { code: COP_ERROR_CODES.LINK_INVALID },
+      });
+      const [key] = mockS3.uploadPrivate.mock.calls[0] as [string];
+      expect(mockS3.deleteObject).toHaveBeenCalledWith(key);
+    });
+
+    it('keeps the CV of a submission that was saved', async () => {
+      const pdf = { buffer: Buffer.from('%PDF-1.7 ...'), size: 1000, originalname: 'cv.pdf' };
+      await service.completeProfile(profile(), pdf);
+      expect(mockS3.deleteObject).not.toHaveBeenCalled();
     });
   });
 

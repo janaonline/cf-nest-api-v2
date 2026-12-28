@@ -65,6 +65,10 @@ npm run migrate:cop-practitioner-email-index # Builds the `practitioner_email_un
                                           # before 5.0 when another { email: 1 } index exists). Run once per environment; re-runnable;
                                           # `-- --dry-run` reports only. Without it, registration's per-email Redis lock only covers
                                           # saves that finish within 30 s, so duplicate practitioner emails are possible
+npm run migrate:cop-delete-legacy-practitioners # Hard-deletes the TS-1457 (first CoP form) test registrations on dev/staging:
+                                          # PRACTITIONER users with no `practitionerProfile.stage`, never an APPROVED one
+                                          # (scripts/delete-legacy-cop-practitioners.ts). TS-1457 never reached production. Reports by
+                                          # default; `-- --apply` deletes. Hard, because the unique `mobile` index also covers deleted users
 npm run seed:xvifc-mohua-om-menu          # Adds an "OM Generation" group (after Grant Management) with "Generate OM" and "OM Generation
                                           # History" to the MoHUA sidebar for every MoHUA menu year (scripts/seed-xvifc-mohua-om-menu.ts).
                                           # Idempotent; `-- --dry-run` reports, `-- --year <id>` limits to one year. Clear the no-TTL
@@ -226,18 +230,19 @@ src/
 │                          # PRACTITIONER, status `NA` = not in MoHUA's queue yet, an unusable random password) with the
 │                          # answers, both consents ({accepted, version, at} each) and `stage: REGISTERED` in its
 │                          # `practitionerProfile` sub-document (schemas/user/practitioner-profile.schema.ts); response
-│                          # { email, name, profileToken }. A contact of a practitioner still at Step 1 gets 409
-│                          # COP_PROFILE_INCOMPLETE instead (the page offers POST .../profile/resend-link: both OTP tokens,
-│                          # read-only; 60 s cooldown; issues a new link). City must be one of GET .../cities?stateId=
+│                          # { email, name, profileToken }. Mobile AND email of a practitioner still at Step 1 get 409
+│                          # COP_PROFILE_INCOMPLETE instead (one of them alone gets COP_CONTACT_TAKEN) (the page offers POST .../profile/resend-link: both OTP tokens,
+│                          # read-only; 60 s cooldown; issues a new link, and puts the earlier one back if the email cannot be queued). City must be one of GET .../cities?stateId=
 │                          # (the State's active ULB names cleaned into city names, or a typed list for a UT with no
 │                          # ULBs; cop-cities.service.ts, Redis 1 h). The profile link (cop-profile-link.util.ts) is
 │                          # `<userId>.<nonce>.<HMAC(JWT_SECRET)>`; only the nonce is stored, a new nonce kills older
 │                          # links, it expires after 30 days or when Step 2 is saved, and the page reads it from the URL
 │                          # fragment (#profile=). Email 2 ("Complete your profile") goes out once, via an atomic claim
 │                          # on `profileLinkEmailSentAt`: on "Do this later" (POST .../profile/link) or from the 5-minute
-│                          # job (cop-profile-link.cron.ts) an hour after Step 1; never if Step 2 came first. Step 2,
-│                          # GET .../profile?token= (greeting) then POST .../profile (multipart: `data` = JSON, optional
-│                          # `cv` PDF ≤ 5 MB, checked by its %PDF- bytes, stored privately in S3): work blocks STATE_1
+│                          # job (cop-profile-link.cron.ts) an hour after Step 1; never if Step 2 came first; the claim is undone
+│                          # (and "Do this later" answers 503) when it cannot be queued; CoP email jobs retry 3 times with backoff.
+│                          # Step 2, POST .../profile/lookup { token } (greeting; token in the body, never in a URL) then POST .../profile (multipart: `data` = JSON, optional
+│                          # `cv` PDF ≤ 5 MB, checked by its %PDF- bytes, stored privately in S3, deleted again if the save loses): work blocks STATE_1
 │                          # (required), STATE_2/STATE_3 (one State each) and OTHERS (several), each optional block
 │                          # checked only when partly filled; ULBs (GET .../ulbs?stateIds=) must belong to the block's
 │                          # States. Saving sets status PENDING (MoHUA's queue), `stage: SUBMITTED` and sends email 3.
@@ -312,7 +317,9 @@ When defining models that belong to the digitization DB, use `MongooseModule.for
    MoHUA's review." / "Your registration was not approved." (no reason) / for status `NA` (Step 2 not done) "Your
    registration is not complete. Use the link we emailed you to complete your profile." and sends nothing — a silent reply would hide
    nothing, as the public `auth/check-user` already returns every account's status — `verifyOtp` and
-   `forgotPasswordReset` refuse it too, and OTP login never changes a practitioner's status
+   `forgotPasswordReset` refuse it too, and OTP login never changes a practitioner's status. Password login (`LoginService`,
+   including the `USER_IDENTITY` master password) refuses a practitioner that is not APPROVED with the same messages, after
+   the credentials are checked (`module/auth/practitioner-login.util.ts`)
 7. XVI-FC grant-cycle eligibility gate: for `Role.ULB` users logging in with `dto.type` of `16thFC`/`XVIFC`, `LoginService.login()` checks `UlbEligibilityService.isUlbEligibleForGrantCycle(ulb, 'XVIFC')` — checked only _after_ credentials are confirmed valid (never before, to avoid leaking a ULB's eligibility to an unauthenticated caller) — and rejects with `ForbiddenException` before issuing tokens if the ULB's type is excluded (e.g. Cantonment Board). `GET /auth/me` also exposes a live `isEligibleForXviFc` flag for already-authenticated sessions. `OtpService.verifyOtp()` deliberately does **not** carry this gate — it's a shared endpoint used by every grant cycle (15th FC, Ranking, etc.), and neither `VerifyOtpDto` nor the Redis OTP record carry a `type`/grant-cycle field to scope a check on the way `dto.type` lets `login()` do; a Cantonment-Board ULB that authenticates via this path is still blocked at the XVI-FC write-path guards (`assertUlbEligibleForGrantCycle`) and the frontend's `/xvifc/**` route guard (which re-derives eligibility live via `/auth/me`, independent of how the token was issued).
 
 ### Authorization

@@ -82,11 +82,16 @@ export class CopRegistrationController {
   }
 
   @Public()
-  @Get('profile')
+  @Post('profile/lookup')
+  @HttpCode(HttpStatus.OK)
   @Throttle({ default: { limit: 20, ttl: 60000 } })
-  @ApiOperation({ summary: 'Who a "Complete your profile" link belongs to (400 COP_LINK_INVALID / COP_LINK_EXPIRED)' })
-  getProfile(@Query() query: ProfileTokenDto) {
-    return this.copRegistrationService.getProfileByToken(query.token);
+  @ApiOperation({
+    summary:
+      'Who a "Complete your profile" link belongs to (400 COP_LINK_INVALID / COP_LINK_EXPIRED). The token goes in ' +
+      'the body, so it never appears in a URL or a request log',
+  })
+  lookupProfile(@Body() dto: ProfileTokenDto) {
+    return this.copRegistrationService.getProfileByToken(dto.token);
   }
 
   @Public()
