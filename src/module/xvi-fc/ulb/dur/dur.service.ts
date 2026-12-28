@@ -54,6 +54,8 @@ import {
 } from 'src/module/xvi-fc/common/utils/xvi-fc-decision.util';
 import {
   DOCUMENT_CHANGED_MESSAGE,
+  DUR_MAX_REPLACEMENTS_AFTER_RETURN,
+  DUR_REPLACEMENTS_EXHAUSTED_MESSAGE,
   isAwaitingManualReviewDecision,
   isUploadBlocked,
   nextPassedReplacements,
@@ -70,12 +72,14 @@ import type { DurValidationJobData } from './dto/dur-validation-job.dto';
 import type { DurFormLogEntry, DurPermissions } from './dur.types';
 import { DUR_DOC_LABELS, DUR_FORM_ID, DUR_REPORTING_FINANCIAL_YEAR } from './constants/dur-form.constants';
 
-/** A DUR at one of these was sent back to the ULB; files it holds from before that are replaceable without limit. */
+/** A DUR at one of these was sent back to the ULB, which may replace each passed file DUR_MAX_REPLACEMENTS_AFTER_RETURN times. */
 const DUR_RETURNED_STATUSES: number[] = [
   FORM_STATUS.RETURNED_BY_STATE,
   FORM_STATUS.RETURNED_BY_SO,
   FORM_STATUS.RETURNED_BY_MOHUA,
 ];
+
+type DurReturnState = Pick<XviFcDur, 'currentFormStatus' | 'stateDecision' | 'mohuaDecision'>;
 
 interface DurSubmissionRow {
   ulbId: Types.ObjectId;
@@ -211,27 +215,42 @@ export class DurService {
   }
 
   /**
-   * Uploading over this slot's current file: refuses once a PASSED document has used its
-   * MAX_PASSED_REPLACEMENTS, else returns the new `passedReplacementsUsed` (null when the file had not
-   * passed, so nothing is counted). DUR is returned as a whole form (State 4, SO 16, MoHUA 6); a file
-   * uploaded before that return is always replaceable and starts the count again.
+   * How many times the ULB may still replace this slot's PASSED file: 0 unless the form is returned
+   * (DUR is returned as a whole: State 4, SO 16, MoHUA 6). A file uploaded before that return has the
+   * full limit, so every return starts the count again.
    */
-  passedReplacementsAfterUpload(
-    dur: Pick<XviFcDur, 'currentFormStatus' | 'documents' | 'stateDecision' | 'mohuaDecision'>,
-    docId: XviFcDurDocId,
-  ): number | null {
-    const docSlot = dur.documents.find((d) => d.docId === docId);
+  replacementsLeft(dur: DurReturnState, docSlot: XviFcDur['documents'][number]): number {
+    if (!DUR_RETURNED_STATUSES.includes(dur.currentFormStatus)) return 0;
+
     const returnedAt = Math.max(
       dur.stateDecision?.decidedAt ? new Date(dur.stateDecision.decidedAt).getTime() : 0,
       dur.mohuaDecision?.decidedAt ? new Date(dur.mohuaDecision.decidedAt).getTime() : 0,
     );
-    const uploadedAt = docSlot?.currentUpload?.uploadedAt ? new Date(docSlot.currentUpload.uploadedAt).getTime() : 0;
-    const isReturned = DUR_RETURNED_STATUSES.includes(dur.currentFormStatus) && uploadedAt <= returnedAt;
+    const uploadedAt = docSlot.currentUpload?.uploadedAt ? new Date(docSlot.currentUpload.uploadedAt).getTime() : 0;
+    const used = uploadedAt <= returnedAt ? 0 : (docSlot.passedReplacementsUsed ?? 0);
+    return Math.max(DUR_MAX_REPLACEMENTS_AFTER_RETURN - used, 0);
+  }
 
-    const next = nextPassedReplacements(docSlot, isReturned);
-    if (!next) return null;
-    if (!next.allowed) throw new ConflictException(PASSED_REPLACEMENTS_EXHAUSTED_MESSAGE);
-    return next.value;
+  /**
+   * Uploading over this slot's current file: refuses a PASSED file with no replacements left, else
+   * returns the new `passedReplacementsUsed` (null when the file had not passed, so nothing is counted).
+   */
+  passedReplacementsAfterUpload(
+    dur: DurReturnState & Pick<XviFcDur, 'documents'>,
+    docId: XviFcDurDocId,
+  ): number | null {
+    const docSlot = dur.documents.find((d) => d.docId === docId);
+    if (docSlot?.processingStatus !== 'PASSED') return null;
+
+    if (!DUR_RETURNED_STATUSES.includes(dur.currentFormStatus)) {
+      const next = nextPassedReplacements(docSlot, false);
+      if (!next?.allowed) throw new ConflictException(PASSED_REPLACEMENTS_EXHAUSTED_MESSAGE);
+      return next.value;
+    }
+
+    const left = this.replacementsLeft(dur, docSlot);
+    if (left === 0) throw new ConflictException(DUR_REPLACEMENTS_EXHAUSTED_MESSAGE);
+    return DUR_MAX_REPLACEMENTS_AFTER_RETURN - left + 1;
   }
 
   // ─── Find-or-create ────────────────────────────────────────────────────────
@@ -515,6 +534,7 @@ export class DurService {
       stateDecision: dur.stateDecision,
       mohuaDecision: dur.mohuaDecision,
       permissions: this.buildDurPermissions(user, dur.currentFormStatus),
+      passedReplacementsLimit: DUR_MAX_REPLACEMENTS_AFTER_RETURN,
       documents: dur.documents.map((d) => ({
         docId: d.docId,
         label: DUR_DOC_LABELS[d.docId as 'tiedGrant' | 'untiedGrant'],
@@ -530,6 +550,7 @@ export class DurService {
         manualReviewDecision: d.manualReviewDecision,
         postRejectionAttemptsUsed: d.postRejectionAttemptsUsed,
         passedReplacementsUsed: d.passedReplacementsUsed ?? 0,
+        passedReplacementsLeft: this.replacementsLeft(dur, d),
         failedUploadsInARow: d.failedUploadsInARow ?? 0,
         manualReviewRejectionCount: d.manualReviewRejectionCount,
         uploadBlockedUntil: d.uploadBlockedUntil,
