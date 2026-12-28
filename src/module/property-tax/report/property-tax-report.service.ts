@@ -3,12 +3,11 @@ import { InjectConnection } from '@nestjs/mongoose';
 import { Connection, Types } from 'mongoose';
 import type { AuthUser } from '../../auth/auth-user.interface';
 import {
-  DEFAULT_ULB_PAGE_SIZE,
-  MAX_ULB_PAGE_SIZE,
   PROPERTY_TAX_REPORT_YEARS,
   REPORT_EXCLUDED_STATE_CODES,
   REPORT_EXCLUDED_STATE_NAMES,
   REPORT_STATE_DISPLAY_NAMES,
+  REPORT_STATE_USER_STATES,
   REPORT_UT_CODES_KEPT,
   STATE_SCOPED_REPORT_ROLES,
 } from './property-tax-report.constants';
@@ -70,14 +69,10 @@ export interface PropertyTaxUlbRow {
   sources: string[];
 }
 
-export interface PropertyTaxUlbPage {
+export interface PropertyTaxStateUlbs {
   state: string;
   years: string[];
-  /** ULBs of the state matching the filters (all pages). */
   total: number;
-  offset: number;
-  /** The year the ULBs are ranked by: the latest selected year in which any ULB of the state has a value. */
-  sortYear: string | null;
   rows: PropertyTaxUlbRow[];
 }
 
@@ -140,43 +135,21 @@ export class PropertyTaxReportService {
     };
   }
 
-  /**
-   * One page of a state's ULBs, highest collection first in the state's ranking year (see `rankingYear`);
-   * ULBs without a value that year after the rest, by name.
-   */
-  async ulbs(
-    query: PropertyTaxReportFilters & { state: string; offset?: number; limit?: number },
-    user: AuthUser,
-  ): Promise<PropertyTaxUlbPage> {
+  /** Every ULB of a state that matches the filters, by name (the page sorts them further itself). */
+  async ulbs(query: PropertyTaxReportFilters & { state: string }, user: AuthUser): Promise<PropertyTaxStateUlbs> {
     const state = query.state.trim();
     if (!state) throw new BadRequestException('state is required');
     const matrix = await this.matrix(user);
     const years = resolveYears(query.years);
     const yearIndexes = years.map((y) => matrix.years.indexOf(y));
-    const selected = selectRows(matrix, { ...query, states: [state] });
-    const sortAt = rankingYear(selected, yearIndexes);
-    const sortIndex = sortAt >= 0 ? yearIndexes[sortAt] : -1;
-
-    const rows = selected.sort((a, b) => {
-      const va = sortIndex >= 0 ? (a.values[sortIndex] ?? null) : null;
-      const vb = sortIndex >= 0 ? (b.values[sortIndex] ?? null) : null;
-      if (va !== vb) {
-        if (va === null) return 1;
-        if (vb === null) return -1;
-        return vb - va;
-      }
-      return collator.compare(a.city.name, b.city.name);
-    });
-
-    const offset = Math.max(0, Math.floor(query.offset ?? 0));
-    const limit = Math.min(MAX_ULB_PAGE_SIZE, Math.max(1, Math.floor(query.limit ?? DEFAULT_ULB_PAGE_SIZE)));
+    const rows = selectRows(matrix, { ...query, states: [state] }).sort((a, b) =>
+      collator.compare(a.city.name, b.city.name),
+    );
     return {
       state,
       years,
       total: rows.length,
-      offset,
-      sortYear: sortAt >= 0 ? years[sortAt] : null,
-      rows: rows.slice(offset, offset + limit).map((row) => toUlbRow(row, yearIndexes, PROPERTY_TAX_REPORT_SOURCES)),
+      rows: rows.map((row) => toUlbRow(row, yearIndexes, PROPERTY_TAX_REPORT_SOURCES)),
     };
   }
 
@@ -237,6 +210,10 @@ export class PropertyTaxReportService {
       .find(stateQuery, { projection: { name: 1, code: 1, isUT: 1 } })
       .toArray()
       .then((docs) => docs.filter(isReportState));
+    if (isStateScoped(user) && !states.some((s) => STATE_USER_STATE_KEYS.has(normalize(s.name ?? '')))) {
+      // Same rule as the frontend menu: State users outside these states don't get the report.
+      throw new ForbiddenException('The Property Tax report is not available for your state.');
+    }
     if (!states.length) return [];
     const stateNameById = new Map(states.map((s) => [s._id.toString(), reportStateName(s)]));
 
@@ -280,6 +257,8 @@ export function reportStateName(state: StateDoc): string {
   const code = (state.code ?? '').trim().toUpperCase();
   return REPORT_STATE_DISPLAY_NAMES[code] ?? (state.name ?? '').trim();
 }
+
+const STATE_USER_STATE_KEYS = new Set(REPORT_STATE_USER_STATES.map(normalize));
 
 function isStateScoped(user: AuthUser): boolean {
   return STATE_SCOPED_REPORT_ROLES.includes(user.role);
@@ -344,24 +323,6 @@ export function statesLabel(matrix: ReportMatrix, picked: string[]): string {
     return ALL_LABEL;
   }
   return names.length <= 3 ? names.join(', ') : `${names.slice(0, 2).join(', ')} (+ ${names.length - 2} more)`;
-}
-
-/**
- * Position (in `yearIndexes`) of the year to rank ULBs by: the selected year in which the most rows have a
- * value, the later year on a tie; -1 when no row has any value. Recent years are often filled in by only a
- * few ULBs, and ranking by such a year would push the largest ULBs (which have no figure yet) to the end.
- */
-export function rankingYear(rows: ReportMatrixRow[], yearIndexes: number[]): number {
-  let best = -1;
-  let bestCount = 0;
-  yearIndexes.forEach((index, at) => {
-    const count = rows.filter((row) => row.values[index] !== null && row.values[index] !== undefined).length;
-    if (count > 0 && count >= bestCount) {
-      best = at;
-      bestCount = count;
-    }
-  });
-  return best;
 }
 
 /** The picked cities that the selection holds, for the Excel header: 1–3 names, else "A, B (+ N more)". */

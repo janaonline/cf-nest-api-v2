@@ -264,8 +264,9 @@ function addDataSheet(workbook: Workbook, input: PropertyTaxWorkbookInput): void
       row.stateName,
       toCode(row.lgdCode),
       row.name,
-      // Full precision (the cell format shows 2 decimals), so Excel rounds exactly like the Report page.
-      ...row.values.map((v) => (v === null ? NOT_AVAILABLE : round(v, 10))),
+      // The value as is (the cell format shows 2 decimals): pre-rounding could tip 1.234999… to 1.235,
+      // which Excel shows as 1.24 while the Report page shows 1.23.
+      ...row.values.map((v) => (v === null ? NOT_AVAILABLE : v)),
       row.sources.length ? row.sources.join(', ') : NOT_AVAILABLE,
     ];
     cells.forEach((value, i) => {
@@ -327,9 +328,4 @@ function istDate(date: Date): Date {
 function toCode(code: string): number | string | null {
   if (!code) return null; // no LGD code: leave the cell empty
   return /^[1-9]\d{0,14}$/.test(code) ? Number(code) : code;
-}
-
-function round(value: number, digits: number): number {
-  const factor = 10 ** digits;
-  return Math.round(value * factor) / factor;
 }

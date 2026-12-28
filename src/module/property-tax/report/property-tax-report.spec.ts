@@ -5,7 +5,6 @@ import { buildPropertyTaxWorkbook, PROPERTY_TAX_SHEET_NAME } from './property-ta
 import {
   citiesLabel,
   mergeSources,
-  rankingYear,
   ReportCity,
   ReportMatrix,
   resolveYears,
@@ -139,26 +138,6 @@ describe('Property Tax report', () => {
     });
   });
 
-  describe('rankingYear', () => {
-    const row = (values: (number | null)[]) =>
-      ({
-        city: { _id: new Types.ObjectId(), name: 'x', stateName: 'S', lgdCode: '' },
-        values,
-        sourceIndexes: [],
-      }) as never;
-
-    it('ranks by the year with figures for the most ULBs, not a sparse latest year', () => {
-      // Like Telangana: only one ULB has 2026-27, every ULB has 2024-25.
-      const rows = [row([5, 6, 7]), row([1, 2, null]), row([3, 4, null])];
-      expect(rankingYear(rows, [0, 1, 2])).toBe(1);
-    });
-
-    it('takes the later year on a tie, and -1 when nothing has figures', () => {
-      expect(rankingYear([row([1, 2]), row([3, 4])], [0, 1])).toBe(1);
-      expect(rankingYear([row([null, null])], [0, 1])).toBe(-1);
-    });
-  });
-
   describe('citiesLabel', () => {
     const rows = ['Kochi', 'Adoor', 'Thrissur', 'Aluva'].map(
       (name) => ({ city: { _id: new Types.ObjectId(), name, stateName: 'Kerala', lgdCode: '' } }) as never,
@@ -283,6 +262,20 @@ describe('Property Tax report', () => {
       expect(workbook.getWorksheet(PROPERTY_TAX_SHEET_NAME)!.getCell('A4').value).toBe(
         'Andhra Pradesh\nULB: Guntur Municipal Corporation',
       );
+    });
+
+    it('writes each amount unrounded, so Excel shows the same 2 decimals as the Report page', async () => {
+      const value = 12349999.9999 / 1_00_00_000; // ₹12,349,999.9999 = 1.23499999999 crore: shows 1.23
+      const workbook = await load(
+        await buildPropertyTaxWorkbook({
+          years: ['2024-25'],
+          statesLabel: 'Kerala',
+          downloadedOn: new Date(),
+          sources: PROPERTY_TAX_REPORT_SOURCES,
+          rows: [{ stateName: 'Kerala', lgdCode: '801234', name: 'Kochi', values: [value], sources: [] }],
+        }),
+      );
+      expect(workbook.getWorksheet(PROPERTY_TAX_SHEET_NAME)!.getCell('E8').value).toBe(value);
     });
 
     it('says so when nothing matches', async () => {

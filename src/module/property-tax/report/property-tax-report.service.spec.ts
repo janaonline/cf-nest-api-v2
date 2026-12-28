@@ -170,7 +170,7 @@ describe('PropertyTaxReportService', () => {
     const page = await service.ulbs({ ...twoYears, state: 'Andhra Pradesh' }, user('MoHUA'));
 
     expect(page.total).toBe(2);
-    // Highest 2024-25 collection first: Rajam 3 Cr (API: 2 + 1), then Tuni 2.5 Cr (form: 250 lakh).
+    // Rajam 3 Cr in 2024-25 (API: 2 + 1), Tuni 2.5 Cr (form: 250 lakh).
     expect(page.rows).toEqual([
       {
         id: rajam.toString(),
@@ -219,27 +219,14 @@ describe('PropertyTaxReportService', () => {
     expect(summary.states).toEqual([{ name: 'Andhra Pradesh', ulbCount: 1, values: [null, 2.5] }]);
   });
 
-  it('pages a state’s ULBs', async () => {
+  it('returns every ULB of a state, A to Z, whatever the figures', async () => {
     const { service } = await build();
-    const page = await service.ulbs({ ...twoYears, state: 'Andhra Pradesh', offset: 1, limit: 1 }, user('MoHUA'));
-    expect(page.total).toBe(2);
-    expect(page.rows.map((r) => r.name)).toEqual(['Tuni Municipality']);
-  });
-
-  it('ranks ULBs by the latest selected year that has data for the state', async () => {
-    const { service } = await build();
-    // 2025-26 has no data anywhere, so Andhra Pradesh is ranked by 2024-25 and Kerala by 2023-24.
-    const years = ['2023-24', '2024-25', '2025-26'];
-    const ap = await service.ulbs({ ...twoYears, years, state: 'Andhra Pradesh' }, user('MoHUA'));
-    expect(ap.sortYear).toBe('2024-25');
-    expect(ap.rows.map((r) => r.name)).toEqual(['Rajam Municipality', 'Tuni Municipality']);
-
-    const kerala = await service.ulbs({ ...twoYears, years, state: 'Kerala' }, user('MoHUA'));
-    expect(kerala.sortYear).toBe('2023-24');
-
-    const none = await service.ulbs({ ...twoYears, years: ['2025-26'], state: 'Andhra Pradesh' }, user('MoHUA'));
-    expect(none.sortYear).toBeNull();
-    expect(none.rows.map((r) => r.name)).toEqual(['Rajam Municipality', 'Tuni Municipality']);
+    // 2025-26 has no data anywhere: the order is still by name, and nothing is left out.
+    for (const years of [['2023-24', '2024-25'], ['2025-26']]) {
+      const list = await service.ulbs({ ...twoYears, years, state: 'Andhra Pradesh' }, user('MoHUA'));
+      expect(list.total).toBe(2);
+      expect(list.rows.map((r) => r.name)).toEqual(['Rajam Municipality', 'Tuni Municipality']);
+    }
   });
 
   it.each(['STATE', 'XVIFC_STATE'])('limits a %s user to their own state, whatever they ask for', async (role) => {
@@ -249,6 +236,36 @@ describe('PropertyTaxReportService', () => {
     expect(queries.find((q) => q.collection === 'states')?.query).toEqual({ isActive: { $ne: false }, _id: ap });
     expect(summary.states).toEqual([]);
     expect((await service.summary(twoYears, user(role))).states.map((s) => s.name)).toEqual(['Andhra Pradesh']);
+  });
+
+  it('refuses a State user whose state is not one of the report states (AP, Telangana, Kerala)', async () => {
+    const { service, queries } = await build();
+    const outside = user('STATE', delhi);
+    await expect(service.summary(twoYears, outside)).rejects.toThrow(ForbiddenException);
+    await expect(service.filterOptions(outside)).rejects.toThrow(ForbiddenException);
+    await expect(service.ulbs({ ...twoYears, state: 'GNCT of Delhi' }, outside)).rejects.toThrow(ForbiddenException);
+    await expect(service.buildReport(twoYears, outside)).rejects.toThrow(ForbiddenException);
+    // Refused on the states lookup, before any ULB or figure is read.
+    expect(new Set(queries.map((q) => q.collection))).toEqual(new Set(['states']));
+    // Kerala is a report state, so its State user gets the report.
+    const keralaSummary = await service.summary(twoYears, user('XVIFC_STATE', kerala));
+    expect(keralaSummary.states.map((s) => s.name)).toEqual(['Kerala']);
+  });
+
+  it("gives a State user only their own state's ULBs and Excel rows", async () => {
+    const { service } = await build();
+    const other = await service.ulbs({ ...twoYears, state: 'Kerala' }, user('STATE'));
+    expect(other.total).toBe(0);
+    expect(other.rows).toEqual([]);
+
+    const workbook = new Workbook();
+    await workbook.xlsx.load((await service.buildReport(twoYears, user('STATE'))) as never);
+    const sheet = workbook.getWorksheet(PROPERTY_TAX_SHEET_NAME)!;
+    const names: unknown[] = [];
+    sheet.eachRow((row, n) => {
+      if (n >= 8 && row.getCell(4).value) names.push(row.getCell(4).value);
+    });
+    expect(names).toEqual(['Rajam Municipality', 'Tuni Municipality']);
   });
 
   it('refuses a State user whose profile has no state, before reading any data', async () => {
