@@ -44,6 +44,10 @@ const ap = new Types.ObjectId();
 const kerala = new Types.ObjectId();
 const delhi = new Types.ObjectId();
 const ndmc = new Types.ObjectId();
+const chandigarh = new Types.ObjectId();
+const testState = new Types.ObjectId();
+const mcChandigarh = new Types.ObjectId();
+const testUlb = new Types.ObjectId();
 const rajam = new Types.ObjectId();
 const tuni = new Types.ObjectId();
 const kochi = new Types.ObjectId();
@@ -60,14 +64,19 @@ const fixture = (): Record<string, Record<string, unknown>[]> => ({
   states: [
     { _id: ap, name: 'Andhra Pradesh' },
     { _id: kerala, name: 'Kerala' },
-    // A union territory: part of the report like any state.
-    { _id: delhi, name: 'The Government of NCT of Delhi', isUT: true },
+    // Delhi is a union territory but stays in the report, shown as "GNCT of Delhi".
+    { _id: delhi, name: 'The Government of NCT of Delhi', code: 'DL', isUT: true },
+    // Other union territories and the TEST STATE fixture are left out, even with data.
+    { _id: chandigarh, name: 'Chandigarh', code: 'CH', isUT: true },
+    { _id: testState, name: 'TEST STATE', code: 'TSS' },
   ],
   ulbs: [
     { _id: rajam, name: 'Rajam Municipality', state: ap, lgdCode: '802940', isActive: true },
     { _id: tuni, name: 'Tuni Municipality', state: ap, lgdCode: null, isActive: true },
     { _id: kochi, name: 'Kochi Municipal Corporation', state: kerala, lgdCode: 801234, isActive: true },
     { _id: ndmc, name: 'New Delhi Municipal Council', state: delhi, lgdCode: '800442', isActive: true },
+    { _id: mcChandigarh, name: 'Municipal Corporation Chandigarh', state: chandigarh, isActive: true },
+    { _id: testUlb, name: 'Test ULB', state: testState, isActive: true },
   ],
   years: [
     { _id: year2324, year: '2023-24' },
@@ -133,6 +142,8 @@ const fixture = (): Record<string, Record<string, unknown>[]> => ({
     { ulb_id: rajam, year: '2023-24', lineItems: { '11001': 3 * CRORE, '11002': null, '11003': CRORE } },
     { ulb_id: kochi, year: '2023-24', lineItems: { '11001': 5 * CRORE } },
     { ulb_id: ndmc, year: '2023-24', lineItems: { '11001': 9 * CRORE } },
+    { ulb_id: mcChandigarh, year: '2023-24', lineItems: { '11001': 7 * CRORE } },
+    { ulb_id: testUlb, year: '2023-24', lineItems: { '11001': 1 * CRORE } },
   ],
 });
 
@@ -185,18 +196,21 @@ describe('PropertyTaxReportService', () => {
     expect(summary.years).toEqual(['2023-24', '2024-25']);
     expect(summary.states).toEqual([
       { name: 'Andhra Pradesh', ulbCount: 2, values: [4, 5.5] },
+      { name: 'GNCT of Delhi', ulbCount: 1, values: [9, 1] },
       { name: 'Kerala', ulbCount: 1, values: [5, null] },
-      { name: 'The Government of NCT of Delhi', ulbCount: 1, values: [9, 1] },
     ]);
     expect(summary.total).toEqual({ ulbCount: 4, values: [18, 6.5] });
   });
 
-  it('includes union territories alongside the states', async () => {
+  it('leaves out union territories (except Delhi, shown as "GNCT of Delhi") and TEST STATE', async () => {
     const { service } = await build();
     const summary = await service.summary(twoYears, user('MoHUA'));
-    expect(summary.states.map((s) => s.name)).toEqual(['Andhra Pradesh', 'Kerala', 'The Government of NCT of Delhi']);
+    expect(summary.states.map((s) => s.name)).toEqual(['Andhra Pradesh', 'GNCT of Delhi', 'Kerala']);
     const options = await service.filterOptions(user('MoHUA'));
-    expect(options.states.map((s) => s.name)).toContain('The Government of NCT of Delhi');
+    expect(options.states.map((s) => s.name)).toEqual(['Andhra Pradesh', 'GNCT of Delhi', 'Kerala']);
+    // The renamed state can be filtered to by its new name.
+    const delhiOnly = await service.summary({ ...twoYears, states: ['GNCT of Delhi'] }, user('MoHUA'));
+    expect(delhiOnly.states).toEqual([{ name: 'GNCT of Delhi', ulbCount: 1, values: [9, 1] }]);
   });
 
   it('applies the State and City filters', async () => {
@@ -261,8 +275,8 @@ describe('PropertyTaxReportService', () => {
     // Kerala's only value was in the ledger; it is still in the table (all N/A), so it is offered too.
     expect(options.states).toEqual([
       { name: 'Andhra Pradesh', cities: ['Rajam Municipality', 'Tuni Municipality'] },
+      { name: 'GNCT of Delhi', cities: ['New Delhi Municipal Council'] },
       { name: 'Kerala', cities: ['Kochi Municipal Corporation'] },
-      { name: 'The Government of NCT of Delhi', cities: ['New Delhi Municipal Council'] },
     ]);
     const summary = await service.summary(twoYears, user('MoHUA'));
     expect(options.states.map((s) => s.name)).toEqual(summary.states.map((s) => s.name));
@@ -278,9 +292,16 @@ describe('PropertyTaxReportService', () => {
 
     expect(sheet.getCell('A4').value).toBe('- All -');
     expect(sheet.getCell('E4').value).toBe('2023-24, 2024-25');
-    const ulbNames = [8, 9, 10].map((r) => sheet.getCell(r, 4).value);
-    expect(ulbNames).toEqual(['Rajam Municipality', 'Tuni Municipality', 'Kochi Municipal Corporation']);
+    // States by report name: Andhra Pradesh, GNCT of Delhi, Kerala.
+    const ulbNames = [8, 9, 10, 11].map((r) => sheet.getCell(r, 4).value);
+    expect(ulbNames).toEqual([
+      'Rajam Municipality',
+      'Tuni Municipality',
+      'New Delhi Municipal Council',
+      'Kochi Municipal Corporation',
+    ]);
+    expect(sheet.getCell(10, 2).value).toBe('GNCT of Delhi');
     expect(sheet.getCell(9, 5).value).toBe('N/A');
-    expect(sheet.getCell(10, 3).value).toBe(801234);
+    expect(sheet.getCell(11, 3).value).toBe(801234);
   });
 });
