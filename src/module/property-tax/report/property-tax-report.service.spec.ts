@@ -170,7 +170,7 @@ describe('PropertyTaxReportService', () => {
     const page = await service.ulbs({ ...twoYears, state: 'Andhra Pradesh' }, user('MoHUA'));
 
     expect(page.total).toBe(2);
-    // Highest 2024-25 collection first: Rajam 3 Cr (API: 2 + 1), then Tuni 2.5 Cr (form: 250 lakh).
+    // Rajam 3 Cr in 2024-25 (API: 2 + 1), Tuni 2.5 Cr (form: 250 lakh).
     expect(page.rows).toEqual([
       {
         id: rajam.toString(),
@@ -219,27 +219,14 @@ describe('PropertyTaxReportService', () => {
     expect(summary.states).toEqual([{ name: 'Andhra Pradesh', ulbCount: 1, values: [null, 2.5] }]);
   });
 
-  it('pages a state’s ULBs', async () => {
+  it('returns every ULB of a state, A to Z, whatever the figures', async () => {
     const { service } = await build();
-    const page = await service.ulbs({ ...twoYears, state: 'Andhra Pradesh', offset: 1, limit: 1 }, user('MoHUA'));
-    expect(page.total).toBe(2);
-    expect(page.rows.map((r) => r.name)).toEqual(['Tuni Municipality']);
-  });
-
-  it('ranks ULBs by the latest selected year that has data for the state', async () => {
-    const { service } = await build();
-    // 2025-26 has no data anywhere, so Andhra Pradesh is ranked by 2024-25 and Kerala by 2023-24.
-    const years = ['2023-24', '2024-25', '2025-26'];
-    const ap = await service.ulbs({ ...twoYears, years, state: 'Andhra Pradesh' }, user('MoHUA'));
-    expect(ap.sortYear).toBe('2024-25');
-    expect(ap.rows.map((r) => r.name)).toEqual(['Rajam Municipality', 'Tuni Municipality']);
-
-    const kerala = await service.ulbs({ ...twoYears, years, state: 'Kerala' }, user('MoHUA'));
-    expect(kerala.sortYear).toBe('2023-24');
-
-    const none = await service.ulbs({ ...twoYears, years: ['2025-26'], state: 'Andhra Pradesh' }, user('MoHUA'));
-    expect(none.sortYear).toBeNull();
-    expect(none.rows.map((r) => r.name)).toEqual(['Rajam Municipality', 'Tuni Municipality']);
+    // 2025-26 has no data anywhere: the order is still by name, and nothing is left out.
+    for (const years of [['2023-24', '2024-25'], ['2025-26']]) {
+      const list = await service.ulbs({ ...twoYears, years, state: 'Andhra Pradesh' }, user('MoHUA'));
+      expect(list.total).toBe(2);
+      expect(list.rows.map((r) => r.name)).toEqual(['Rajam Municipality', 'Tuni Municipality']);
+    }
   });
 
   it.each(['STATE', 'XVIFC_STATE'])('limits a %s user to their own state, whatever they ask for', async (role) => {

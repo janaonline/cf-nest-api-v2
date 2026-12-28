@@ -46,7 +46,3 @@ export const LAKHS_PER_CRORE = 100;
 /** Shown in the Property Tax cell when no source has a value. */
 export const NOT_AVAILABLE = 'N/A';
 export const NOT_AVAILABLE_NOTE = 'N/A: No Data Available';
-
-/** The report page shows this many ULBs of a state at a time (more load on request). */
-export const DEFAULT_ULB_PAGE_SIZE = 25;
-export const MAX_ULB_PAGE_SIZE = 200;

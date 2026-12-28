@@ -60,9 +60,7 @@ describe('PropertyTaxReportController', () => {
           years: ['2024-25'],
         }),
       ).toEqual([]);
-      expect(
-        await errorsFor(PropertyTaxReportUlbsDto, { states: [], cities: [], state: 'Kerala', offset: 25, limit: 25 }),
-      ).toEqual([]);
+      expect(await errorsFor(PropertyTaxReportUlbsDto, { states: [], cities: [], state: 'Kerala' })).toEqual([]);
     });
 
     it('refuses Mongo operator objects and non-strings in the lists', async () => {
@@ -83,14 +81,9 @@ describe('PropertyTaxReportController', () => {
       expect(await errorsFor(PropertyTaxReportFiltersDto, { stateId: 'abc' })).toEqual(['stateId']);
     });
 
-    it('needs a state for a ULB page and keeps offset and limit in range', async () => {
+    it('needs a state for a ULB list', async () => {
       expect(await errorsFor(PropertyTaxReportUlbsDto, {})).toEqual(['state']);
       expect(await errorsFor(PropertyTaxReportUlbsDto, { state: '' })).toEqual(['state']);
-      expect(await errorsFor(PropertyTaxReportUlbsDto, { state: 'Kerala', offset: -1 })).toEqual(['offset']);
-      expect(await errorsFor(PropertyTaxReportUlbsDto, { state: 'Kerala', offset: '5' })).toEqual(['offset']);
-      expect(await errorsFor(PropertyTaxReportUlbsDto, { state: 'Kerala', limit: 0 })).toEqual(['limit']);
-      expect(await errorsFor(PropertyTaxReportUlbsDto, { state: 'Kerala', limit: 500 })).toEqual(['limit']);
-      expect(await errorsFor(PropertyTaxReportUlbsDto, { state: 'Kerala', limit: 2.5 })).toEqual(['limit']);
     });
   });
 
@@ -116,12 +109,9 @@ describe('PropertyTaxReportController', () => {
       expect(service.summary).toHaveBeenCalledWith({ states: [], cities: [], years: [] }, user);
     });
 
-    it('passes the state and page of a ULB request on', async () => {
-      await controller.ulbs({ state: 'Kerala', offset: 25, limit: 25, years: ['2024-25'] }, user);
-      expect(service.ulbs).toHaveBeenCalledWith(
-        { states: [], cities: [], years: ['2024-25'], state: 'Kerala', offset: 25, limit: 25 },
-        user,
-      );
+    it('passes the state of a ULB request on', async () => {
+      await controller.ulbs({ state: 'Kerala', years: ['2024-25'] }, user);
+      expect(service.ulbs).toHaveBeenCalledWith({ states: [], cities: [], years: ['2024-25'], state: 'Kerala' }, user);
     });
 
     it('returns the Excel as a dated attachment, never naming it from the request', async () => {
