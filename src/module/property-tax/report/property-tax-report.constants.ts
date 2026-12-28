@@ -23,6 +23,17 @@ export const PROPERTY_TAX_REPORT_ROLES: Role[] = [Role.MoHUA, Role.STATE, Role.X
 /** Roles whose report is limited to their own state, whatever the dashboard filters say. */
 export const STATE_SCOPED_REPORT_ROLES: readonly string[] = [Role.STATE, Role.XVIFC_STATE];
 
+/**
+ * Which `states` rows the report covers: states only (no union territories), except Delhi, which is kept.
+ * TEST STATE is a QA fixture and never shown. Matched on `states.code` (and the name, for TEST STATE).
+ */
+export const REPORT_UT_CODES_KEPT: readonly string[] = ['DL'];
+export const REPORT_EXCLUDED_STATE_CODES: readonly string[] = ['TSS'];
+export const REPORT_EXCLUDED_STATE_NAMES: readonly string[] = ['test state'];
+
+/** Shorter names shown in the report (page, filters and Excel) instead of `states.name`. */
+export const REPORT_STATE_DISPLAY_NAMES: Readonly<Record<string, string>> = { DL: 'GNCT of Delhi' };
+
 export const RUPEES_PER_CRORE = 1_00_00_000;
 export const LAKHS_PER_CRORE = 100;
 
