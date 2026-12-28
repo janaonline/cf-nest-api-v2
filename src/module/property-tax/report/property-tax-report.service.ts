@@ -6,6 +6,10 @@ import {
   DEFAULT_ULB_PAGE_SIZE,
   MAX_ULB_PAGE_SIZE,
   PROPERTY_TAX_REPORT_YEARS,
+  REPORT_EXCLUDED_STATE_CODES,
+  REPORT_EXCLUDED_STATE_NAMES,
+  REPORT_STATE_DISPLAY_NAMES,
+  REPORT_UT_CODES_KEPT,
   STATE_SCOPED_REPORT_ROLES,
 } from './property-tax-report.constants';
 import { buildPropertyTaxWorkbook } from './property-tax-report.excel';
@@ -90,6 +94,8 @@ const collator = new Intl.Collator('en', { sensitivity: 'base' });
 // Fields read from the raw collections (projections only).
 interface StateDoc {
   name?: string;
+  code?: string;
+  isUT?: boolean;
 }
 interface UlbDoc {
   name?: string;
@@ -220,18 +226,19 @@ export class PropertyTaxReportService {
   }
 
   /**
-   * Active ULBs in the user's scope: their own state for a State user, every state and union territory
-   * for MoHUA.
+   * Active ULBs in the user's scope: their own state for a State user, every report state for MoHUA
+   * (see `isReportState`: no union territories except Delhi, no TEST STATE).
    */
   private async findCities(user: AuthUser): Promise<ReportCity[]> {
     const stateQuery: Record<string, unknown> = { isActive: { $ne: false } };
     if (isStateScoped(user)) stateQuery['_id'] = new Types.ObjectId(user.state!.toString());
     const states = await this.db
       .collection<StateDoc>('states')
-      .find(stateQuery, { projection: { name: 1 } })
-      .toArray();
+      .find(stateQuery, { projection: { name: 1, code: 1, isUT: 1 } })
+      .toArray()
+      .then((docs) => docs.filter(isReportState));
     if (!states.length) return [];
-    const stateNameById = new Map(states.map((s) => [s._id.toString(), (s.name ?? '').trim()]));
+    const stateNameById = new Map(states.map((s) => [s._id.toString(), reportStateName(s)]));
 
     const ulbs = await this.db
       .collection<UlbDoc>('ulbs')
@@ -258,6 +265,20 @@ export class PropertyTaxReportService {
       .toArray();
     return new Map(docs.map((d) => [d.year ?? '', d._id]));
   }
+}
+
+/** States only (no union territories except Delhi), and never the TEST STATE fixture. */
+export function isReportState(state: StateDoc): boolean {
+  const code = (state.code ?? '').trim().toUpperCase();
+  const name = (state.name ?? '').trim().toLowerCase();
+  if (REPORT_EXCLUDED_STATE_CODES.includes(code) || REPORT_EXCLUDED_STATE_NAMES.includes(name)) return false;
+  return state.isUT !== true || REPORT_UT_CODES_KEPT.includes(code);
+}
+
+/** The name the report shows for a state (e.g. "GNCT of Delhi"). */
+export function reportStateName(state: StateDoc): string {
+  const code = (state.code ?? '').trim().toUpperCase();
+  return REPORT_STATE_DISPLAY_NAMES[code] ?? (state.name ?? '').trim();
 }
 
 function isStateScoped(user: AuthUser): boolean {
