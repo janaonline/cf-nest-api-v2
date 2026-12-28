@@ -5,7 +5,6 @@ import { buildPropertyTaxWorkbook, PROPERTY_TAX_SHEET_NAME } from './property-ta
 import {
   citiesLabel,
   mergeSources,
-  rankingYear,
   ReportCity,
   ReportMatrix,
   resolveYears,
@@ -136,26 +135,6 @@ describe('Property Tax report', () => {
         values: [null],
         sources: [],
       });
-    });
-  });
-
-  describe('rankingYear', () => {
-    const row = (values: (number | null)[]) =>
-      ({
-        city: { _id: new Types.ObjectId(), name: 'x', stateName: 'S', lgdCode: '' },
-        values,
-        sourceIndexes: [],
-      }) as never;
-
-    it('ranks by the year with figures for the most ULBs, not a sparse latest year', () => {
-      // Like Telangana: only one ULB has 2026-27, every ULB has 2024-25.
-      const rows = [row([5, 6, 7]), row([1, 2, null]), row([3, 4, null])];
-      expect(rankingYear(rows, [0, 1, 2])).toBe(1);
-    });
-
-    it('takes the later year on a tie, and -1 when nothing has figures', () => {
-      expect(rankingYear([row([1, 2]), row([3, 4])], [0, 1])).toBe(1);
-      expect(rankingYear([row([null, null])], [0, 1])).toBe(-1);
     });
   });
 

@@ -13,7 +13,7 @@ import {
   PropertyTaxReportFilters,
   PropertyTaxReportService,
   PropertyTaxReportSummary,
-  PropertyTaxUlbPage,
+  PropertyTaxStateUlbs,
 } from './property-tax-report.service';
 
 /** A report can cover every ULB × 10 years, built in memory, so downloads are limited well below the global 60/min. */
@@ -53,8 +53,8 @@ export class PropertyTaxReportController {
   @ApiOperation({ summary: `Report table: one page of a state's ULBs, highest collection first. ${REPORT_SUMMARY}` })
   @Post('ulbs')
   @HttpCode(200)
-  ulbs(@Body() dto: PropertyTaxReportUlbsDto, @CurrentUser() user: AuthUser): Promise<PropertyTaxUlbPage> {
-    return this.reports.ulbs({ ...toFilters(dto), state: dto.state, offset: dto.offset, limit: dto.limit }, user);
+  ulbs(@Body() dto: PropertyTaxReportUlbsDto, @CurrentUser() user: AuthUser): Promise<PropertyTaxStateUlbs> {
+    return this.reports.ulbs({ ...toFilters(dto), state: dto.state }, user);
   }
 
   @ApiOperation({ summary: `Property Tax report (Excel) for the Report page filters. ${REPORT_SUMMARY}` })

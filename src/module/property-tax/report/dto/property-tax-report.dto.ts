@@ -1,17 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import {
-  ArrayMaxSize,
-  IsArray,
-  IsInt,
-  IsNotEmpty,
-  IsOptional,
-  IsString,
-  Matches,
-  Max,
-  Min,
-  MaxLength,
-} from 'class-validator';
-import { MAX_ULB_PAGE_SIZE } from '../property-tax-report.constants';
+import { ArrayMaxSize, IsArray, IsNotEmpty, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
 
 /** Filters chosen on the Report page. An empty or missing list means "all". */
 export class PropertyTaxReportFiltersDto {
@@ -43,24 +31,11 @@ export class PropertyTaxReportFiltersDto {
   years?: string[];
 }
 
-/** One page of a state's ULBs for the Report table (loaded when a state is expanded). */
+/** Every ULB of one state for the Report table (loaded when a state is expanded). */
 export class PropertyTaxReportUlbsDto extends PropertyTaxReportFiltersDto {
   @ApiProperty({ example: 'Andhra Pradesh' })
   @IsString()
   @IsNotEmpty()
   @MaxLength(200)
   state!: string;
-
-  @ApiPropertyOptional({ example: 0, description: 'ULBs to skip' })
-  @IsOptional()
-  @IsInt()
-  @Min(0)
-  offset?: number;
-
-  @ApiPropertyOptional({ example: 25, description: `Page size (max ${MAX_ULB_PAGE_SIZE})` })
-  @IsOptional()
-  @IsInt()
-  @Min(1)
-  @Max(MAX_ULB_PAGE_SIZE)
-  limit?: number;
 }
