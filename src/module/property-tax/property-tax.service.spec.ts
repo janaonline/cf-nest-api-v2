@@ -55,6 +55,11 @@ describe('PropertyTaxService', () => {
     service = module.get(PropertyTaxService);
   });
 
+  it('accepts the user’s own ULB id in uppercase hex too', async () => {
+    const result = await service.getCollectionTrend(ulbOid.toString().toUpperCase(), ulbUser);
+    expect(result.length).toBeGreaterThan(0);
+  });
+
   it('rejects a ULB-scope user reading a different ULB’s data', async () => {
     const otherUlbUser = { ...ulbUser, ulb: new Types.ObjectId() } as AuthUser;
     await expect(service.getCollectionTrend(ulbOid.toString(), otherUlbUser)).rejects.toThrow(ForbiddenException);
