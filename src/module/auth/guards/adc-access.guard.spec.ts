@@ -31,6 +31,8 @@ describe('AdcAccessGuard', () => {
 
   it.each([
     ['GET', '/api/v2/auth/me'],
+    ['GET', '/api/v2/announcements'],
+    ['GET', '/api/v2/announcements/latest'],
     ['GET', '/api/v2/xvi-fc/sidebar/STATE'],
     ['GET', '/api/v2/xvi-fc/years'],
     ['GET', '/api/v2/xvi-fc/state/abc/y/notifications'],
@@ -69,6 +71,9 @@ describe('AdcAccessGuard', () => {
     ['GET', '/api/v2/xvi-fc/state/claim-letter/abc'],
     ['POST', '/api/v2/xvi-fc/state/sfc-status/abc/final-submit'],
     ['POST', '/api/v2/xvi-fc/pmu/gtc/s/y/1/approve'],
+    // Announcements are written by MoHUA Viewers only
+    ['POST', '/api/v2/announcements'],
+    ['POST', '/api/v2/announcements/abc/withdraw'],
     // State team, overrides, admin user routes
     ['GET', '/api/v2/users/state-members'],
     ['POST', '/api/v2/users/invite-state-member'],
