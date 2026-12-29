@@ -32,6 +32,9 @@ const ALLOWED_ROUTES: readonly AllowedRoute[] = [
   { method: 'GET', path: /^\/notifications(\/unread-count)?$/ },
   { method: 'PATCH', path: new RegExp(`^/notifications/(read-all|${ID}/read)$`) },
 
+  // MoHUA Announcements: the home page card and the page (reading only)
+  { method: 'GET', path: /^\/announcements(\/latest)?$/ },
+
   // Shell: sidebar, design years, support hours
   { method: 'GET', path: new RegExp(`^/xvi-fc/sidebar/${ID}$`) },
   { method: 'GET', path: /^\/xvi-fc\/years$/ },
