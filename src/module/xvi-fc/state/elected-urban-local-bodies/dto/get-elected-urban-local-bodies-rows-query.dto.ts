@@ -1,6 +1,6 @@
 import { Transform, Type } from 'class-transformer';
-import { IsBoolean, IsIn, IsInt, IsOptional, IsString, Matches, Min } from 'class-validator';
-import { ISO_DAY_PATTERN } from 'src/module/xvi-fc/common/utils/row-expiry.util';
+import { IsBoolean, IsIn, IsInt, IsOptional, IsString, Min } from 'class-validator';
+import { IsIsoCalendarDay } from 'src/module/xvi-fc/common/dto/is-iso-calendar-day.validator';
 
 export class GetElectedUrbanLocalBodiesRowsQueryDto {
   @IsOptional()
@@ -30,7 +30,7 @@ export class GetElectedUrbanLocalBodiesRowsQueryDto {
 
   /** Highlight terms ending before this day (YYYY-MM-DD); defaults to today + formjson `rowExpiry.flagWithin`. */
   @IsOptional()
-  @Matches(ISO_DAY_PATTERN, { message: 'expiryBefore must be a date like 2026-12-29.' })
+  @IsIsoCalendarDay()
   expiryBefore?: string;
 
   /** Only the highlighted rows. */

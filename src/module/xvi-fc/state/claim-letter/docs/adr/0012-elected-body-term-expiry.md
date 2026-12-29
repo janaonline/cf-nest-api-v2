@@ -22,6 +22,10 @@ Config lives in formjson 23 `claimEligibility.evaluator.config.rowExpiry`:
   It is FLAGGED when its date is before the cutoff (today + `flagWithin`, default `1w`; months clamp to the month
   end). A checked row with no date counts as ENDED. Only `appliesToValues` (Constituted) are checked; 6th Schedule,
   Not Constituted and exempted ULBs are never flagged.
+- **A picked cutoff** must be a real calendar day (`IsIsoCalendarDay`: 2027-02-30 or 2026-99-99 is a 400, not
+  2 March or no filter). A day before today is raised to today, so ended terms stay in the count and in "only
+  these"; a page left open past midnight still loads. PMU "select all matching" refuses an unreadable cutoff rather
+  than drop it, which would reach every pending row.
 - **Claim block (State):** with `excludeEnded`, an ENDED row is INELIGIBLE in the evaluator. The picker, saved rows
   and submit refuse that ULB with "Elected body term ended on <date>". A FLAGGED ULB stays claimable and shows a note.
 - **SO approve** re-checks as of the letter's `submittedAt` day, so a term that ended after submission does not
@@ -31,6 +35,10 @@ Config lives in formjson 23 `claimEligibility.evaluator.config.rowExpiry`:
   approves the others, and the form settles to Returned with the existing email.
 - **SO:** `PUT letter/:id/ulbs/decision` marks every flagged ULB RETURNED with the Elected Body row picked, in one
   `bulkWrite`. A ULB eligible via exemption, or already marked, is skipped and named for a one-by-one decision.
+  Every mark (one or many) runs in a transaction that first writes the letter pinned at 15 (`soMarksUpdatedAt`,
+  not `revision`), so it can't land on a letter another reviewer has just approved or returned: one side gets the
+  busy 409. Approve reads the marks again inside its transaction, and return refuses if they changed since it read
+  them. A ULB another reviewer marked first is reported as skipped, not as marked.
 - **Everywhere else:** the annexure prints "Expired (<date>)", and the Claim Eligibility cell shows "Expired" (cache
   `v3` plus the IST day). The ULB state conditions and MoHUA's State ULB list say the same. Both exemption gates
   treat an ENDED row as not eligible, and post-submission correction opens rows ending before the cutoff.
@@ -50,6 +58,8 @@ Config lives in formjson 23 `claimEligibility.evaluator.config.rowExpiry`:
   so a term ending overnight is seen the next morning.
 - Installment 2 is not built. Its letters would need the term checked again for rows at 5/7: change
   `skipRowStatuses` then, or key it by installment.
+- Known gap: on branches with "Back keeps your place" (TS-1604), the SO letter page's cutoff and "only flagged"
+  are not kept after Back; the user chose to leave this for now.
 - Turning the block off is a formjson change (`excludeEnded: false`) through the PATCH, which clears the formjson
   cache. A direct DB edit would not clear it. With the block off, an ended term can be claimed but still reads
   "Expired (<date>)" in the annexure and on the Claim Eligibility page: it is true, and MoHUA should see it.

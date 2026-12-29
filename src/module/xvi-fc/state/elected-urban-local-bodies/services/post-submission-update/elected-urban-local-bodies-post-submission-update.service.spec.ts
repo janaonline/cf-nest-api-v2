@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getModelToken } from '@nestjs/mongoose';
 import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Types } from 'mongoose';
+import { istDay } from 'src/module/xvi-fc/common/utils/row-expiry.util';
 import {
   EulbPostSubmissionUpdateService,
   buildEligibleRowCondition,
@@ -90,11 +91,33 @@ function makeForm(status: number) {
   };
 }
 
-const TODAY = (() => {
-  const d = new Date();
-  d.setHours(0, 0, 0, 0);
-  return d;
-})();
+// A fixed clock at an hour where the IST day is ahead of the UTC one, so the suite gives the same answer on any
+// machine's time zone. TODAY is the IST day the service itself uses (stored dates sit at UTC midnight).
+const FIXED_NOW = new Date('2026-12-28T20:00:00.000Z');
+const TODAY = istDay(FIXED_NOW);
+// Only Date is faked: promises and timers stay real.
+beforeAll(() =>
+  jest.useFakeTimers({
+    now: FIXED_NOW,
+    doNotFake: [
+      'hrtime',
+      'nextTick',
+      'performance',
+      'queueMicrotask',
+      'requestAnimationFrame',
+      'cancelAnimationFrame',
+      'requestIdleCallback',
+      'cancelIdleCallback',
+      'setImmediate',
+      'clearImmediate',
+      'setInterval',
+      'clearInterval',
+      'setTimeout',
+      'clearTimeout',
+    ],
+  }),
+);
+afterAll(() => jest.useRealTimers());
 
 interface TestEulbRowError {
   field: string;

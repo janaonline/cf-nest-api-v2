@@ -113,10 +113,13 @@ exemption has nothing for MoHUA to decide, so the ULB is returned and approved a
   (`MohuaClaimLetterExpiryService`: two reads, the batch's Elected Body sources then their rows by `$in`). A term
   that ended after `submittedAt` is `afterSubmission`: the SO approve re-checks as of that day, so it doesn't block.
   A letter at a `rowExpiry.skipRowStatuses` status (default 5 and 7: approved) gets `expiry: null` and no row flags,
-  with no reads.
+  with no reads; `flaggedOnly` then lists no ULB.
 - `PUT letter/:id/ulbs/decision` marks many ULBs RETURNED with one remark and picks, in one `bulkWrite`. Same
   permission as the single mark. A ULB eligible via exemption, or already marked, is skipped and named (`skipped`),
   so the SO decides it one by one. The UI sends `flaggedUlbIds` with `rowFormIds: [23]`.
+- Both marks run in a transaction that first pins the letter at 15 (`withLetterUnderSoReview`), and approve and
+  return re-read the marks inside theirs, so a mark can't land on a letter that was just decided (state/claim-letter
+  ADR 0012).
 
 ## Known gaps
 

@@ -1339,7 +1339,12 @@ describe('ClaimEligibilityEvaluatorService', () => {
             config: {
               ...(electedBodyRowConfig.evaluator.config as Record<string, unknown>),
               rowEligibleValues: ['Constituted', '6th Schedule'],
-              rowExpiry: { dateField: 'dateOfExpiry', appliesToValues: ['Constituted'], excludeEnded, flagWithin: '1w' },
+              rowExpiry: {
+                dateField: 'dateOfExpiry',
+                appliesToValues: ['Constituted'],
+                excludeEnded,
+                flagWithin: '1w',
+              },
             },
           },
         };
@@ -1368,7 +1373,11 @@ describe('ClaimEligibilityEvaluatorService', () => {
         expect(perUlb.get(ulbB)).toBe('ELIGIBLE');
         expect(perUlb.get(ulbC)).toBe('ELIGIBLE');
         expect(rowEvidenceByUlbId.get(ulbA)?.expiry).toEqual({ state: 'ENDED', expiresOn: '2026-12-20', daysLeft: -2 });
-        expect(rowEvidenceByUlbId.get(ulbB)?.expiry).toEqual({ state: 'FLAGGED', expiresOn: '2026-12-26', daysLeft: 4 });
+        expect(rowEvidenceByUlbId.get(ulbB)?.expiry).toEqual({
+          state: 'FLAGGED',
+          expiresOn: '2026-12-26',
+          daysLeft: 4,
+        });
         expect(rowEvidenceByUlbId.get(ulbC)?.expiry?.state).toBe('OK');
       });
 
@@ -1408,6 +1417,44 @@ describe('ClaimEligibilityEvaluatorService', () => {
           { projection: Record<string, 1> },
         ];
         expect(options.projection['dateOfExpiry']).toBe(1);
+      });
+
+      it('stops checking a row past SO approval even with no review gate (rowFormStatusField) configured', async () => {
+        const config = expiryConfig(true);
+        const evaluatorConfig = config.evaluator.config as Record<string, unknown>;
+        expect(evaluatorConfig['rowFormStatusField']).toBeUndefined();
+        evaluatorConfig['rowExpiry'] = { ...(evaluatorConfig['rowExpiry'] as object), skipRowStatuses: [5, 7] };
+        mockCollection('xvifc_elected_ulb_forms', [{ activeDatasetVersion: 1 }]);
+        mockCollection('xvifc_elected_ulb_rows', [
+          {
+            ulbId: new Types.ObjectId(ulbA),
+            electedBodyStatus: 'Constituted',
+            dateOfExpiry: day('2026-12-20'),
+            rowStatus: 5,
+          },
+          {
+            ulbId: new Types.ObjectId(ulbB),
+            electedBodyStatus: 'Constituted',
+            dateOfExpiry: day('2026-12-20'),
+            rowStatus: 13,
+          },
+        ]);
+        const doc = sourceFormJson({ formId: 23, type: 'ELECTED_BODY', claimEligibility: config });
+
+        const { perUlb } = await service.evaluateUlbBulk(doc, {
+          stateId,
+          designYearId,
+          expectedUlbIds: [ulbA, ulbB],
+          asOf,
+        });
+
+        expect(perUlb.get(ulbA)).toBe('ELIGIBLE');
+        expect(perUlb.get(ulbB)).toBe('INELIGIBLE');
+        const [, options] = byCollection['xvifc_elected_ulb_rows'].find.mock.calls[0] as [
+          unknown,
+          { projection: Record<string, 1> },
+        ];
+        expect(options.projection['rowStatus']).toBe(1);
       });
 
       it('leaves a source without rowExpiry unchanged', async () => {
