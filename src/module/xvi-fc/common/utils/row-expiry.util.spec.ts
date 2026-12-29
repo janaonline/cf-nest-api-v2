@@ -6,8 +6,11 @@ import {
   isEndedTermBlocked,
   istDay,
   parseDurationToken,
+  parseIsoCalendarDay,
   parseRowExpiryConfig,
+  pickedCutoffDay,
   resolveExpiryWindow,
+  resolveScreenExpiryWindow,
   toCalendarDay,
   validateRowExpiryConfig,
 } from './row-expiry.util';
@@ -122,6 +125,40 @@ describe('row-expiry.util', () => {
 
     it('defaults to one week without a policy', () => {
       expect(resolveExpiryWindow(null, { asOf: day('2026-12-22') }).cutoff).toEqual(day('2026-12-29'));
+    });
+  });
+
+  describe('a picked cutoff day', () => {
+    it.each(['2026-99-99', '2027-13-01', '2027-02-30', '2026-02-29', '2026-1-05', 'tomorrow', ''])(
+      'refuses %p, which is not a real calendar day',
+      (text) => {
+        expect(parseIsoCalendarDay(text)).toBeNull();
+      },
+    );
+
+    it('reads a real day, leap day included', () => {
+      expect(parseIsoCalendarDay('2027-02-28')).toEqual(day('2027-02-28'));
+      expect(parseIsoCalendarDay('2028-02-29')).toEqual(day('2028-02-29'));
+    });
+
+    it('raises a day before today to today, and keeps today or later', () => {
+      const today = day('2026-12-29');
+      expect(pickedCutoffDay('2026-12-01', today)).toEqual(today);
+      expect(pickedCutoffDay(' 2026-12-29 ', today)).toEqual(today);
+      expect(pickedCutoffDay('2027-01-22', today)).toEqual(day('2027-01-22'));
+      expect(pickedCutoffDay('2027-02-30', today)).toBeNull();
+    });
+
+    it('on a screen, a past pick shows and uses today, so ended terms stay counted', () => {
+      const { window, view } = resolveScreenExpiryWindow(null, '2020-01-01');
+      expect(window.cutoff).toEqual(window.today);
+      expect(view.cutoff).toBe(view.today);
+    });
+
+    it('on a screen, a later pick is kept and an unreadable one falls back to the default', () => {
+      expect(resolveScreenExpiryWindow(null, '2099-01-01').view.cutoff).toBe('2099-01-01');
+      const fallback = resolveScreenExpiryWindow(null, '2027-02-30').view;
+      expect(fallback.cutoff).toBe(fallback.defaultCutoff);
     });
   });
 

@@ -3,7 +3,10 @@ import { buildRowListSort } from './row-list-sort.util';
 describe('buildRowListSort', () => {
   it('keeps the original row order when no sort is asked for', () => {
     expect(buildRowListSort()).toEqual({ rowNumber: 1 });
-    expect(buildRowListSort(undefined, 'desc')).toEqual({ rowNumber: 1 });
+  });
+
+  it('reverses the row order for a direction without a column (FC Unspent has no row number column)', () => {
+    expect(buildRowListSort(undefined, 'desc')).toEqual({ rowNumber: -1 });
   });
 
   it('sorts by row number alone in either direction', () => {

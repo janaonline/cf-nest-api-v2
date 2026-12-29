@@ -14,6 +14,7 @@ import type { BulkRejectPmuRowsDto } from 'src/module/xvi-fc/common/dto/bulk-rej
 import type { EulbPmuFormLean, EulbPmuRowLean } from '../types/elected-urban-local-bodies-pmu-review.types';
 import { FormReturnedNotificationService } from 'src/module/xvi-fc/common/reminders/form-returned-notification.service';
 import { EulbFormJsonConfigService } from 'src/module/xvi-fc/state/elected-urban-local-bodies/services/form-json/elected-urban-local-bodies-form-json.service';
+import { istDay } from 'src/module/xvi-fc/common/utils/row-expiry.util';
 
 const mockFormReturnedNotification = { notifyStateFormReturned: jest.fn().mockResolvedValue(undefined) };
 
@@ -647,6 +648,48 @@ describe('ElectedUrbanLocalBodiesPmuRowsService', () => {
         { electedBodyStatus: 'Constituted' },
         expect.objectContaining({ electedBodyStatus: { $in: ['Constituted'] } }),
       ]);
+    });
+
+    it('selectAllMatching: a cutoff before today counts from today, so terms that already ended are included', async () => {
+      domainService['loadActiveRowsBySelectAllMatching'] = jest.fn().mockResolvedValue([makeRow()]);
+      const todayBefore = istDay();
+
+      await service.bulkRejectRows(
+        {
+          stateId: stateOid.toString(),
+          yearId: yearOid.toString(),
+          selectAllMatching: { expiryBefore: '2020-01-01' },
+          rejectionRemark: 'Term ended. Update the election details.',
+        } as never,
+        pmuUser,
+        '127.0.0.1',
+        'jest',
+      );
+
+      const [, , , , , conditions] = domainService['loadActiveRowsBySelectAllMatching'].mock.calls[0] as unknown[];
+      const [{ $or }] = conditions as { $or: Record<string, { $lt: Date }>[] }[];
+      const bound = Object.values($or[0])[0].$lt.getTime();
+      // Today's IST midnight, shifted back 5.5h (buildExpiryBeforeFilter); `istDay()` read twice in case midnight passed.
+      expect([todayBefore.getTime(), istDay().getTime()].map((t) => t - 5.5 * 60 * 60 * 1000)).toContain(bound);
+    });
+
+    it('selectAllMatching: refuses a cutoff that is not a real day instead of acting on every pending row', async () => {
+      domainService['loadActiveRowsBySelectAllMatching'] = jest.fn().mockResolvedValue([makeRow()]);
+
+      await expect(
+        service.bulkRejectRows(
+          {
+            stateId: stateOid.toString(),
+            yearId: yearOid.toString(),
+            selectAllMatching: { expiryBefore: '2026-99-99' },
+            rejectionRemark: 'Term ended.',
+          } as never,
+          pmuUser,
+          '127.0.0.1',
+          'jest',
+        ),
+      ).rejects.toThrow(BadRequestException);
+      expect(domainService['loadActiveRowsBySelectAllMatching']).not.toHaveBeenCalled();
     });
 
     it('selectAllMatching: resolves rows by filter and applies the one shared remark to every row', async () => {
