@@ -57,6 +57,7 @@ import {
   mohuaUlbEligibilityCacheEnv,
 } from 'src/module/xvi-fc/mohua/claim-letters/mohua-ulb-eligibility.cache';
 import type { RequestExemptionDecideResponseData } from './request-exemption-mohua.types';
+import { isEndedTermBlocked, readRowExpiryPolicy } from 'src/module/xvi-fc/common/utils/row-expiry.util';
 
 type ExemptionEntryLean = { formId: number; currentFormStatus: number };
 type ExemptionDocLean = {
@@ -464,18 +465,27 @@ export class RequestExemptionMohuaService {
       .exec();
     if (!form) return; // nothing uploaded yet - nothing to check
 
-    const row = await this.electedBodyRowModel
-      .findOne(
-        { ulbId: doc.ulb, year: doc.year, datasetVersion: form.activeDatasetVersion, isActive: true },
-        { electedBodyStatus: 1 },
-      )
-      .lean<{ electedBodyStatus?: string }>()
-      .exec();
-    if (!row?.electedBodyStatus) return; // no row, or no value yet - nothing to check
-
     const formJson = await this.formJsonService.findActiveByDesignYearAndFormId(String(doc.year), EULB_FORM_ID);
     const rowMatch = formJson.claimEligibility?.evaluator?.config as ClaimEligibilityRowMatchConfig | undefined;
     const eligibleValues = rowMatch?.rowEligibleValues ?? [];
+    const expiryPolicy = readRowExpiryPolicy(formJson.claimEligibility);
+
+    const projection: Record<string, 1> = { electedBodyStatus: 1, rowStatus: 1 };
+    if (expiryPolicy) projection[expiryPolicy.dateField] = 1;
+    const row = await this.electedBodyRowModel
+      .findOne({ ulbId: doc.ulb, year: doc.year, datasetVersion: form.activeDatasetVersion, isActive: true }, projection)
+      .lean<Record<string, unknown> & { electedBodyStatus?: string }>()
+      .exec();
+    if (!row?.electedBodyStatus) return; // no row, or no value yet - nothing to check
+    // A Constituted row whose term has ended is not eligible, so it can be exempted.
+    const ended = isEndedTermBlocked(
+      expiryPolicy,
+      row.electedBodyStatus,
+      expiryPolicy ? row[expiryPolicy.dateField] : null,
+      undefined,
+      row['rowStatus'],
+    );
+    if (ended) return;
 
     if (eligibleValues.includes(row.electedBodyStatus)) {
       throw new ConflictException(

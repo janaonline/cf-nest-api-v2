@@ -1,8 +1,13 @@
 import { Transform, Type } from 'class-transformer';
-import { IsIn, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
+import { IsBoolean, IsIn, IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
 import { ROW_REVIEW_STATUS_VALUES } from 'src/module/xvi-fc/common/constants/row-review-status.constants';
 import type { RowReviewStatus } from 'src/module/xvi-fc/common/constants/row-review-status.constants';
-import { EULB_PMU_PAGINATION_MAX_LIMIT } from '../constants/elected-urban-local-bodies-pmu-review.constants';
+import {
+  EULB_PMU_PAGINATION_MAX_LIMIT,
+  EULB_PMU_SORT_FIELDS,
+  type EulbPmuSortField,
+} from '../constants/elected-urban-local-bodies-pmu-review.constants';
+import { IsIsoCalendarDay } from 'src/module/xvi-fc/common/dto/is-iso-calendar-day.validator';
 
 export class GetEulbPmuRowsQueryDto {
   @IsOptional()
@@ -33,9 +38,26 @@ export class GetEulbPmuRowsQueryDto {
   @IsIn(ROW_REVIEW_STATUS_VALUES, { each: true })
   rowStatus?: RowReviewStatus[];
 
+  /** Exact match on one of the review's `electedBodyStatusOptions` (formjson-driven). */
   @IsOptional()
-  @IsIn(['ulbName', 'rowStatus'])
-  sortBy?: 'ulbName' | 'rowStatus';
+  @IsString()
+  @MaxLength(50)
+  electedBodyStatus?: string;
+
+  /** Highlight terms ending before this day (YYYY-MM-DD); defaults to today + formjson `rowExpiry.flagWithin`. */
+  @IsOptional()
+  @IsIsoCalendarDay()
+  expiryBefore?: string;
+
+  /** Only the highlighted rows (terms ending before the cutoff, or with no end date). */
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }): unknown => (value === 'true' ? true : value === 'false' ? false : value))
+  @IsBoolean()
+  flaggedOnly?: boolean;
+
+  @IsOptional()
+  @IsIn(EULB_PMU_SORT_FIELDS)
+  sortBy?: EulbPmuSortField;
 
   @IsOptional()
   @IsIn(['asc', 'desc'])

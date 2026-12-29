@@ -28,11 +28,32 @@ touching the same collections is the established xvi-fc pattern (mirrors
   "Shared building blocks" below) to EULB's own models and dataset-versioning.
 - `constants/elected-urban-local-bodies-pmu-review.constants.ts` — pagination defaults/cap for the
   row list.
-- `dto/get-eulb-pmu-rows-query.dto.ts` — row-list query params (search/page/limit/rowStatus); the
+- `dto/get-eulb-pmu-rows-query.dto.ts` — row-list query params (search/page/limit/rowStatus, `electedBodyStatus`
+  matched exactly against the review's formjson-driven `electedBodyStatusOptions`, `sortBy` over
+  `EULB_PMU_SORT_FIELDS`, sorted via `common/utils/row-list-sort.util.ts` (allowlisted `sortBy`, `rowNumber` tie-break, A-Z collation)); the
   mutation DTOs (`BulkApprovePmuRowsDto`, `BulkRejectPmuRowsDto`, `RejectPmuFormDto`) are shared
   across every PMU reviewer and live in `xvi-fc/common/dto/`, not here.
 - `types/elected-urban-local-bodies-pmu-review.types.ts` — lean row/form projections and response
   shapes used throughout this module.
+- `dto/eulb-pmu-bulk-rows.dto.ts` — this module's bulk approve/reject bodies: the shared ones with
+  `selectAllMatching` widened by `electedBodyStatus` and `expiryBefore`.
+
+## Term expiry (state/claim-letter ADR 0012)
+
+- The rows list is one aggregation: filters, sort (blank dates last both ways; `rowStatus` by rank
+  13, then returned, then approved), page. Each row carries `expiry` (ENDED or FLAGGED, else null) and
+  `data.expiry` holds the cutoff (`expiryBefore`, default today + formjson 23 `rowExpiry.flagWithin`),
+  the windows, `flaggedCount` (whole form) and `flaggedPendingCount` (still at 13). `flaggedOnly=true`
+  lists only those. With no `rowExpiry` in formjson the screen still flags, using `EULB_DEFAULT_TERM`
+  and `1w`. A row at a `rowExpiry.skipRowStatuses` status (default 5 and 7: the SO approved its letter) is never
+  flagged or counted.
+- "Return N rows" is a bulk reject with `selectAllMatching.expiryBefore`: the filter is rebuilt on the
+  server, so it acts on the pending flagged rows whatever page or search the screen shows. A cutoff
+  before today counts from today, and one that is not a real day is a 400 (never dropped, which would
+  reach every pending row; state/claim-letter ADR 0012). PMU then
+  approves the others (`selectAllMatching: {}`), and the form settles to 14 with the existing email.
+  Whole-form approve stays refused while any row is 14.
+- Expiry never writes to a row: the flag is computed on every read.
 
 ## This is the same `rowStatus` the State side writes, not a separate review field
 

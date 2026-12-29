@@ -132,7 +132,8 @@ large enough for an `$unwind` aggregation to be worth the complexity.
 **Inbound** (what this module reads from elsewhere):
 
 - Elected Body's live `claimEligibility.evaluator.config.rowEligibleValues` (via `FormJsonService`,
-  formId 23) — drives the Elected Body check in `assertUlbCanFile`.
+  formId 23) — drives the Elected Body check in `assertUlbCanFile`. A row whose term has ended (formjson 23
+  `rowExpiry`, state/claim-letter ADR 0012) counts as not eligible, so an exemption can be filed for it.
 - `XviFcAnnualAccount` (Audited/Provisional AFS section status) and `XviFcSfcStatus` (SFC Status) —
   drive the "real progress" checks in `assertUlbCanFile`/`assertTargetStateFormsEligible`.
 - `UlbEligibilityService` (`module/ulb-eligibility/`) — the state-scoped eligibility guard on the

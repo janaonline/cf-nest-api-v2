@@ -14,6 +14,7 @@ import {
 import { DevolutionFormulaPmuReviewService } from './services/devolution-formula-pmu-review.service';
 import { RejectPmuFormDto } from 'src/module/xvi-fc/common/dto/reject-pmu-form.dto';
 import { GetDevolutionFormulaPmuRowsQueryDto } from './dto/get-devolution-formula-pmu-rows-query.dto';
+import { DF_PMU_SORT_FIELDS } from './constants/devolution-formula-pmu-review.constants';
 import { GetPmuWorklistQueryDto } from 'src/module/xvi-fc/common/dto/get-pmu-worklist-query.dto';
 
 /** PMU-side review for Devolution Formula — form-level only, whole-form reject only, never
@@ -59,8 +60,11 @@ export class DevolutionFormulaPmuReviewController {
   }
 
   @ApiOperation({ summary: 'Get paginated ULB-wise Allocation rows for PMU review (read-only)' })
+  @ApiQuery({ name: 'search', required: false, description: 'ULB name or census code' })
   @ApiQuery({ name: 'page', required: false })
   @ApiQuery({ name: 'limit', required: false })
+  @ApiQuery({ name: 'sortBy', required: false, enum: DF_PMU_SORT_FIELDS })
+  @ApiQuery({ name: 'sortDir', required: false, enum: ['asc', 'desc'] })
   @Get(':stateId/:yearId/:installment/rows')
   @UseGuards(PermissionGuard)
   @RequirePermissions(Permission.REVIEW_STATE_SUBMISSIONS_PMU)

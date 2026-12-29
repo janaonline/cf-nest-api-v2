@@ -410,11 +410,11 @@ export class BankAccountService {
 
     let record: (XviFcBankAccount & { _id: Types.ObjectId }) | null;
     try {
-      // Pinned on the status read above; only a first submit upserts.
+      // A resubmit is pinned on the status read above. Only a first submit upserts, and only over a form the ULB may
+      // still submit: one a concurrent submit protected meanwhile is not matched, so the insert hits the
+      // {ulb, designYear} unique index (handled below).
       record = await this.bankAccountModel
         .findOneAndUpdate(
-          // A first submit replaces only a form the ULB may still submit: if a concurrent submit already put one
-          // under review, it is not matched and the upsert's insert hits the {ulb, designYear} unique index.
           existing
             ? { _id: existing._id, currentFormStatus: existing.currentFormStatus }
             : {

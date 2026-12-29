@@ -25,6 +25,8 @@ describe('MohuaStateUlbsService.list', () => {
   const d = ulb('Zoro', '459999');
 
   let loadSubmitted: jest.Mock;
+  let ebRowFind: jest.Mock;
+  let formJsonFind: jest.Mock;
   let unspentFormFind: jest.Mock;
 
   // The State forms' status; the three State-filed columns show at 13 (PMU), 5 (MoHUA) and 7 (acknowledged).
@@ -47,9 +49,9 @@ describe('MohuaStateUlbsService.list', () => {
       } as never,
       { findOne: jest.fn().mockReturnValue(chain({ _id: formId, currentFormStatus: formStatus, activeDatasetVersion: 1 })) } as never,
       {
-        find: jest
+        find: (ebRowFind = jest
           .fn()
-          .mockReturnValue(chain([{ ulbId: new Types.ObjectId(a.ulbId), electedBodyStatus: 'Constituted' }])),
+          .mockReturnValue(chain([{ ulbId: new Types.ObjectId(a.ulbId), electedBodyStatus: 'Constituted' }]))),
       } as never,
       // FC Unspent: Anantapur declared ₹1.25 cr; Chirala's draft row has no figure yet; the others have no row.
       { findOne: (unspentFormFind = jest.fn().mockReturnValue(chain({ _id: formId, currentFormStatus: formStatus }))) } as never,
@@ -72,9 +74,30 @@ describe('MohuaStateUlbsService.list', () => {
           all: new Set<string>(),
         })),
       } as never,
+      { findActiveByDesignYearAndFormId: (formJsonFind = jest.fn().mockResolvedValue({})) } as never,
     );
     return service;
   };
+
+  it('shows an ended elected body term as "Expired (date)"', async () => {
+    const service = build();
+    formJsonFind.mockResolvedValue({
+      claimEligibility: {
+        evaluator: { config: { rowExpiry: { dateField: 'dateOfExpiry', appliesToValues: ['Constituted'] } } },
+      },
+    });
+    ebRowFind.mockReturnValue(
+      chain([
+        { ulbId: new Types.ObjectId(a.ulbId), electedBodyStatus: 'Constituted', dateOfExpiry: new Date('2020-01-31') },
+        { ulbId: new Types.ObjectId(b.ulbId), electedBodyStatus: 'Constituted', dateOfExpiry: new Date('2099-01-31') },
+      ]),
+    );
+
+    const { items } = await service.list(stateId, yearId, {});
+
+    expect(items.find((row) => row.name === 'Anantapur')?.electedBody).toBe('Expired (31 Jan 2020)');
+    expect(items.find((row) => row.name === 'Chirala')?.electedBody).toBe('Constituted');
+  });
 
   it('defaults to ULB name ascending, ignoring case, and shapes each row', async () => {
     const { items, pagination } = await build().list(stateId, yearId, {});

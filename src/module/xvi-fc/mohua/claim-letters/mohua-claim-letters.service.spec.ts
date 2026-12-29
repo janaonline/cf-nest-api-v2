@@ -15,10 +15,19 @@ function q<T>(result: T) {
   return chain;
 }
 
+/** `Model.exists`: awaited as is, or `.session(s)` first inside a transaction. */
+function existsQ<T>(result: T) {
+  const query = Promise.resolve(result) as Promise<T> & { session: jest.Mock };
+  query.session = jest.fn().mockReturnValue(query);
+  return query;
+}
+
 const yearId = new Types.ObjectId().toString();
 const tripura = { _id: new Types.ObjectId(), name: 'Tripura', code: 'TR' };
 const kerala = { _id: new Types.ObjectId(), name: 'Kerala', code: 'KL' };
 const batchId = new Types.ObjectId();
+
+type BulkResult = { matchedCount: number; modifiedCount: number };
 
 /** A mongoose write mock's call, `(filter, update)`, as the service makes it. */
 type WriteCall = [Record<string, unknown>, { $set: Record<string, unknown>; $inc?: Record<string, unknown> }];
@@ -43,6 +52,7 @@ describe('MohuaClaimLettersService', () => {
     countDocuments: jest.Mock<Promise<number>, [Record<string, unknown>]>;
     exists: jest.Mock;
     updateOne: jest.Mock<unknown, WriteCall>;
+    bulkWrite: jest.Mock<Promise<BulkResult>, [unknown[], { session?: unknown }?]>;
   };
   let exemptionModel: { find: jest.Mock };
   let exemptionRequests: { resolve: jest.Mock };
@@ -50,6 +60,7 @@ describe('MohuaClaimLettersService', () => {
   let exemptionService: { approve: jest.Mock; reject: jest.Mock };
   let omUlbModel: { countDocuments: jest.Mock; insertMany: jest.Mock; find: jest.Mock };
   let omModel: { findOne: jest.Mock };
+  let expiryService: { describe: jest.Mock };
   let grantAllocationModel: { find: jest.Mock };
   let lockModel: { deleteMany: jest.Mock };
   let fileTokens: { signFileUrlForSession: jest.Mock };
@@ -109,16 +120,21 @@ describe('MohuaClaimLettersService', () => {
       findOneAndUpdate: jest.fn<unknown, WriteCall>().mockReturnValue(q({ _id: batchId })),
       aggregate: jest.fn().mockReturnValue(q([])),
       updateMany: jest.fn<Promise<{ modifiedCount: number }>, WriteCall>().mockResolvedValue({ modifiedCount: 0 }),
-      exists: jest.fn().mockResolvedValue(null),
+      exists: jest.fn(() => existsQ(null)),
+      // The SO mark's pin on the letter (still under SO review).
       updateOne: jest.fn<unknown, WriteCall>().mockReturnValue(q({ matchedCount: 1 })),
     };
     batchUlbModel = {
       find: jest.fn().mockReturnValue(q([])),
       aggregate: jest.fn().mockReturnValue(q([])),
       countDocuments: jest.fn<Promise<number>, [Record<string, unknown>]>().mockResolvedValue(0),
-      exists: jest.fn().mockResolvedValue(null),
+      exists: jest.fn(() => existsQ(null)),
       updateOne: jest.fn<unknown, WriteCall>().mockReturnValue(q({ matchedCount: 1 })),
       findOne: jest.fn().mockReturnValue(q({ ulbId: new Types.ObjectId(), eligibilitySources: [] })),
+      // Every guarded write matches unless a test says another reviewer got there first.
+      bulkWrite: jest.fn<Promise<BulkResult>, [unknown[], { session?: unknown }?]>((ops) =>
+        Promise.resolve({ matchedCount: ops.length, modifiedCount: ops.length }),
+      ),
     };
     grantAllocationModel = { find: jest.fn().mockReturnValue(q([])) };
     lockModel = { deleteMany: jest.fn().mockResolvedValue({ deletedCount: 4 }) };
@@ -174,6 +190,12 @@ describe('MohuaClaimLettersService', () => {
     returnNotifications = { notifyClaimLetterReturned: jest.fn().mockResolvedValue(undefined) };
     ulbEligibility = { clearCache: jest.fn() };
     omModel = { findOne: jest.fn().mockReturnValue(q(null)) };
+    expiryService = {
+      describe: jest.fn().mockResolvedValue({
+        expiry: { today: '2026-12-22', cutoff: '2026-12-29', flaggedCount: 0, flaggedUlbIds: [] },
+        byUlb: new Map(),
+      }),
+    };
     service = new MohuaClaimLettersService(
       stateModel as never,
       yearModel as never,
@@ -196,6 +218,7 @@ describe('MohuaClaimLettersService', () => {
       omModel as never,
       exemptionRequests as never,
       autoExemptions as never,
+      expiryService as never,
     );
   });
 
@@ -687,6 +710,34 @@ describe('MohuaClaimLettersService', () => {
       await expect(service.getClaimLetterUlbs(String(batchId), {})).rejects.toThrow(NotFoundException);
     });
 
+    it("carries each ULB's Elected Body term flag and the cutoff, and lists only the flagged ULBs when asked", async () => {
+      const [ended, fine] = [row('Khowai', false), row('Melaghar', false)];
+      const note = { state: 'ENDED', expiresOn: '2026-12-20', daysLeft: -2, afterSubmission: true };
+      expiryService.describe.mockResolvedValue({
+        expiry: { cutoff: '2027-01-31', flaggedCount: 1, flaggedUlbIds: [String(ended.ulbId)] },
+        byUlb: new Map([[String(ended.ulbId), note]]),
+      });
+      batchUlbModel.find.mockReturnValue(q([ended, fine]));
+
+      const result = await service.getClaimLetterUlbs(String(batchId), {
+        expiryBefore: '2027-01-31',
+        flaggedOnly: true,
+      });
+
+      expect(expiryService.describe).toHaveBeenCalledWith(expect.objectContaining({ _id: batchId }), '2027-01-31');
+      expect(batchUlbModel.countDocuments.mock.calls[0][0]).toMatchObject({ ulbId: { $in: [ended.ulbId] } });
+      expect(result.items.map((i) => i.expiry)).toEqual([note, null]);
+      expect(result.expiry).toMatchObject({ cutoff: '2027-01-31', flaggedCount: 1 });
+    });
+
+    it('lists no ULB for "only flagged" once the letter has no term check (past SO approval)', async () => {
+      expiryService.describe.mockResolvedValue({ expiry: null, byUlb: new Map() });
+
+      await service.getClaimLetterUlbs(String(batchId), { flaggedOnly: true });
+
+      expect(batchUlbModel.countDocuments.mock.calls[0][0]).toMatchObject({ ulbId: { $in: [] } });
+    });
+
     it('on a returned letter, shows the status and reopened forms only for the ULBs the return touched', async () => {
       const [returned, untouched] = [row('Khowai', false), row('Melaghar', false)];
       batchModel.findOne.mockReturnValue(q(batch({ currentFormStatus: FORM_STATUS.RETURNED_BY_SO })));
@@ -934,6 +985,30 @@ describe('MohuaClaimLettersService', () => {
       expect(connection.startSession).not.toHaveBeenCalled();
     });
 
+    it('refuses a mark saved after the first check, read again inside the transaction', async () => {
+      batchUlbModel.exists
+        .mockReturnValueOnce(existsQ(null))
+        .mockReturnValueOnce(existsQ({ _id: new Types.ObjectId() }));
+
+      await expect(service.approve(String(batchId), 3, undefined, approver)).rejects.toThrow(ConflictException);
+
+      expect(undoEligibility.touchClaimUndoGuard).toHaveBeenCalled();
+      expect(batchModel.findOneAndUpdate).not.toHaveBeenCalled();
+      expect(session.commitTransaction).not.toHaveBeenCalled();
+    });
+
+    it('refuses an SFC or GTC mark saved after the first check, read again inside the transaction', async () => {
+      batchModel.exists.mockReturnValueOnce(existsQ(null)).mockReturnValueOnce(existsQ({ _id: batchId }));
+
+      await expect(service.approve(String(batchId), 3, undefined, approver)).rejects.toThrow(
+        MOHUA_CLAIM_LETTER_STATE_FORM_RETURNED_MESSAGE,
+      );
+
+      expect(undoEligibility.touchClaimUndoGuard).toHaveBeenCalled();
+      expect(batchModel.findOneAndUpdate).not.toHaveBeenCalled();
+      expect(session.commitTransaction).not.toHaveBeenCalled();
+    });
+
     it('refuses while SFC or GTC is marked returned, and writes nothing', async () => {
       batchModel.exists.mockResolvedValue({ _id: batchId });
 
@@ -1001,6 +1076,150 @@ describe('MohuaClaimLettersService', () => {
     });
   });
 
+  describe('decideUlbs', () => {
+    const so = { _id: new Types.ObjectId().toString(), role: 'MoHUA', scope: 'MOHUA', accessLevel: null } as never;
+    const child = (name: string, extra: Record<string, unknown> = {}) => ({
+      ulbId: new Types.ObjectId(),
+      ulbSnapshot: { name },
+      eligibilitySources: [],
+      soDecision: null,
+      ...extra,
+    });
+    const body = (ulbIds: string[]) => ({
+      ulbIds,
+      rowFormIds: [23],
+      remark: '  Term ended, update the election details  ',
+    });
+
+    beforeEach(() => {
+      batchModel.findOne.mockReturnValue(q(batch({ currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_SO })));
+    });
+
+    it('marks every picked ULB in one write, leaving exemption and already-marked ULBs for the SO', async () => {
+      const exemptionId = new Types.ObjectId();
+      const [plain, exempt, marked] = [
+        child('Khowai'),
+        child('Dharmanagar', {
+          eligibilitySources: [{ formId: 30, exemptionId, exemptionKind: 'DISCRETIONARY_ULB', formDocumentId: null }],
+        }),
+        child('Melaghar', {
+          soDecision: { status: 'RETURNED', ulbFormIds: [33], rowFormIds: [], remark: 'Wrong IFSC' },
+        }),
+      ];
+      batchUlbModel.find.mockReturnValue(q([plain, exempt, marked]));
+      exemptionModel.find.mockReturnValue(
+        q([{ _id: exemptionId, data: [{ formId: 30, currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_MOHUA }] }]),
+      );
+
+      const result = await service.decideUlbs(
+        String(batchId),
+        body([plain, exempt, marked].map((c) => String(c.ulbId))),
+        so,
+      );
+
+      expect(batchUlbModel.bulkWrite).toHaveBeenCalledTimes(1);
+      const ops = batchUlbModel.bulkWrite.mock.calls[0][0] as {
+        updateOne: { filter: object; update: { $set: { soDecision: object } } };
+      }[];
+      expect(ops).toHaveLength(1);
+      expect(ops[0].updateOne.filter).toEqual({
+        claimLetter: batchId,
+        ulbId: plain.ulbId,
+        'soDecision.status': { $ne: 'RETURNED' },
+      });
+      expect(ops[0].updateOne.update.$set.soDecision).toMatchObject({
+        status: 'RETURNED',
+        ulbFormIds: [],
+        rowFormIds: [23],
+        rejectExemptionFormIds: [],
+        remark: 'Term ended, update the election details',
+      });
+      expect(result.markedUlbIds).toEqual([String(plain.ulbId)]);
+      expect(result.skipped.map((s) => s.name)).toEqual(['Dharmanagar', 'Melaghar']);
+      expect(result.soDecision).toMatchObject({ status: 'RETURNED', rowFormIds: [23] });
+    });
+
+    it('pins the letter first and reports only the ULBs this mark landed on when another reviewer got some first', async () => {
+      const [khowai, melaghar] = [child('Khowai'), child('Melaghar')];
+      batchUlbModel.find
+        .mockReturnValueOnce(q([khowai, melaghar]))
+        // Read back inside the transaction: only Khowai carries this decision.
+        .mockReturnValueOnce(q([{ ulbId: khowai.ulbId }]));
+      batchUlbModel.bulkWrite.mockResolvedValueOnce({ matchedCount: 1, modifiedCount: 1 });
+
+      const result = await service.decideUlbs(
+        String(batchId),
+        body([khowai, melaghar].map((c) => String(c.ulbId))),
+        so,
+      );
+
+      expect(batchModel.updateOne.mock.invocationCallOrder[0]).toBeLessThan(
+        batchUlbModel.bulkWrite.mock.invocationCallOrder[0],
+      );
+      expect(batchUlbModel.bulkWrite.mock.calls[0][1]).toEqual({ session });
+      const [readBack] = batchUlbModel.find.mock.calls[1] as [Record<string, unknown>];
+      expect(readBack).toMatchObject({
+        claimLetter: batchId,
+        'soDecision.decidedBy': new Types.ObjectId(String((so as { _id: string })._id)),
+      });
+      expect(result.markedUlbIds).toEqual([String(khowai.ulbId)]);
+      expect(result.skipped).toEqual([
+        { ulbId: String(melaghar.ulbId), name: 'Melaghar', reason: 'Marked for return by another reviewer meanwhile.' },
+      ]);
+      expect(result.soDecision).not.toBeNull();
+    });
+
+    it('reads nothing back when every guarded write matched', async () => {
+      const one = child('Khowai');
+      batchUlbModel.find.mockReturnValue(q([one]));
+
+      const result = await service.decideUlbs(String(batchId), body([String(one.ulbId)]), so);
+
+      expect(batchUlbModel.find).toHaveBeenCalledTimes(1);
+      expect(result.markedUlbIds).toEqual([String(one.ulbId)]);
+    });
+
+    it('marks nothing when the letter was decided meanwhile', async () => {
+      const one = child('Khowai');
+      batchUlbModel.find.mockReturnValue(q([one]));
+      batchModel.updateOne.mockReturnValue(q({ matchedCount: 0 }));
+
+      await expect(service.decideUlbs(String(batchId), body([String(one.ulbId)]), so)).rejects.toThrow(
+        ConflictException,
+      );
+      expect(batchUlbModel.bulkWrite).not.toHaveBeenCalled();
+    });
+
+    it('writes nothing when every ULB is skipped', async () => {
+      const marked = child('Melaghar', {
+        soDecision: { status: 'RETURNED', ulbFormIds: [33], rowFormIds: [], remark: 'x' },
+      });
+      batchUlbModel.find.mockReturnValue(q([marked]));
+
+      const result = await service.decideUlbs(String(batchId), body([String(marked.ulbId)]), so);
+
+      expect(batchUlbModel.bulkWrite).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ markedUlbIds: [], soDecision: null });
+    });
+
+    it('needs a form, a letter under SO review, and every ULB in the letter', async () => {
+      const one = child('Khowai');
+      await expect(
+        service.decideUlbs(String(batchId), { ulbIds: [String(one.ulbId)], remark: 'Term ended, update it' }, so),
+      ).rejects.toThrow(BadRequestException);
+
+      batchUlbModel.find.mockReturnValue(q([one]));
+      await expect(
+        service.decideUlbs(String(batchId), body([String(one.ulbId), new Types.ObjectId().toString()]), so),
+      ).rejects.toThrow(NotFoundException);
+
+      batchModel.findOne.mockReturnValue(q(batch({ currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_MOHUA })));
+      await expect(service.decideUlbs(String(batchId), body([String(one.ulbId)]), so)).rejects.toThrow(
+        ConflictException,
+      );
+    });
+  });
+
   describe('decideUlb', () => {
     const so = { _id: new Types.ObjectId().toString(), role: 'MoHUA', scope: 'MOHUA', accessLevel: null } as never;
     const ulbId = new Types.ObjectId().toString();
@@ -1009,7 +1228,7 @@ describe('MohuaClaimLettersService', () => {
       batchModel.findOne.mockReturnValue(q(batch({ currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_SO })));
     });
 
-    it("saves a RETURNED mark with the ULB's forms, rows and trimmed remark, without touching the letter", async () => {
+    it("saves a RETURNED mark with the ULB's forms, rows and trimmed remark, without changing the letter", async () => {
       const result = await service.decideUlb(
         String(batchId),
         ulbId,
@@ -1027,6 +1246,43 @@ describe('MohuaClaimLettersService', () => {
       });
       expect(result).toMatchObject({ status: 'RETURNED', remark: 'Wrong IFSC' });
       expect(batchModel.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it('saves the mark in a transaction that first pins the letter under SO review, leaving its revision alone', async () => {
+      await service.decideUlb(String(batchId), ulbId, { status: 'PENDING' }, so);
+
+      const [pinFilter, pinUpdate] = batchModel.updateOne.mock.calls[0];
+      expect(pinFilter).toEqual({
+        _id: batchId,
+        currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_SO,
+        isAbandoned: false,
+      });
+      expect(Object.keys(pinUpdate.$set)).toEqual(['soMarksUpdatedAt']);
+      expect(pinUpdate.$inc).toBeUndefined();
+      expect(batchModel.updateOne.mock.calls[0][2]).toMatchObject({ session });
+      expect(batchUlbModel.updateOne.mock.calls[0][2]).toEqual({ session });
+      expect(batchModel.updateOne.mock.invocationCallOrder[0]).toBeLessThan(
+        batchUlbModel.updateOne.mock.invocationCallOrder[0],
+      );
+      expect(session.commitTransaction).toHaveBeenCalled();
+    });
+
+    it('refuses the mark, writing nothing, when another reviewer decided the letter meanwhile', async () => {
+      batchModel.updateOne.mockReturnValue(q({ matchedCount: 0 }));
+
+      await expect(service.decideUlb(String(batchId), ulbId, { status: 'PENDING' }, so)).rejects.toThrow(
+        /decided meanwhile/,
+      );
+      expect(batchUlbModel.updateOne).not.toHaveBeenCalled();
+      expect(session.abortTransaction).toHaveBeenCalled();
+      expect(session.endSession).toHaveBeenCalled();
+    });
+
+    it('turns a write conflict with an approve or return in flight into the retryable busy 409', async () => {
+      batchModel.updateOne.mockReturnValue({ exec: jest.fn().mockRejectedValue({ code: 112 }) });
+
+      await expect(service.decideUlb(String(batchId), ulbId, { status: 'PENDING' }, so)).rejects.toThrow(/in progress/);
+      expect(batchUlbModel.updateOne).not.toHaveBeenCalled();
     });
 
     it('clears the mark for PENDING', async () => {
@@ -1064,6 +1320,29 @@ describe('MohuaClaimLettersService', () => {
     beforeEach(() => {
       batchModel.findOne.mockReturnValue(q(batch({ currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_SO })));
       batchUlbModel.find.mockReturnValue(q([returnedUlb]));
+    });
+
+    it('refuses, writing nothing, when the marks changed between the read and the transaction', async () => {
+      const other = { ulbId: new Types.ObjectId(), soDecision: { status: 'RETURNED', decidedAt: new Date() } };
+      batchUlbModel.find.mockReturnValueOnce(q([returnedUlb])).mockReturnValueOnce(q([returnedUlb, other]));
+
+      await expect(service.returnForCorrection(String(batchId), dto(), so)).rejects.toThrow(
+        /changed while you were returning/,
+      );
+
+      expect(batchModel.findOneAndUpdate).not.toHaveBeenCalled();
+      expect(formStatus.returnFormsForCorrection).not.toHaveBeenCalled();
+      expect(session.commitTransaction).not.toHaveBeenCalled();
+    });
+
+    it('refuses when a mark was redone meanwhile (same ULB, a newer decision)', async () => {
+      const decidedAt = new Date('2026-12-28T10:00:00.000Z');
+      const before = { ...returnedUlb, soDecision: { ...returnedUlb.soDecision, decidedAt } };
+      const redone = { ulbId, soDecision: { decidedAt: new Date('2026-12-28T10:05:00.000Z') } };
+      batchUlbModel.find.mockReturnValueOnce(q([before])).mockReturnValueOnce(q([redone]));
+
+      await expect(service.returnForCorrection(String(batchId), dto(), so)).rejects.toThrow(ConflictException);
+      expect(batchModel.findOneAndUpdate).not.toHaveBeenCalled();
     });
 
     it("clears the State's ULB Eligibility check once the return commits", async () => {
@@ -1533,6 +1812,14 @@ describe('MohuaClaimLettersService', () => {
       expect(exemptionService.approve).toHaveBeenCalledWith(String(exemptionId), 23, so, '', '', session);
       expect(session.abortTransaction).toHaveBeenCalled();
       expect(session.commitTransaction).not.toHaveBeenCalled();
+    });
+
+    it("re-checks term expiry as of the letter's submit time, so a term ending after submit does not block", async () => {
+      await service.approve(String(batchId), 3, undefined, so);
+
+      expect(eligibility.recheckClaimLetter).toHaveBeenCalledWith(expect.objectContaining({ _id: batchId }), {
+        asOf: new Date('2026-10-26T07:03:52.868Z'),
+      });
     });
 
     it('refuses to approve a letter whose conditions no longer hold, before deciding anything', async () => {

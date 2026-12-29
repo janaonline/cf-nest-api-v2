@@ -6,6 +6,7 @@ import { Permission } from 'src/module/auth/enum/roles-xvi-fc.enum';
 import { getEffectivePermissions } from 'src/module/auth/permissions.map';
 import { FORM_STATUS, getFormStatusLabel } from 'src/common/constants/form-status.constants';
 import { escapeRegex } from 'src/common/utils/regex.util';
+import { ROW_LIST_COLLATION, buildRowListSort } from 'src/module/xvi-fc/common/utils/row-list-sort.util';
 import {
   assertCanPmuMutateForm,
   canPmuMutateForm,
@@ -88,15 +89,11 @@ export class FcUnspentPmuRowsService {
       rowStatus: FORM_STATUS.UNDER_REVIEW_BY_PMU,
     };
 
-    // Allowlisted — only 'ulbName'/'rowStatus' are ever offered as sortable columns in the UI.
-    // Defaults to the original row order when neither is given.
-    const sortField = query.sortBy ?? 'rowNumber';
-    const sortDir = query.sortDir === 'desc' ? -1 : 1;
-
     const [rawRows, total, pendingTotal] = await Promise.all([
       this.rowModel
         .find(filter)
-        .sort({ [sortField]: sortDir })
+        .sort(buildRowListSort(query.sortBy, query.sortDir))
+        .collation(ROW_LIST_COLLATION)
         .skip(skip)
         .limit(limit)
         .select(

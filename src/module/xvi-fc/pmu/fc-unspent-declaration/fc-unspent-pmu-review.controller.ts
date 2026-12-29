@@ -9,6 +9,7 @@ import { ParseObjectIdPipe } from 'src/common/pipes/parse-object-id.pipe';
 import { FcUnspentPmuReviewService } from './services/fc-unspent-pmu-review.service';
 import { FcUnspentPmuRowsService } from './services/fc-unspent-pmu-rows.service';
 import { GetFcUnspentPmuRowsQueryDto } from './dto/get-fc-unspent-pmu-rows-query.dto';
+import { FC_UNSPENT_PMU_SORT_FIELDS } from './constants/fc-unspent-pmu-review.constants';
 import { BulkApprovePmuRowsDto } from 'src/module/xvi-fc/common/dto/bulk-approve-pmu-rows.dto';
 import { BulkRejectPmuRowsDto } from 'src/module/xvi-fc/common/dto/bulk-reject-pmu-rows.dto';
 import { RejectPmuFormDto } from 'src/module/xvi-fc/common/dto/reject-pmu-form.dto';
@@ -91,7 +92,7 @@ export class FcUnspentPmuReviewController {
   @ApiQuery({ name: 'limit', required: false })
   @ApiQuery({ name: 'rowStatus', required: false, description: 'Single value or comma-separated list' })
   @ApiQuery({ name: 'eligibility', required: false })
-  @ApiQuery({ name: 'sortBy', required: false, enum: ['ulbName', 'rowStatus'] })
+  @ApiQuery({ name: 'sortBy', required: false, enum: FC_UNSPENT_PMU_SORT_FIELDS })
   @ApiQuery({ name: 'sortDir', required: false, enum: ['asc', 'desc'] })
   @Get(':stateId/:yearId/rows')
   @UseGuards(PermissionGuard)

@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { FormJsonService } from 'src/master/form-json/form-json.service';
+import { readRowExpiryPolicy, type RowExpiryPolicy } from 'src/module/xvi-fc/common/utils/row-expiry.util';
 import {
   EULB_FORM_ID,
   EULB_FORM_JSON_TYPE,
@@ -23,5 +24,15 @@ export class EulbFormJsonConfigService {
       ? await this.formJsonService.findActiveByDesignYearAndFormId(yearId, EULB_FORM_ID)
       : await this.formJsonService.findByType(EULB_FORM_JSON_TYPE);
     return validateEulbFormJsonData(formJson.data);
+  }
+
+  /** The `claimEligibility` term-expiry policy (`rowExpiry`); null when absent or the config can't be read. */
+  async loadExpiryPolicy(yearId: string): Promise<RowExpiryPolicy | null> {
+    try {
+      const formJson = await this.formJsonService.findActiveByDesignYearAndFormId(yearId, EULB_FORM_ID);
+      return readRowExpiryPolicy(formJson.claimEligibility);
+    } catch {
+      return null;
+    }
   }
 }

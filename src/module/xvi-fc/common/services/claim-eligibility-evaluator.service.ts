@@ -1,4 +1,4 @@
-import { Injectable, InternalServerErrorException } from '@nestjs/common';
+import { Injectable, InternalServerErrorException, Logger } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Connection, Model, Types } from 'mongoose';
 import { FORM_STATUS, type FormStatusType } from 'src/common/constants/form-status.constants';
@@ -30,6 +30,13 @@ import {
   buildClaimSourceQuery,
   claimSourceFiltersByDesignYear,
 } from 'src/module/xvi-fc/common/utils/claim-eligibility-source-query.util';
+import {
+  classifyRowExpiry,
+  readRowExpiryPolicy,
+  resolveExpiryWindow,
+  type RowExpiryClassification,
+  type RowExpiryPolicy,
+} from 'src/module/xvi-fc/common/utils/row-expiry.util';
 
 export interface ClaimEligibilityEvaluationContext {
   stateId: Types.ObjectId;
@@ -47,6 +54,8 @@ export interface UlbBulkEvaluationContext {
    *  document/row still gets a bucket (via each source's own no-data default), rather than being
    *  silently absent from the tally. */
   expectedUlbIds: string[];
+  /** When to judge term expiry (`rowExpiry` sources); defaults to now. The SO approve passes the letter's submit time. */
+  asOf?: Date;
 }
 
 /** One row's resolved field values for `bucketRowValue` — the domain value (`rowStatusField`),
@@ -57,6 +66,8 @@ interface RowMatchValues {
   value: unknown;
   formStatus?: unknown;
   rowDocumentId: string;
+  /** Only for `rowExpiry` sources and rows it checks. */
+  expiry?: RowExpiryClassification;
 }
 
 /** Reads a possibly-dotted field path off a plain object (e.g. `'stateDecision.status'`) —
@@ -86,6 +97,8 @@ function toRowFieldValue(value: unknown): RowFieldValue {
  */
 @Injectable()
 export class ClaimEligibilityEvaluatorService {
+  private readonly logger = new Logger(ClaimEligibilityEvaluatorService.name);
+
   constructor(
     @InjectConnection() private readonly connection: Connection,
     @InjectModel(Ulb.name) private readonly ulbModel: Model<UlbDocument>,
@@ -500,6 +513,16 @@ export class ClaimEligibilityEvaluatorService {
 
     const projection: Record<string, 1> = { [rowFields['ulb']]: 1, [rowMatch.rowStatusField]: 1 };
     if (rowMatch.rowFormStatusField) projection[rowMatch.rowFormStatusField] = 1;
+    const expiryPolicy = readRowExpiryPolicy(config, (msg) =>
+      this.logger.warn(`formJson ${String(sourceFormJson._id)}: ${msg}`),
+    );
+    // `skipRowStatuses` needs the row's workflow status even when the review gate (`rowFormStatusField`) is off.
+    const workflowStatusField = rowMatch.rowFormStatusField ?? 'rowStatus';
+    if (expiryPolicy) {
+      projection[expiryPolicy.dateField] = 1;
+      projection[workflowStatusField] = 1;
+    }
+    const expiryWindow = expiryPolicy ? resolveExpiryWindow(expiryPolicy, { asOf: ctx.asOf }) : null;
 
     const rows = await this.connection.collection(source.rowCollection).find(query, { projection }).toArray();
 
@@ -509,10 +532,23 @@ export class ClaimEligibilityEvaluatorService {
       if (!ulbValue) continue; // e.g. Elected Body's unmatched EXTRA_ULB rows, which have no ulbId
       // Genuinely an ObjectId at runtime — cast, not a raw `unknown`, so String() has a real
       // toString() to call.
+      const value = resolveNestedField(row, rowMatch.rowStatusField);
+      const formStatus = rowMatch.rowFormStatusField ? resolveNestedField(row, rowMatch.rowFormStatusField) : undefined;
+      const expiry =
+        expiryPolicy && expiryWindow
+          ? classifyRowExpiry(
+              value,
+              resolveNestedField(row, expiryPolicy.dateField),
+              expiryPolicy,
+              expiryWindow,
+              resolveNestedField(row, workflowStatusField),
+            )
+          : undefined;
       valueByUlbId.set(String(ulbValue as Types.ObjectId), {
-        value: resolveNestedField(row, rowMatch.rowStatusField),
-        formStatus: rowMatch.rowFormStatusField ? resolveNestedField(row, rowMatch.rowFormStatusField) : undefined,
+        value,
+        formStatus,
         rowDocumentId: String(row['_id'] as Types.ObjectId),
+        ...(expiry && expiry.state !== 'NA' ? { expiry } : {}),
       });
     }
 
@@ -570,7 +606,7 @@ export class ClaimEligibilityEvaluatorService {
         continue;
       }
 
-      const bucket = this.bucketRowValue(entry, rowMatch);
+      const bucket = this.bucketRowValue(entry, rowMatch, expiryPolicy);
       perUlb.set(ulbId, bucket);
       rowEvidenceByUlbId.set(ulbId, {
         bucket,
@@ -582,6 +618,7 @@ export class ClaimEligibilityEvaluatorService {
         exemptionId: null,
         exemptionStatus: null,
         exemptionKind: null,
+        ...(entry.expiry ? { expiry: entry.expiry } : {}),
       });
     }
 
@@ -607,9 +644,15 @@ export class ClaimEligibilityEvaluatorService {
    * bypass — before the existing `rowEligibleValues`/`rowExemptedValues` value mapping applies.
    * Unset (either field absent), this is a no-op and behavior is unchanged from before this check
    * existed — every source that hasn't opted in keeps its current behavior exactly.
+   * With `rowExpiry.excludeEnded`, a row whose term has ended is INELIGIBLE too; its data is untouched.
    */
-  private bucketRowValue(entry: RowMatchValues, rowMatch: ClaimEligibilityRowMatchConfig): UlbEligibilityBucket {
+  private bucketRowValue(
+    entry: RowMatchValues,
+    rowMatch: ClaimEligibilityRowMatchConfig,
+    expiryPolicy: RowExpiryPolicy | null,
+  ): UlbEligibilityBucket {
     if (this.isRowAccepted(entry, rowMatch) === false) return 'INELIGIBLE';
+    if (expiryPolicy?.excludeEnded && entry.expiry?.state === 'ENDED') return 'INELIGIBLE';
     if (rowMatch.rowExemptedValues?.some((v) => v === entry.value)) return 'EXEMPTED';
     if (rowMatch.rowEligibleValues.some((v) => v === entry.value)) return 'ELIGIBLE';
     return 'INELIGIBLE';

@@ -200,7 +200,9 @@ src/
 │   │                    # commit (FormReturnedNotificationService.notifyClaimLetterReturned). See state/claim-letter ADR 0007.
 │   │                    # POST .../letter/:id/return is the SO's return (15 -> 16): the letter closes (also flagged isAbandoned, so its
 │   │                    # batch slot and ULB locks are freed and the State builds a new letter; MoHUA still lists it) and only what
-│   │                    # the SO marked goes to 16. The SO first marks the ULBs to return (PUT .../letter/:id/ulb/:ulbId/decision:
+│   │                    # the SO marked goes to 16. The SO first marks the ULBs to return (PUT .../letter/:id/ulb/:ulbId/decision,
+│   │                    # or many at once with one remark: PUT .../letter/:id/ulbs/decision, e.g. every ULB whose Elected Body
+│   │                    # term ends before the cutoff, state/claim-letter ADR 0012; marks:
 │   │                    # RETURNED with that ULB's forms, Elected Body / FC Unspent / Devolution rows and remark, or PENDING to clear;
 │   │                    # there is no approved mark - an unmarked ULB counts as fine; an "Eligible via exemption" ULB is marked only
 │   │                    # through `rejectExemptionFormIds`, its own discretionary exemptions still at 5), saved as

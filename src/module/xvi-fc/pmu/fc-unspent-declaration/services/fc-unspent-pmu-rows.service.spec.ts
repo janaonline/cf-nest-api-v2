@@ -18,7 +18,7 @@ const mockFormReturnedNotification = { notifyStateFormReturned: jest.fn().mockRe
 
 function q<T>(value: T) {
   const chain: Record<string, unknown> = {};
-  for (const m of ['lean', 'select', 'sort', 'skip', 'limit']) {
+  for (const m of ['lean', 'select', 'sort', 'collation', 'skip', 'limit']) {
     chain[m] = jest.fn().mockReturnValue(chain);
   }
   chain['exec'] = jest.fn().mockResolvedValue(value);
@@ -188,15 +188,27 @@ describe('FcUnspentPmuRowsService', () => {
       );
     });
 
-    it('sorts by the requested field and direction', async () => {
+    it('sorts by the requested field and direction, breaking ties on row number, A-Z whatever the case', async () => {
       await service.getRows(
         stateOid.toString(),
         yearOid.toString(),
         { sortBy: 'ulbName', sortDir: 'desc' } as GetFcUnspentPmuRowsQueryDto,
         pmuUser,
       );
+      const chain = rowModel['find']() as { sort: jest.Mock; collation: jest.Mock };
+      expect(chain.sort).toHaveBeenCalledWith({ ulbName: -1, rowNumber: 1 });
+      expect(chain.collation).toHaveBeenCalledWith({ locale: 'en', numericOrdering: true });
+    });
+
+    it('sorts by an amount column', async () => {
+      await service.getRows(
+        stateOid.toString(),
+        yearOid.toString(),
+        { sortBy: 'unspentAmount', sortDir: 'desc' } as GetFcUnspentPmuRowsQueryDto,
+        pmuUser,
+      );
       const chain = rowModel['find']() as { sort: jest.Mock };
-      expect(chain.sort).toHaveBeenCalledWith({ ulbName: -1 });
+      expect(chain.sort).toHaveBeenCalledWith({ unspentAmount: -1, rowNumber: 1 });
     });
 
     it('defaults to sorting by rowNumber ascending when no sort is requested', async () => {

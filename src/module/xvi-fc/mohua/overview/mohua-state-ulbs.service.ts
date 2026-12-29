@@ -18,6 +18,15 @@ import {
 import { XviFcUnspentStateFormRow } from 'src/schemas/xvi-fc/state/fc-unspent-state-form-row.schema';
 import { ExpectedUlbSetService, type ExpectedUlb } from 'src/module/xvi-fc/common/services/expected-ulb-set.service';
 import { DF_FORM_TYPE } from 'src/module/xvi-fc/state/devolution-formula/constants/devolution-formula.constants';
+import { EULB_FORM_ID } from 'src/module/xvi-fc/state/elected-urban-local-bodies/constants/elected-urban-local-bodies.constants';
+import {
+  classifyRowExpiry,
+  expiredLabel,
+  readRowExpiryPolicy,
+  resolveExpiryWindow,
+  type RowExpiryPolicy,
+} from 'src/module/xvi-fc/common/utils/row-expiry.util';
+import { FormJsonService } from 'src/master/form-json/form-json.service';
 import { MohuaOverviewUlbProgressService } from './mohua-overview-ulb-progress.service';
 import {
   MOHUA_OVERVIEW_INSTALMENT,
@@ -36,7 +45,7 @@ type LeanForm = { _id: Types.ObjectId; currentFormStatus?: number; activeDataset
 const isVisible = (form: LeanForm | null): form is LeanForm =>
   !!form && MOHUA_STATE_ULBS_VISIBLE_STATE_FORM_STATUSES.has(form.currentFormStatus ?? -1);
 type LeanAllocationRow = { ulbId?: Types.ObjectId | null; totalGrantAllocation?: number };
-type LeanElectedBodyRow = { ulbId?: Types.ObjectId; electedBodyStatus?: string };
+type LeanElectedBodyRow = Record<string, unknown> & { ulbId?: Types.ObjectId; electedBodyStatus?: string };
 type LeanUnspentRow = { ulbId?: Types.ObjectId; unspentAmount?: number | null };
 
 /** ULB-wise progress for one state: the state's expected ULBs with allocation, elected body and per-form submission. */
@@ -54,6 +63,7 @@ export class MohuaStateUlbsService {
     @InjectModel(XviFcUnspentStateFormRow.name) private readonly unspentRowModel: Model<XviFcUnspentStateFormRow>,
     private readonly expectedUlbSetService: ExpectedUlbSetService,
     private readonly ulbProgressService: MohuaOverviewUlbProgressService,
+    private readonly formJsonService: FormJsonService,
   ) {}
 
   async list(stateId: string, yearId: string, query: GetMohuaStateUlbsQueryDto): Promise<MohuaStateUlbs> {
@@ -234,7 +244,8 @@ export class MohuaStateUlbsService {
     );
   }
 
-  /** ulbId -> the elected-body status as uploaded by the state (active dataset). */
+  /** ulbId -> the elected-body status as uploaded by the state (active dataset); an ended term reads
+   *  "Expired (20 Dec 2026)" (formjson `rowExpiry`). */
   private async loadElectedBodies(stateId: string, yearId: string): Promise<Map<string, string>> {
     const form = await this.electedBodyFormModel
       .findOne({
@@ -249,17 +260,34 @@ export class MohuaStateUlbsService {
       .exec();
     if (!isVisible(form)) return new Map();
 
+    const policy = await this.electedBodyExpiryPolicy(yearId);
     const rows = await this.electedBodyRowModel
       .find({ form: form._id, datasetVersion: form.activeDatasetVersion ?? 0, isActive: true, ulbId: { $ne: null } })
-      .select('ulbId electedBodyStatus')
+      .select(policy ? `ulbId electedBodyStatus rowStatus ${policy.dateField}` : 'ulbId electedBodyStatus')
       .lean<LeanElectedBodyRow[]>()
       .exec();
 
-    return new Map(
-      rows
-        .filter((row): row is Required<LeanElectedBodyRow> => !!row.ulbId && !!row.electedBodyStatus)
-        .map((row) => [String(row.ulbId), row.electedBodyStatus]),
-    );
+    const window = policy ? resolveExpiryWindow(policy) : null;
+    const result = new Map<string, string>();
+    for (const row of rows) {
+      if (!row.ulbId || !row.electedBodyStatus) continue;
+      const expiry =
+        policy && window
+          ? classifyRowExpiry(row.electedBodyStatus, row[policy.dateField], policy, window, row['rowStatus'])
+          : null;
+      result.set(String(row.ulbId), expiry?.state === 'ENDED' ? expiredLabel(expiry.expiresOn) : row.electedBodyStatus);
+    }
+    return result;
+  }
+
+  /** Null when the config can't be read: the stored status is shown as before. */
+  private async electedBodyExpiryPolicy(yearId: string): Promise<RowExpiryPolicy | null> {
+    try {
+      const formJson = await this.formJsonService.findActiveByDesignYearAndFormId(yearId, EULB_FORM_ID);
+      return readRowExpiryPolicy(formJson.claimEligibility);
+    } catch {
+      return null;
+    }
   }
 
   /** Case-insensitive match on ULB name, census code or SB code. */

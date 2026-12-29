@@ -30,7 +30,7 @@ const mockUndoEligibility = {
 
 function q<T>(value: T) {
   const chain: Record<string, unknown> = {};
-  for (const m of ['lean', 'select', 'populate', 'sort', 'skip', 'limit']) {
+  for (const m of ['lean', 'select', 'populate', 'sort', 'collation', 'skip', 'limit']) {
     chain[m] = jest.fn().mockReturnValue(chain);
   }
   chain['exec'] = jest.fn().mockResolvedValue(value);
@@ -352,6 +352,36 @@ describe('DevolutionFormulaPmuReviewService', () => {
       await service.getRows(stateOid.toString(), yearOid.toString(), 1, { page: 2, limit: 10 }, pmuUser);
       expect(findChain['skip']).toHaveBeenCalledWith(10);
       expect(findChain['limit']).toHaveBeenCalledWith(10);
+    });
+
+    it('keeps the original row order when no sort is asked for', async () => {
+      const findChain = q([]);
+      rowModel['find'] = jest.fn().mockReturnValue(findChain);
+      await service.getRows(stateOid.toString(), yearOid.toString(), 1, {}, pmuUser);
+      expect(findChain['sort']).toHaveBeenCalledWith({ rowNumber: 1 });
+    });
+
+    it('sorts by the requested column, breaking ties on row number, A-Z whatever the case', async () => {
+      const findChain = q([]);
+      rowModel['find'] = jest.fn().mockReturnValue(findChain);
+      await service.getRows(
+        stateOid.toString(),
+        yearOid.toString(),
+        1,
+        { sortBy: 'totalGrantAllocation', sortDir: 'desc' },
+        pmuUser,
+      );
+      expect(findChain['sort']).toHaveBeenCalledWith({ totalGrantAllocation: -1, rowNumber: 1 });
+      expect(findChain['collation']).toHaveBeenCalledWith({ locale: 'en', numericOrdering: true });
+    });
+
+    it('searches ULB name and census code, with regex characters taken literally, in the total too', async () => {
+      await service.getRows(stateOid.toString(), yearOid.toString(), 1, { search: 'Nagar (W' }, pmuUser);
+      const filter = (rowModel['find'].mock.calls[0] as unknown[])[0] as { $or: { ulbName: RegExp }[] };
+      expect(filter.$or).toHaveLength(2);
+      expect(filter.$or[0].ulbName.source).toBe('Nagar \\(W');
+      expect(filter.$or[0].ulbName.flags).toBe('i');
+      expect(rowModel['countDocuments']).toHaveBeenCalledWith(filter);
     });
   });
 

@@ -2,6 +2,7 @@ import { FORM_STATUS } from 'src/common/constants/form-status.constants';
 import type { FieldConfig } from 'src/module/xvi-fc/common/types/field-config.type';
 import { formatRupeesInLakh } from 'src/module/xvi-fc/common/utils/xvi-fc-amount-format.util';
 import { CLAIM_LETTER_GTC_LAST_CLAIM_KEYS } from '../constants/claim-letter.constants';
+import { expiredLabel } from 'src/module/xvi-fc/common/utils/row-expiry.util';
 import type { ClaimLetterCriterionDetail } from '../services/eligibility/claim-letter-eligibility.service';
 import type { ClaimLetterColumn, ClaimLetterParagraph, ClaimLetterRun } from '../types/claim-letter-document.types';
 
@@ -175,7 +176,8 @@ export function discretionaryExemptionText(status: number | undefined): string |
  * 1. Discretionary exemption: "Exemption requested" under MoHUA review, "Exempted" once approved
  *    (14th FC: amount + " (Exemption requested)" or " (Exempted)").
  * 2. 14th FC: unspent amount in lakh if above 0, else "Nil".
- * 3. Row-level criterion with a row: the value as entered, + " (pending review)" if not accepted.
+ * 3. Row-level criterion with a row: the value as entered, + " (pending review)" if not accepted, or
+ *    "Expired (20 Dec 2026)" when its term (`rowExpiry`) has ended.
  * 4. Row-level criterion without a row: "Auto Exempted" when exempt, else "Not submitted".
  * 5. Others: ELIGIBLE "Yes", EXEMPTED "Auto Exempted", INELIGIBLE "No".
  * In 4 and 5 only an automatic new-ULB exemption can still be EXEMPTED; requests are answered in 1.
@@ -193,7 +195,9 @@ export function buildAnnexureCell(criterion: ClaimLetterCriterionDetail, ulbId: 
     const evidence = criterion.rowEvidence.get(ulbId);
     if (evidence?.rowDocumentId && evidence.rowValue !== null) {
       const value = String(evidence.rowValue);
-      return evidence.rowAccepted === false ? `${value} (pending review)` : value;
+      if (evidence.rowAccepted === false) return `${value} (pending review)`;
+      if (evidence.expiry?.state === 'ENDED') return expiredLabel(evidence.expiry.expiresOn);
+      return value;
     }
     return bucket === 'EXEMPTED' ? AUTO_EXEMPTED : 'Not submitted';
   }

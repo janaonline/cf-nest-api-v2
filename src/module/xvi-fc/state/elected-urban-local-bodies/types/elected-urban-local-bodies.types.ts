@@ -174,6 +174,8 @@ export interface EulbPostSubmissionUpdateRowsData {
   eligibleRule: {
     allowedFormStatuses: number[];
     today: string;
+    /** A Constituted row whose term ends before this day (YYYY-MM-DD) can be corrected. */
+    expiryBefore: string;
   };
   statusSummary: EulbStatusSummary;
 }

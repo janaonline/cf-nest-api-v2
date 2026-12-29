@@ -37,8 +37,9 @@ can read it (`assertViewScope`), the same as the other claim letter reads.
   `autoFormIds`. A form the State's live request covers is not automatic, so the two cards never claim the same form.
 - **Cache:** the condition check runs over the whole State (filters, counts and totals need every row) with the fresh
   `resolveUlbLevelEligibility`, because cell text needs `perCriterion`. It is cached 15 minutes in Redis
-  (`mohuaUlbEligibility:v6:<env>:<state>:<year>:<inst>`, ids lower-cased; bump the version when the cached row shape
-  or cell text changes, as v6 did for `autoFormIds`). The key, its env part and the clear live only in
+  (`mohuaUlbEligibility:v7:<env>:<state>:<year>:<inst>:<IST day>`, ids lower-cased; bump the version when the cached
+  row shape or cell text changes, as v6 did for `autoFormIds` and v7 for the Elected Body term flags; the day is there
+  because a term can end overnight, state/claim-letter ADR 0012). The key, its env part and the clear live only in
   `mohua-ulb-eligibility.cache.ts`. `refresh=true` rebuilds
   it, but only once the cached copy is over a minute old (`MOHUA_ULB_ELIGIBILITY_REFRESH_FLOOR_SECONDS`), so repeated
   clicks don't re-run the State. `asOn` is stamped when the build starts, so a copy is never newer than its data. Builds
@@ -67,6 +68,10 @@ can read it (`assertViewScope`), the same as the other claim letter reads.
 - **Entry points (UI):** embedded on the Overview and on the State page (MoHUA and PMU, the default of its ULB toggle),
   the State page's Claim Letters panel, the State's claim letters header, and the claim letter header (filtered to its
   `batchNumber` via `?batch=N`; a returned letter opens the whole State).
+- **Term flags:** each row carries `flags` and `details` per column. An Elected Body cell is `ENDED` (its text is
+  "Expired", a stable filter value, and it fails) or `FLAGGED` (ends within formjson 23 `rowExpiry.flagWithin`; the
+  hover text gives the date). Exempted and returned rows are never flagged, nor rows past SO approval (formjson 23
+  `rowExpiry.skipRowStatuses`, default 5 and 7).
 - Rows are sorted by bucket (eligible, exemption, ineligible), each A to Z, once per build.
 - **Column filters:** `name` and `code` match a part (`escapeRegex`); code is the one the page shows, the census code
   or else the SB code (`shownCode`). `cell` (`KEY:value`, repeatable) must equal that condition column's text; an
@@ -100,6 +105,21 @@ overwrites the entry, so the details service then reads the older one from the f
 Each row also carries `autoExemption` (TS-1605), as on the ULB Eligibility page: the forms are the ones the letter
 recorded (`eligibilitySources`), the gazette and date the ULB's current ones. `ulbStatus` ignores it: an automatic
 exemption has nothing for MoHUA to decide, so the ULB is returned and approved as any Eligible one.
+
+## SO letter table: term flags and the bulk mark
+
+- `GET letter/:id/ulbs` takes `expiryBefore` (default from formjson 23) and `flaggedOnly`, and returns `expiry`
+  (cutoff, `flaggedCount`, `flaggedUlbIds` across the whole letter) plus an `expiry` per ULB
+  (`MohuaClaimLetterExpiryService`: two reads, the batch's Elected Body sources then their rows by `$in`). A term
+  that ended after `submittedAt` is `afterSubmission`: the SO approve re-checks as of that day, so it doesn't block.
+  A letter at a `rowExpiry.skipRowStatuses` status (default 5 and 7: approved) gets `expiry: null` and no row flags,
+  with no reads; `flaggedOnly` then lists no ULB.
+- `PUT letter/:id/ulbs/decision` marks many ULBs RETURNED with one remark and picks, in one `bulkWrite`. Same
+  permission as the single mark. A ULB eligible via exemption, or already marked, is skipped and named (`skipped`),
+  so the SO decides it one by one. The UI sends `flaggedUlbIds` with `rowFormIds: [23]`.
+- Both marks run in a transaction that first pins the letter at 15 (`withLetterUnderSoReview`), and approve and
+  return re-read the marks inside theirs, so a mark can't land on a letter that was just decided (state/claim-letter
+  ADR 0012).
 
 ## Known gaps
 

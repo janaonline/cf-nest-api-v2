@@ -3,10 +3,7 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import type { AuthUser } from 'src/module/auth/auth-user.interface';
 import { FORM_STATUS, FormHistoryAction, getFormStatusLabel } from 'src/common/constants/form-status.constants';
-import {
-  assertCanPmuMutateForm,
-  canPmuViewForm,
-} from 'src/module/xvi-fc/common/utils/xvi-fc-form-status-access.util';
+import { assertCanPmuMutateForm, canPmuViewForm } from 'src/module/xvi-fc/common/utils/xvi-fc-form-status-access.util';
 import {
   assertPmuOrMohuaViewerAccess,
   assertPmuReviewerAccess,
@@ -143,7 +140,10 @@ export class ElectedUrbanLocalBodiesPmuReviewService {
     const { actors, stateName } = this.xvifcFormActorsService.buildActorsAndStateName(doc);
     const rowSummary = await this.domainService.getRowSummary(doc._id, doc.activeDatasetVersion ?? 0);
     const permissions = buildPmuReviewerFormPermissions(user, currentFormStatus, { includeRowReview: true });
-    permissions.canUndo = await this.undoEligibility.canUndo(user, currentFormStatus, stateOid, yearOid, { type: 'ELECTED_BODY', id: doc._id });
+    permissions.canUndo = await this.undoEligibility.canUndo(user, currentFormStatus, stateOid, yearOid, {
+      type: 'ELECTED_BODY',
+      id: doc._id,
+    });
 
     const fields = await this.eulbFormJsonConfig.loadFields(yearId);
     const mainFormFields = getFieldsByType(fields, 'EULB_MAIN_FORM_FIELDS');
@@ -152,13 +152,14 @@ export class ElectedUrbanLocalBodiesPmuReviewService {
     }
 
     // Always computed here (unlike the State page, which waits for MoHUA review): PMU reviews from 13.
+    const electedBodyStatusOptions = deriveElectedBodyStatuses(getFieldsByType(fields, 'EULB_ROW_EDIT_FIELDS'));
     const statusSummary = await computeEulbStatusSummary(
       this.rowModel,
       doc._id as Types.ObjectId,
       stateId,
       yearId,
       doc.activeDatasetVersion ?? 0,
-      deriveElectedBodyStatuses(getFieldsByType(fields, 'EULB_ROW_EDIT_FIELDS')),
+      electedBodyStatusOptions,
     );
 
     const savedData: Record<string, unknown> = {};
@@ -183,6 +184,7 @@ export class ElectedUrbanLocalBodiesPmuReviewService {
       questions,
       rowSummary,
       statusSummary,
+      electedBodyStatusOptions,
       permissions,
       actors,
       validationStatus: doc.validationStatus ?? 'NOT_VALIDATED',

@@ -86,6 +86,7 @@ export class ClaimLetterUlbOptionsService {
         ineligibleReasonCode,
         ineligibleReasonDetail,
         exemptionNotes: ulbLevelEligibility.perUlbExemptionNotes.get(ulb.ulbId) ?? [],
+        expiryNotes: ulbLevelEligibility.perUlbExpiryNotes.get(ulb.ulbId) ?? [],
         claimedInBatch,
       };
     });

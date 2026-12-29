@@ -1327,5 +1327,153 @@ describe('ClaimEligibilityEvaluatorService', () => {
         expect(result.discretionaryExemptionStatusByUlbId).toEqual(new Map());
       });
     });
+
+    describe('rowExpiry (term expiry)', () => {
+      const asOf = new Date('2026-12-22T06:00:00.000Z');
+      const day = (iso: string) => new Date(`${iso}T00:00:00.000Z`);
+      function expiryConfig(excludeEnded: boolean): ClaimEligibilityConfig {
+        return {
+          ...electedBodyRowConfig,
+          evaluator: {
+            type: 'ROW_STATUS_AND_FIELDS',
+            config: {
+              ...(electedBodyRowConfig.evaluator.config as Record<string, unknown>),
+              rowEligibleValues: ['Constituted', '6th Schedule'],
+              rowExpiry: {
+                dateField: 'dateOfExpiry',
+                appliesToValues: ['Constituted'],
+                excludeEnded,
+                flagWithin: '1w',
+              },
+            },
+          },
+        };
+      }
+
+      async function run(excludeEnded: boolean, rows: Record<string, unknown>[], ulbIds: string[]) {
+        mockCollection('xvifc_elected_ulb_forms', [{ activeDatasetVersion: 1 }]);
+        mockCollection('xvifc_elected_ulb_rows', rows);
+        const doc = sourceFormJson({ formId: 23, type: 'ELECTED_BODY', claimEligibility: expiryConfig(excludeEnded) });
+        return service.evaluateUlbBulk(doc, { stateId, designYearId, expectedUlbIds: ulbIds, asOf });
+      }
+
+      it('fails an ended term, keeps a flagged one eligible, and records both', async () => {
+        const ulbC = new Types.ObjectId().toString();
+        const { perUlb, rowEvidenceByUlbId } = await run(
+          true,
+          [
+            { ulbId: new Types.ObjectId(ulbA), electedBodyStatus: 'Constituted', dateOfExpiry: day('2026-12-20') },
+            { ulbId: new Types.ObjectId(ulbB), electedBodyStatus: 'Constituted', dateOfExpiry: day('2026-12-26') },
+            { ulbId: new Types.ObjectId(ulbC), electedBodyStatus: 'Constituted', dateOfExpiry: day('2030-01-01') },
+          ],
+          [ulbA, ulbB, ulbC],
+        );
+
+        expect(perUlb.get(ulbA)).toBe('INELIGIBLE');
+        expect(perUlb.get(ulbB)).toBe('ELIGIBLE');
+        expect(perUlb.get(ulbC)).toBe('ELIGIBLE');
+        expect(rowEvidenceByUlbId.get(ulbA)?.expiry).toEqual({ state: 'ENDED', expiresOn: '2026-12-20', daysLeft: -2 });
+        expect(rowEvidenceByUlbId.get(ulbB)?.expiry).toEqual({
+          state: 'FLAGGED',
+          expiresOn: '2026-12-26',
+          daysLeft: 4,
+        });
+        expect(rowEvidenceByUlbId.get(ulbC)?.expiry?.state).toBe('OK');
+      });
+
+      it('keeps the end day itself eligible', async () => {
+        const { perUlb } = await run(
+          true,
+          [{ ulbId: new Types.ObjectId(ulbA), electedBodyStatus: 'Constituted', dateOfExpiry: day('2026-12-22') }],
+          [ulbA],
+        );
+        expect(perUlb.get(ulbA)).toBe('ELIGIBLE');
+      });
+
+      it('only flags when excludeEnded is off', async () => {
+        const { perUlb, rowEvidenceByUlbId } = await run(
+          false,
+          [{ ulbId: new Types.ObjectId(ulbA), electedBodyStatus: 'Constituted', dateOfExpiry: day('2026-12-20') }],
+          [ulbA],
+        );
+        expect(perUlb.get(ulbA)).toBe('ELIGIBLE');
+        expect(rowEvidenceByUlbId.get(ulbA)?.expiry?.state).toBe('ENDED');
+      });
+
+      it('never checks 6th Schedule rows', async () => {
+        const { perUlb, rowEvidenceByUlbId } = await run(
+          true,
+          [{ ulbId: new Types.ObjectId(ulbA), electedBodyStatus: '6th Schedule', dateOfExpiry: null }],
+          [ulbA],
+        );
+        expect(perUlb.get(ulbA)).toBe('ELIGIBLE');
+        expect(rowEvidenceByUlbId.get(ulbA)?.expiry).toBeUndefined();
+      });
+
+      it('projects the date field', async () => {
+        await run(true, [], [ulbA]);
+        const [, options] = byCollection['xvifc_elected_ulb_rows'].find.mock.calls[0] as [
+          unknown,
+          { projection: Record<string, 1> },
+        ];
+        expect(options.projection['dateOfExpiry']).toBe(1);
+      });
+
+      it('stops checking a row past SO approval even with no review gate (rowFormStatusField) configured', async () => {
+        const config = expiryConfig(true);
+        const evaluatorConfig = config.evaluator.config as Record<string, unknown>;
+        expect(evaluatorConfig['rowFormStatusField']).toBeUndefined();
+        evaluatorConfig['rowExpiry'] = { ...(evaluatorConfig['rowExpiry'] as object), skipRowStatuses: [5, 7] };
+        mockCollection('xvifc_elected_ulb_forms', [{ activeDatasetVersion: 1 }]);
+        mockCollection('xvifc_elected_ulb_rows', [
+          {
+            ulbId: new Types.ObjectId(ulbA),
+            electedBodyStatus: 'Constituted',
+            dateOfExpiry: day('2026-12-20'),
+            rowStatus: 5,
+          },
+          {
+            ulbId: new Types.ObjectId(ulbB),
+            electedBodyStatus: 'Constituted',
+            dateOfExpiry: day('2026-12-20'),
+            rowStatus: 13,
+          },
+        ]);
+        const doc = sourceFormJson({ formId: 23, type: 'ELECTED_BODY', claimEligibility: config });
+
+        const { perUlb } = await service.evaluateUlbBulk(doc, {
+          stateId,
+          designYearId,
+          expectedUlbIds: [ulbA, ulbB],
+          asOf,
+        });
+
+        expect(perUlb.get(ulbA)).toBe('ELIGIBLE');
+        expect(perUlb.get(ulbB)).toBe('INELIGIBLE');
+        const [, options] = byCollection['xvifc_elected_ulb_rows'].find.mock.calls[0] as [
+          unknown,
+          { projection: Record<string, 1> },
+        ];
+        expect(options.projection['rowStatus']).toBe(1);
+      });
+
+      it('leaves a source without rowExpiry unchanged', async () => {
+        mockCollection('xvifc_elected_ulb_forms', [{ activeDatasetVersion: 1 }]);
+        mockCollection('xvifc_elected_ulb_rows', [
+          { ulbId: new Types.ObjectId(ulbA), electedBodyStatus: 'Constituted', dateOfExpiry: day('2020-01-01') },
+        ]);
+        const doc = sourceFormJson({ formId: 23, type: 'ELECTED_BODY', claimEligibility: electedBodyRowConfig });
+
+        const { perUlb, rowEvidenceByUlbId } = await service.evaluateUlbBulk(doc, {
+          stateId,
+          designYearId,
+          expectedUlbIds: [ulbA],
+          asOf,
+        });
+
+        expect(perUlb.get(ulbA)).toBe('ELIGIBLE');
+        expect(rowEvidenceByUlbId?.get(ulbA)?.expiry).toBeUndefined();
+      });
+    });
   });
 });
