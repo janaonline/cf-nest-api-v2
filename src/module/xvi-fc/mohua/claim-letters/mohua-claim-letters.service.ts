@@ -430,6 +430,14 @@ export class MohuaClaimLettersService {
       session.startTransaction();
       // One State's submits and SO decisions run one at a time (ADR 0009).
       await this.undoEligibility.touchClaimUndoGuard(batch.state, batch.year, session);
+      // Again inside: a mark saved after the check above. One still in flight conflicts on the letter write below.
+      if (
+        await this.batchUlbModel
+          .exists({ claimLetter: claimLetterOid, 'soDecision.status': 'RETURNED' })
+          .session(session)
+      ) {
+        throw new ConflictException(MOHUA_CLAIM_LETTER_ULB_RETURNED_MESSAGE);
+      }
 
       const updated = await this.batchModel
         .findOneAndUpdate(
@@ -616,6 +624,7 @@ export class MohuaClaimLettersService {
       session.startTransaction();
       // One State's submits and SO decisions run one at a time (ADR 0009).
       await this.undoEligibility.touchClaimUndoGuard(batch.state, batch.year, session);
+      await this.assertMarksUnchanged(claimLetterOid, returnedUlbs, session);
 
       const updated = await this.batchModel
         .findOneAndUpdate(
@@ -959,9 +968,11 @@ export class MohuaClaimLettersService {
             decidedBy: new Types.ObjectId(user._id),
             decidedAt: new Date(),
           };
-    const updated = await this.batchUlbModel
-      .updateOne({ claimLetter: batch._id, ulbId: new Types.ObjectId(ulbId) }, { $set: { soDecision } })
-      .exec();
+    const updated = await this.withLetterUnderSoReview(batch._id, (session) =>
+      this.batchUlbModel
+        .updateOne({ claimLetter: batch._id, ulbId: new Types.ObjectId(ulbId) }, { $set: { soDecision } }, { session })
+        .exec(),
+    );
     if (!updated.matchedCount) throw new NotFoundException(`ULB ${ulbId} is not in claim letter ${claimLetterId}`);
 
     return soDecision && toSoDecision(soDecision);
@@ -1024,23 +1035,110 @@ export class MohuaClaimLettersService {
       decidedBy: new Types.ObjectId(user._id),
       decidedAt: new Date(),
     };
+    let marked = toMark;
     if (toMark.length) {
-      // Guarded per ULB, so a mark saved meanwhile is kept.
-      await this.batchUlbModel.bulkWrite(
-        toMark.map((ulbId) => ({
-          updateOne: {
-            filter: { claimLetter: batch._id, ulbId, 'soDecision.status': { $ne: 'RETURNED' } },
-            update: { $set: { soDecision } },
-          },
-        })),
-      );
+      marked = await this.withLetterUnderSoReview(batch._id, async (session) => {
+        // Guarded per ULB, so a mark saved meanwhile is kept.
+        const result = await this.batchUlbModel.bulkWrite(
+          toMark.map((ulbId) => ({
+            updateOne: {
+              filter: { claimLetter: batch._id, ulbId, 'soDecision.status': { $ne: 'RETURNED' } },
+              update: { $set: { soDecision } },
+            },
+          })),
+          { session },
+        );
+        if (result.matchedCount === toMark.length) return toMark;
+        // Some kept another reviewer's mark: report only the ULBs that carry this one.
+        const ours = await this.batchUlbModel
+          .find({
+            claimLetter: batch._id,
+            ulbId: { $in: toMark },
+            'soDecision.decidedAt': soDecision.decidedAt,
+            'soDecision.decidedBy': soDecision.decidedBy,
+          })
+          .select('ulbId')
+          .session(session)
+          .lean<{ ulbId: Types.ObjectId }[]>()
+          .exec();
+        return ours.map((child) => child.ulbId);
+      });
+      if (marked.length < toMark.length) {
+        const markedIds = new Set(marked.map(String));
+        const toMarkIds = new Set(toMark.map(String));
+        for (const child of children) {
+          if (toMarkIds.has(String(child.ulbId)) && !markedIds.has(String(child.ulbId))) {
+            skipped.push({
+              ulbId: String(child.ulbId),
+              name: child.ulbSnapshot.name,
+              reason: 'Marked for return by another reviewer meanwhile.',
+            });
+          }
+        }
+      }
     }
 
     return {
-      markedUlbIds: toMark.map(String),
+      markedUlbIds: marked.map(String),
       skipped,
-      soDecision: toMark.length ? toSoDecision(soDecision) : null,
+      soDecision: marked.length ? toSoDecision(soDecision) : null,
     };
+  }
+
+  /**
+   * Runs an SO mark in one transaction that first writes the letter, pinned under SO review. Approve and return write
+   * the same letter in theirs, so a mark can't land on a letter another reviewer has just decided: one of the two
+   * fails (409 busy) or sees the other.
+   */
+  private async withLetterUnderSoReview<T>(
+    claimLetter: Types.ObjectId,
+    write: (session: ClientSession) => Promise<T>,
+  ): Promise<T> {
+    const session = await this.connection.startSession();
+    try {
+      session.startTransaction();
+      const pinned = await this.batchModel
+        .updateOne(
+          { _id: claimLetter, currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_SO, isAbandoned: false },
+          { $set: { soMarksUpdatedAt: new Date() } },
+          { session, timestamps: false },
+        )
+        .exec();
+      if (!pinned.matchedCount) {
+        throw new ConflictException(
+          'This claim letter was decided meanwhile, so its ULBs can no longer be marked. Please reload.',
+        );
+      }
+      const result = await write(session);
+      await session.commitTransaction();
+      return result;
+    } catch (err) {
+      await abortIfActive(session);
+      throw toClaimLetterBusyConflict(err);
+    } finally {
+      await session.endSession();
+    }
+  }
+
+  /** The return acts on the marks read before its transaction: refused if one was added, cleared or redone since. */
+  private async assertMarksUnchanged(
+    claimLetter: Types.ObjectId,
+    readBefore: { ulbId: Types.ObjectId; soDecision: ClaimLetterSoDecision }[],
+    session: ClientSession,
+  ): Promise<void> {
+    const key = (ulbId: Types.ObjectId, decidedAt?: Date | null) => `${String(ulbId)}:${decidedAt?.getTime() ?? ''}`;
+    const now = await this.batchUlbModel
+      .find({ claimLetter, 'soDecision.status': 'RETURNED' })
+      .select('ulbId soDecision.decidedAt')
+      .session(session)
+      .lean<{ ulbId: Types.ObjectId; soDecision: { decidedAt?: Date | null } }[]>()
+      .exec();
+    const before = new Set(readBefore.map((child) => key(child.ulbId, child.soDecision.decidedAt)));
+    if (now.length !== before.size || now.some((child) => !before.has(key(child.ulbId, child.soDecision.decidedAt)))) {
+      throw new ConflictException(
+        'The ULBs marked for return changed while you were returning. Please reload and try again.',
+      );
+    }
   }
 
   /** One claim letter: its State-signed file and the headline numbers. */
@@ -1188,7 +1286,8 @@ export class MohuaClaimLettersService {
       filter.$or = [{ 'ulbSnapshot.name': pattern }, { 'ulbSnapshot.censusCode': pattern }];
     }
     const { expiry, byUlb: expiryByUlb } = await this.expiryService.describe(batch, query.expiryBefore);
-    if (query.flaggedOnly && expiry) filter.ulbId = { $in: expiry.flaggedUlbIds.map((id) => new Types.ObjectId(id)) };
+    // No expiry (a letter past SO approval) flags nothing, so "only flagged" is an empty list, not every ULB.
+    if (query.flaggedOnly) filter.ulbId = { $in: (expiry?.flaggedUlbIds ?? []).map((id) => new Types.ObjectId(id)) };
 
     const [total, rejection] = await Promise.all([
       this.batchUlbModel.countDocuments(filter),

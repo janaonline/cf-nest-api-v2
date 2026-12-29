@@ -516,7 +516,12 @@ export class ClaimEligibilityEvaluatorService {
     const expiryPolicy = readRowExpiryPolicy(config, (msg) =>
       this.logger.warn(`formJson ${String(sourceFormJson._id)}: ${msg}`),
     );
-    if (expiryPolicy) projection[expiryPolicy.dateField] = 1;
+    // `skipRowStatuses` needs the row's workflow status even when the review gate (`rowFormStatusField`) is off.
+    const workflowStatusField = rowMatch.rowFormStatusField ?? 'rowStatus';
+    if (expiryPolicy) {
+      projection[expiryPolicy.dateField] = 1;
+      projection[workflowStatusField] = 1;
+    }
     const expiryWindow = expiryPolicy ? resolveExpiryWindow(expiryPolicy, { asOf: ctx.asOf }) : null;
 
     const rows = await this.connection.collection(source.rowCollection).find(query, { projection }).toArray();
@@ -536,7 +541,7 @@ export class ClaimEligibilityEvaluatorService {
               resolveNestedField(row, expiryPolicy.dateField),
               expiryPolicy,
               expiryWindow,
-              formStatus,
+              resolveNestedField(row, workflowStatusField),
             )
           : undefined;
       valueByUlbId.set(String(ulbValue as Types.ObjectId), {

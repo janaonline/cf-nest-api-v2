@@ -201,6 +201,11 @@ export class ClaimLetterBatch {
   @Prop({ type: String, default: null })
   mohuaRemarks?: string | null;
 
+  // Written by every SO ULB mark, in its transaction, only so a concurrent approve or return on this letter conflicts
+  // with it (mohua/claim-letters). Not `revision`: a mark must not make the SO's own approve fail as "changed".
+  @Prop({ type: Date, default: null })
+  soMarksUpdatedAt?: Date | null;
+
   @Prop({ type: Boolean, default: false })
   dependencyInvalidated!: boolean;
 

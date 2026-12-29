@@ -8,7 +8,7 @@ import {
   MOHUA_ULB_ELIGIBILITY_MAX_LIMIT,
   type MohuaUlbEligibilityBucket,
 } from './mohua-claim-letters.constants';
-import { ISO_DAY_PATTERN } from 'src/module/xvi-fc/common/utils/row-expiry.util';
+import { IsIsoCalendarDay } from 'src/module/xvi-fc/common/dto/is-iso-calendar-day.validator';
 
 export class GetMohuaClaimLetterUlbsQueryDto {
   @IsOptional()
@@ -31,7 +31,7 @@ export class GetMohuaClaimLetterUlbsQueryDto {
 
   /** Flag Elected Body terms ending before this day (YYYY-MM-DD); defaults to today + formjson `rowExpiry.flagWithin`. */
   @IsOptional()
-  @Matches(ISO_DAY_PATTERN, { message: 'expiryBefore must be a date like 2026-12-29.' })
+  @IsIsoCalendarDay()
   expiryBefore?: string;
 
   /** Only the flagged ULBs. */

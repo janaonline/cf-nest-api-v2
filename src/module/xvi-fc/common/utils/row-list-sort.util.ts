@@ -8,7 +8,7 @@ export const ROW_LIST_COLLATION: CollationOptions = { locale: 'en', numericOrder
  * one order across pages instead of repeating or going missing. `sortBy` must already be allowlisted by the DTO.
  */
 export function buildRowListSort(sortBy?: string, sortDir?: 'asc' | 'desc'): Record<string, 1 | -1> {
-  if (!sortBy) return { rowNumber: 1 };
   const dir = sortDir === 'desc' ? -1 : 1;
-  return sortBy === 'rowNumber' ? { rowNumber: dir } : { [sortBy]: dir, rowNumber: 1 };
+  // No column means row number, in the direction asked (FC Unspent offers no "row number" column to pick).
+  return !sortBy || sortBy === 'rowNumber' ? { rowNumber: dir } : { [sortBy]: dir, rowNumber: 1 };
 }

@@ -295,13 +295,14 @@ export interface RowExpiryView {
   blocksEnded: boolean;
 }
 
-/** The window for a screen: today (IST), the default cutoff, and the one picked ("YYYY-MM-DD", ignored when unreadable). */
+/** The window for a screen: today (IST), the default cutoff, and the one picked ("YYYY-MM-DD", ignored when unreadable;
+ *  raised to today when earlier, see `pickedCutoffDay`). */
 export function resolveScreenExpiryWindow(
   policy: RowExpiryPolicy | null,
   picked?: string | null,
 ): { window: RowExpiryWindow; view: RowExpiryView } {
   const byDefault = resolveExpiryWindow(policy);
-  const pickedDay = picked ? toCalendarDay(picked) : null;
+  const pickedDay = picked ? pickedCutoffDay(picked, byDefault.today) : null;
   const window = { today: byDefault.today, cutoff: pickedDay ?? byDefault.cutoff };
   return {
     window,
@@ -321,5 +322,17 @@ export function flaggedExpiry(classification: RowExpiryClassification): RowExpir
   return classification.state === 'ENDED' || classification.state === 'FLAGGED' ? classification : null;
 }
 
-/** A picked cutoff as it arrives in a query or body. */
-export const ISO_DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+/** "YYYY-MM-DD" as that day, or null when it is not a real calendar day (2027-02-30, 2026-99-99). */
+export function parseIsoCalendarDay(text: string): Date | null {
+  if (!ISO_DAY.test(text)) return null;
+  const day = new Date(`${text}T00:00:00.000Z`);
+  return !Number.isNaN(day.getTime()) && toIsoDay(day) === text ? day : null;
+}
+
+/** A picked cutoff, raised to today when earlier: a term that has already ended is always flagged, so a past cutoff
+ *  would hide rows the screen still marks. Null when `picked` is not a real day. */
+export function pickedCutoffDay(picked: string, today: Date): Date | null {
+  const day = parseIsoCalendarDay(picked.trim());
+  if (!day) return null;
+  return day < today ? today : day;
+}

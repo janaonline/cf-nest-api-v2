@@ -48,7 +48,9 @@ touching the same collections is the established xvi-fc pattern (mirrors
   and `1w`. A row at a `rowExpiry.skipRowStatuses` status (default 5 and 7: the SO approved its letter) is never
   flagged or counted.
 - "Return N rows" is a bulk reject with `selectAllMatching.expiryBefore`: the filter is rebuilt on the
-  server, so it acts on the pending flagged rows whatever page or search the screen shows. PMU then
+  server, so it acts on the pending flagged rows whatever page or search the screen shows. A cutoff
+  before today counts from today, and one that is not a real day is a 400 (never dropped, which would
+  reach every pending row; state/claim-letter ADR 0012). PMU then
   approves the others (`selectAllMatching: {}`), and the form settles to 14 with the existing email.
   Whole-form approve stays refused while any row is 14.
 - Expiry never writes to a row: the flag is computed on every read.

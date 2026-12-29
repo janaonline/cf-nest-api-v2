@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { FilterQuery, Model, PipelineStage, Types } from 'mongoose';
 import type { AuthUser } from 'src/module/auth/auth-user.interface';
@@ -39,8 +39,9 @@ import {
   buildExpiryBeforeFilter,
   classifyRowExpiry,
   flaggedExpiry,
+  istDay,
+  pickedCutoffDay,
   resolveScreenExpiryWindow,
-  toCalendarDay,
   type RowExpiryPolicy,
 } from 'src/module/xvi-fc/common/utils/row-expiry.util';
 import type {
@@ -398,8 +399,10 @@ export class ElectedUrbanLocalBodiesPmuRowsService {
   ): Promise<Record<string, unknown>[]> {
     const conditions: Record<string, unknown>[] = [];
     if (selection.electedBodyStatus) conditions.push({ electedBodyStatus: selection.electedBodyStatus });
-    const before = selection.expiryBefore ? toCalendarDay(selection.expiryBefore) : null;
-    if (before) {
+    if (selection.expiryBefore) {
+      // Refused rather than dropped: without the condition a bulk action would reach every pending row.
+      const before = pickedCutoffDay(selection.expiryBefore, istDay());
+      if (!before) throw new BadRequestException('expiryBefore must be a date like 2026-12-29.');
       const policy: RowExpiryPolicy | null = await this.eulbFormJsonConfig.loadExpiryPolicy(yearId);
       conditions.push(buildExpiryBeforeFilter(policy ?? EULB_DEFAULT_TERM, 'electedBodyStatus', before));
     }
