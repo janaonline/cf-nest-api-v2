@@ -138,6 +138,7 @@ const MOHUA_MATRIX: PermissionMatrixRow[] = buildPermissionMatrix(XVIFC_MOHUA_PE
   { label: 'Approve / Reject submissions', permissionKey: Permission.APPROVE_STATE_SUBMISSIONS },
   { label: 'Issue Office Memorandum (OM)', permissionKey: Permission.ISSUE_OFFICE_MEMORANDUM },
   { label: 'Final submit to DoE', permissionKey: Permission.FINAL_SUBMIT_TO_DOE },
+  { label: 'Write announcements', permissionKey: Permission.WRITE_ANNOUNCEMENTS },
   { label: 'Manage team', permissionKey: Permission.MANAGE_USERS },
 ]);
 

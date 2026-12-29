@@ -16,6 +16,19 @@ const DECIDE_PERMISSIONS = [
 ];
 
 describe('XVI-FC permission tables', () => {
+  describe('MoHUA', () => {
+    it('lets only the viewer write announcements, and gives it no review action with that', () => {
+      const viewer = getEffectivePermissions({ role: UserRole.MoHUA, xviFcSubrole: 'viewer' });
+      expect(viewer).toContain(Permission.WRITE_ANNOUNCEMENTS);
+      for (const decide of DECIDE_PERMISSIONS) expect(viewer).not.toContain(decide);
+      for (const sub of ['admin', 'reviewer']) {
+        expect(getEffectivePermissions({ role: UserRole.MoHUA, xviFcSubrole: sub })).not.toContain(
+          Permission.WRITE_ANNOUNCEMENTS,
+        );
+      }
+    });
+  });
+
   describe('DoE (read-only copy of the MoHUA dashboard)', () => {
     it.each(['admin', 'reviewer', 'viewer'])('%s holds no approve, review-and-decide or write permission', (sub) => {
       const perms = getEffectivePermissions({ role: UserRole.DOE, xviFcSubrole: sub });

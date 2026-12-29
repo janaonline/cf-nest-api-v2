@@ -1,6 +1,7 @@
 // s3.service.ts
 import {
   CopyObjectCommand,
+  DeleteObjectCommand,
   GetObjectCommand,
   GetObjectCommandOutput,
   HeadObjectCommand,
@@ -93,6 +94,11 @@ export class S3Service {
       }),
     );
     return Key;
+  }
+
+  /** Deletes one object from the main bucket (no error if it is already gone). */
+  async deleteObject(Key: string): Promise<void> {
+    await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key }));
   }
 
   // Permanent public upload

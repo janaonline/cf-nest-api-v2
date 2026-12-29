@@ -14,6 +14,7 @@ import { NodeMailerModule } from './core/node-mailer/node-mailer.module';
 import { RedisModule } from './core/services/redis/redis.module';
 import { LoggerMiddleware } from './middleware/logger-middleware';
 import { AuthModule } from './module/auth/auth.module';
+import { AnnouncementsModule } from './module/announcements/announcements.module';
 import { DataCollectionModule } from './module/data-collection/data-collection.module';
 import { UsersModule } from './module/users/users.module';
 import { AfsDigitizationModule } from './admin/afs-digitization/afs-digitization.module';
@@ -125,6 +126,7 @@ function getQueryCaller(): string {
     FormJsonModule,
     FormJsonConfigModule,
     CommunicationModule,
+    AnnouncementsModule,
     NotificationsModule,
     UlbModule,
     StateModule,

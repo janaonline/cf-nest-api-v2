@@ -75,7 +75,13 @@ export const XVIFC_MOHUA_PERMISSIONS: Record<XviFcSubrole, Permission[]> = {
   // A reviewer can do every review action the admin can; only team management stays with the admin.
   // Mirrored in the UI's core/auth/permission.map.ts.
   reviewer: [...MOHUA_REVIEW_PERMISSIONS],
-  viewer: [Permission.VIEW_STATUS_REPORTS, Permission.VIEW_DASHBOARDS, Permission.REVIEW_STATE_SUBMISSIONS_PMU],
+  // Announcements belong to the viewer alone: the admin and the reviewer cannot publish.
+  viewer: [
+    Permission.VIEW_STATUS_REPORTS,
+    Permission.VIEW_DASHBOARDS,
+    Permission.REVIEW_STATE_SUBMISSIONS_PMU,
+    Permission.WRITE_ANNOUNCEMENTS,
+  ],
 };
 
 // ─── XVI-FC PMU subrole permissions (PMU Review feature) ──────────────────────
