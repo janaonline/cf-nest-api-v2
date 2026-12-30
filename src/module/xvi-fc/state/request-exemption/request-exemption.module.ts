@@ -5,6 +5,7 @@ import { UlbEligibilityModule } from 'src/module/ulb-eligibility/ulb-eligibility
 import { XviFcCommonModule } from 'src/module/xvi-fc/common/xvi-fc-common.module';
 import { State, StateSchema } from 'src/schemas/state.schema';
 import { Ulb, UlbSchema } from 'src/schemas/ulb.schema';
+import { Year, YearSchema } from 'src/schemas/year.schema';
 import {
   XviFcEligibilityExemption,
   XviFcEligibilityExemptionSchema,
@@ -50,6 +51,7 @@ import { RequestExemptionFormJsonConfigService } from './services/form-json/requ
       { name: XviFcUnspentStateFormRow.name, schema: XviFcUnspentStateFormRowSchema },
       { name: State.name, schema: StateSchema },
       { name: Ulb.name, schema: UlbSchema },
+      { name: Year.name, schema: YearSchema },
     ]),
     XviFcCommonModule,
     FormJsonModule,

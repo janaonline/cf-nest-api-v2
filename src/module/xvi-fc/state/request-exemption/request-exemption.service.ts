@@ -13,13 +13,16 @@ import {
   ULB_EDITABLE_STATUS_IDS,
 } from 'src/module/xvi-fc/common/utils/xvi-fc-form-status-access.util';
 import { assertStateAccess, hasStateAccess } from 'src/module/xvi-fc/common/utils/xvi-fc-state-access.util';
+import { ExemptionResolverService } from 'src/module/xvi-fc/common/services/exemption-resolver.service';
 import { FileInfoNormalizerService } from 'src/module/xvi-fc/common/services/file-info-normalizer.service';
+import type { UlbAccessInput } from 'src/module/xvi-fc/common/services/year-access.service';
 import type { HydratedFieldConfig } from 'src/module/xvi-fc/common/types/field-config.type';
 import type { XviFcApiResponse, XviFcValidationErrorMap } from 'src/module/xvi-fc/common/response/xvi-fc-api-response';
 import { throwXviFcValidationError, xviFcSuccess } from 'src/module/xvi-fc/common/response/xvi-fc-response.util';
 import type { FileInfo } from 'src/schemas/common/file.schema';
 import { State, StateDocument } from 'src/schemas/state.schema';
 import { Ulb, UlbDocument } from 'src/schemas/ulb.schema';
+import { Year } from 'src/schemas/year.schema';
 import {
   REASON_FIELD_KEY_STATE,
   REASON_FIELD_KEY_ULB,
@@ -130,7 +133,14 @@ type UlbFilingContext = {
   existingByUlb: Map<string, ExistingDocLean>;
   /** Annual Accounts sections (30/31) and DUR / SLB / PFMS (36/32/33): the ULB's own form status. */
   formStatusByFormId: Map<number, Map<string, number>>;
-  electedBody: { eligibleValues: unknown[]; statusByUlb: Map<string, string> } | null;
+  /** Per reason, the ULBs already exempt from that form as new ULBs (Dynamic Year Access). */
+  automaticUlbsByFormId: Map<number, Set<string>>;
+  electedBody: {
+    eligibleValues: unknown[];
+    statusByUlb: Map<string, string>;
+    /** ULBs with a row on the active dataset, whatever its value or term. */
+    ulbsWithRow: Set<string>;
+  } | null;
   unspent: {
     rowField: string;
     eligibleValues: unknown[];
@@ -180,12 +190,15 @@ export class RequestExemptionService {
     private readonly bankAccountModel: Model<XviFcBankAccountDocument>,
     @InjectModel(XviFcUnspentStateFormRow.name)
     private readonly unspentRowModel: Model<XviFcUnspentStateFormRowDocument>,
+    @InjectModel(Year.name)
+    private readonly yearModel: Model<Year>,
     @InjectConnection()
     private readonly connection: Connection,
     private readonly fileInfoNormalizer: FileInfoNormalizerService,
     private readonly formJsonConfig: RequestExemptionFormJsonConfigService,
     private readonly formJsonService: FormJsonService,
     private readonly ulbEligibilityService: UlbEligibilityService,
+    private readonly exemptionResolver: ExemptionResolverService,
   ) {}
 
   /**
@@ -604,7 +617,7 @@ export class RequestExemptionService {
     const sectionFormIds = reasonForExemption.filter((formId) => formId in AFS_SECTION_TYPE_BY_FORM_ID);
     const ulbFormIds = reasonForExemption.filter((formId) => ULB_TARGET_FORM_IDS.includes(formId));
 
-    const [existingDocs, sectionDocs, ulbFormStatuses, electedBody, unspent] = await Promise.all([
+    const [existingDocs, sectionDocs, ulbFormStatuses, electedBody, unspent, automatic] = await Promise.all([
       this.model
         .find({ state, year, ulb: ulbIn }, { state: 1, year: 1, ulb: 1, data: 1, updatedAt: 1 })
         .lean<ExistingDocLean[]>()
@@ -625,6 +638,7 @@ export class RequestExemptionService {
       Promise.all(ulbFormIds.map((formId) => findUlbTargetFormStatuses(models, formId, ulbs, year))),
       reasonForExemption.includes(EULB_FORM_ID) ? this.loadElectedBodyStatuses(ulbs, state, year, yearId) : null,
       reasonForExemption.includes(FC_UNSPENT_FORM_ID) ? this.loadUnspentRows(ulbs, state, year, yearId) : null,
+      this.loadAutomaticExemptions(ulbs, year, reasonForExemption),
     ]);
 
     const formStatusByFormId = new Map<number, Map<string, number>>();
@@ -644,9 +658,36 @@ export class RequestExemptionService {
     return {
       existingByUlb: new Map(existingDocs.map((doc) => [String(doc.ulb), doc])),
       formStatusByFormId,
+      automaticUlbsByFormId: automatic,
       electedBody,
       unspent,
     };
+  }
+
+  /** Read from each ULB's own exemption list, since its exempt form record may not exist until someone opens the form. */
+  private async loadAutomaticExemptions(
+    ulbs: Types.ObjectId[],
+    yearId: Types.ObjectId,
+    reasonForExemption: number[],
+  ): Promise<Map<number, Set<string>>> {
+    const [year, ulbDocs] = await Promise.all([
+      this.yearModel.findById(yearId, { year: 1 }).lean<{ _id: Types.ObjectId; year: string }>().exec(),
+      this.ulbModel
+        .find({ _id: { $in: ulbs } }, { startYear: 1, yearAccess: 1 })
+        .lean<UlbAccessInput[]>()
+        .exec(),
+    ]);
+    if (!year) return new Map();
+
+    const resolved = await Promise.all(
+      reasonForExemption.map((formId) => this.exemptionResolver.resolveBulk(ulbDocs, year, formId)),
+    );
+    return new Map(
+      reasonForExemption.map((formId, i) => [
+        formId,
+        new Set([...resolved[i]].filter(([, r]) => r.exempted).map(([ulbId]) => ulbId)),
+      ]),
+    );
   }
 
   /** Elected Body (23): each ULB's value on the active dataset, and the values that already count as
@@ -691,6 +732,7 @@ export class RequestExemptionService {
     return {
       eligibleValues: rowMatch?.rowEligibleValues ?? [],
       statusByUlb: new Map(counted.map((row) => [String(row.ulbId), row.electedBodyStatus!])),
+      ulbsWithRow: new Set(rows.map((row) => String(row.ulbId))),
     };
   }
 
@@ -730,6 +772,24 @@ export class RequestExemptionService {
   ): void {
     const key = String(ulb);
     this.assertNoOpenRequest(context.existingByUlb.get(key) ?? null, ulb, reasonForExemption, reasonLabelById);
+
+    // The claim check's own rule: an automatic exemption counts only with no form record, or the exempt one. For
+    // Elected Body and FC Unspent the record is the ULB's row, so a ULB with a row is judged on it and may need the
+    // request.
+    const automatic = reasonForExemption.filter((formId) => {
+      if (!context.automaticUlbsByFormId.get(formId)?.has(key)) return false;
+      if (formId === EULB_FORM_ID) return !context.electedBody?.ulbsWithRow.has(key);
+      if (formId === FC_UNSPENT_FORM_ID) return !context.unspent?.rowByUlb.has(key);
+      const statusId = context.formStatusByFormId.get(formId)?.get(key);
+      return statusId === undefined || statusId === FORM_STATUS.EXEMPTED_ACKNOWLEDGED;
+    });
+    if (automatic.length > 0) {
+      const labels = automatic.map((formId) => reasonLabelById.get(formId) ?? `Reason #${formId}`).join(', ');
+      throw new ConflictException(
+        `This ULB is already exempt as a new ULB from: ${labels}. No request is needed. ` +
+          `Remove this reason and submit again.`,
+      );
+    }
 
     // No document at all = NOT_STARTED-equivalent = eligible; only a present, non-editable status blocks.
     const ineligible = reasonForExemption.flatMap((formId) => {
