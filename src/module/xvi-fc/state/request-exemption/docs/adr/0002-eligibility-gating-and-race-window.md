@@ -23,7 +23,8 @@ refuses a reason the ULB is automatically exempt from as a new ULB (`Ulb.yearAcc
 `ExemptionResolverService.resolveBulk`, never written). The exempt form record (status 12) alone is not
 enough to go by: it is created only when someone opens the form, so a request filed before that was accepted, and then
 hid the automatic exemption on the claim pages and could not be approved. As in the claim check, the automatic
-exemption counts only while the ULB has no record for that form, or the exempt one.
+exemption counts only while the ULB has no record for that form, or the exempt one. For Elected Body the record is the
+ULB's row in the active dataset: a ULB with a row is judged on it, so a "Not Constituted" one can still be requested.
 
 **Each target form's check is shaped differently, because "real progress" means something different per
 form:**
