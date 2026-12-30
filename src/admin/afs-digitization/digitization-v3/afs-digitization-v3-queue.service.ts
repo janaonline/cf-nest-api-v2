@@ -81,7 +81,8 @@ export interface AfsDigitizationJobLog {
 }
 
 /** FastAPI job ids are uuid4 hex. Checked before the id is put into a URL. */
-const AFS_DIGITIZATION_JOB_ID = /^[0-9a-f]{32}$/i;
+// 32-hex ids from the new flow, or req-YYYYMMDD-xxxxxx ids backfilled from the old flow
+const AFS_DIGITIZATION_JOB_ID = /^(?:[0-9a-f]{32}|req-\d{8}-[0-9a-f]{6})$/i;
 
 interface FastApiJobResult {
   status: string;
