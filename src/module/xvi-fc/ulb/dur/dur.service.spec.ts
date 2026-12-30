@@ -4,6 +4,7 @@ import { FORM_STATUS } from 'src/common/constants/form-status.constants';
 import { Scope } from 'src/module/auth/enum/roles-xvi-fc.enum';
 import type { AuthUser } from 'src/module/auth/auth-user.interface';
 import { DUR_FORM_ID } from './constants/dur-form.constants';
+import { ULB_EDITABLE_STATUS_IDS } from 'src/module/xvi-fc/common/utils/xvi-fc-form-status-access.util';
 
 /** Mimics a Mongoose query chain — `.select()`/`.lean()` are no-ops, `.exec()` resolves the value. */
 function mockQuery<T>(result: T) {
@@ -289,6 +290,7 @@ describe('DurService', () => {
           expect(mockDurModel.updateOne).toHaveBeenCalledWith(
             {
               _id: durId,
+              currentFormStatus: { $in: ULB_EDITABLE_STATUS_IDS },
               'stateDecision.decidedAt': dur.stateDecision?.decidedAt,
               'mohuaDecision.decidedAt': dur.mohuaDecision?.decidedAt ?? null,
               documents: {
@@ -309,6 +311,23 @@ describe('DurService', () => {
         });
 
         const result = upload(returnedDur(FORM_STATUS.RETURNED_BY_STATE, HOUR, 2));
+
+        await expect(result).rejects.toBeInstanceOf(ConflictException);
+        await expect(result).rejects.toThrow(/changed while your request was being processed/);
+        expect(mockUploadHistoryModel.create).not.toHaveBeenCalled();
+        expect(mockDurQueue.add).not.toHaveBeenCalled();
+      });
+
+      it('returns 409 and saves nothing when the DUR was submitted during the upload', async () => {
+        // As MongoDB would: the DUR is now under review, so a filter on the editable statuses matches nothing.
+        mockDurModel.updateOne.mockImplementation((filter: Record<string, unknown>) => {
+          const pinned = (filter.currentFormStatus as { $in?: number[] } | undefined)?.$in;
+          return Promise.resolve({
+            modifiedCount: pinned?.includes(FORM_STATUS.UNDER_REVIEW_BY_STATE) === false ? 0 : 1,
+          });
+        });
+
+        const result = upload(returnedDur(FORM_STATUS.RETURNED_BY_STATE, HOUR, 1));
 
         await expect(result).rejects.toBeInstanceOf(ConflictException);
         await expect(result).rejects.toThrow(/changed while your request was being processed/);
@@ -338,6 +357,7 @@ describe('DurService', () => {
       expect(mockDurModel.updateOne).toHaveBeenCalledWith(
         {
           _id: durId,
+          currentFormStatus: { $in: ULB_EDITABLE_STATUS_IDS },
           'stateDecision.decidedAt': null,
           'mohuaDecision.decidedAt': null,
           documents: { $elemMatch: { docId: 'tiedGrant', 'currentUpload.uploadId': null, processingStatus: null } },

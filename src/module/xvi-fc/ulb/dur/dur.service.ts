@@ -17,6 +17,7 @@ import {
   canStateReviewForm,
   canStateUndoFormApproval,
   canUlbEditForm,
+  ULB_EDITABLE_STATUS_IDS,
 } from 'src/module/xvi-fc/common/utils/xvi-fc-form-status-access.util';
 import { resolveStateScopeFilter } from 'src/module/xvi-fc/common/utils/xvi-fc-scope-filter.util';
 import { isNationalDashboardScope } from 'src/module/xvi-fc/common/utils/xvi-fc-scope.util';
@@ -389,6 +390,7 @@ export class DurService {
     const written = await this.durModel.updateOne(
       {
         _id: dur._id,
+        currentFormStatus: { $in: ULB_EDITABLE_STATUS_IDS },
         // A new return restarts the replacement count, so the count above only holds for these decisions.
         'stateDecision.decidedAt': dur.stateDecision?.decidedAt ?? null,
         'mohuaDecision.decidedAt': dur.mohuaDecision?.decidedAt ?? null,
