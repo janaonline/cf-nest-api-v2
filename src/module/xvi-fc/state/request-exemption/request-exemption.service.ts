@@ -491,9 +491,12 @@ export class RequestExemptionService {
     ]);
     const statusIdBySectionType = new Map(sectionDocs.map((doc) => [doc.sectionType, doc.form_status_id]));
 
-    // The claim check's own rule: an automatic exemption counts only with no form record, or the exempt one.
+    // The claim check's own rule: an automatic exemption counts only with no form record, or the exempt one. For
+    // Elected Body the record is the ULB's row, so a ULB with a row is judged on it and may need the request.
+    const hasRow = automaticFormIds.has(EULB_FORM_ID) && (await this.hasElectedBodyRow(ulb, stateId, yearId));
     const automatic = reasonForExemption.filter((formId) => {
       if (!automaticFormIds.has(formId)) return false;
+      if (formId === EULB_FORM_ID) return !hasRow;
       const statusId = statusIdBySectionType.get(AFS_SECTION_TYPE_BY_FORM_ID[formId]);
       return statusId === undefined || statusId === FORM_STATUS.EXEMPTED_ACKNOWLEDGED;
     });
@@ -551,6 +554,24 @@ export class RequestExemptionService {
       reasonForExemption.map((formId) => this.exemptionResolver.resolveBulk(ulbDocs, year, formId)),
     );
     return new Set(reasonForExemption.filter((_, i) => resolved[i].get(String(ulb))?.exempted));
+  }
+
+  /** Whether the ULB has a row in the State's active Elected Body dataset, whatever its value. */
+  private async hasElectedBodyRow(ulb: Types.ObjectId, stateId: string, yearId: string): Promise<boolean> {
+    const year = new Types.ObjectId(yearId);
+    const form = await this.electedBodyFormModel
+      .findOne({ state: new Types.ObjectId(stateId), year }, { activeDatasetVersion: 1 })
+      .lean<{ activeDatasetVersion: number }>()
+      .exec();
+    if (!form) return false;
+
+    const row = await this.electedBodyRowModel.exists({
+      ulbId: ulb,
+      year,
+      datasetVersion: form.activeDatasetVersion,
+      isActive: true,
+    });
+    return row !== null;
   }
 
   /**

@@ -154,7 +154,7 @@ describe('RequestExemptionService', () => {
   let annualAccountModel: { find: jest.Mock };
   let sfcStatusModel: { findOne: jest.Mock };
   let electedBodyFormModel: { findOne: jest.Mock };
-  let electedBodyRowModel: { findOne: jest.Mock };
+  let electedBodyRowModel: { findOne: jest.Mock; exists: jest.Mock };
   let fileInfoNormalizer: { normalizeInboundFileInfo: jest.Mock };
   let formJsonConfig: { loadFields: jest.Mock; loadReasonOptions: jest.Mock };
   let formJsonService: { findActiveByDesignYearAndFormId: jest.Mock };
@@ -204,6 +204,7 @@ describe('RequestExemptionService', () => {
     };
     electedBodyRowModel = {
       findOne: jest.fn().mockReturnValue(q(null)),
+      exists: jest.fn().mockResolvedValue(null),
     };
     fileInfoNormalizer = {
       normalizeInboundFileInfo: jest.fn().mockReturnValue({ file: null, errors: [] }),
@@ -839,6 +840,59 @@ describe('RequestExemptionService', () => {
         await service.finalSubmit(makeDto({ data: validStateData as never }), stateReviewer, '127.0.0.1', 'jest');
 
         expect(exemptionResolver.resolveBulk).not.toHaveBeenCalled();
+      });
+
+      describe('Elected Body, which has a row per ULB instead of a form record', () => {
+        const uploaded = (row: { electedBodyStatus?: string } | null) => {
+          electedBodyFormModel.findOne.mockReturnValue(q({ activeDatasetVersion: 2 }));
+          electedBodyRowModel.findOne.mockReturnValue(q(row));
+          electedBodyRowModel.exists.mockResolvedValue(row && { _id: new Types.ObjectId() });
+        };
+
+        it.each(['Not Constituted', undefined])(
+          'allows the request when the ULB has a row (status: %s), which the claim check judges instead',
+          async (electedBodyStatus) => {
+            automatic(23);
+            uploaded({ electedBodyStatus });
+            model.create.mockResolvedValue([{ _id: new Types.ObjectId() }]);
+
+            await expect(submit([23])).resolves.toBeDefined();
+            expect(electedBodyRowModel.exists).toHaveBeenCalledWith({
+              ulbId: ulbOid,
+              year: yearOid,
+              datasetVersion: 2,
+              isActive: true,
+            });
+          },
+        );
+
+        it.each([
+          ['nothing is uploaded yet', false],
+          ['the upload has no row for the ULB', true],
+        ])('refuses (409) the request when %s', async (_name, hasUpload) => {
+          automatic(23);
+          if (hasUpload) uploaded(null);
+
+          await expect(submit([23])).rejects.toThrow(
+            'This ULB is already exempt as a new ULB from: Election / ULB constitution status.',
+          );
+        });
+
+        it('says the ULB already meets the requirement when its row is Constituted', async () => {
+          automatic(23);
+          uploaded({ electedBodyStatus: 'Constituted' });
+
+          await expect(submit([23])).rejects.toThrow(`This ULB's Elected Body status is already "Constituted"`);
+        });
+
+        it('does not look for a row when Elected Body is not automatic for the ULB', async () => {
+          automatic(30);
+          model.create.mockResolvedValue([{ _id: new Types.ObjectId() }]);
+
+          await submit([23]);
+
+          expect(electedBodyRowModel.exists).not.toHaveBeenCalled();
+        });
       });
     });
 
