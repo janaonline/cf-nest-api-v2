@@ -17,7 +17,7 @@ can read it (`assertViewScope`), the same as the other claim letter reads.
   approved, read from each criterion's `discretionaryExemptions`; 12 for a new ULB's automatic one, read from the
   evidence's `exemptionKind`) is under **Exemption** only, the rest under Eligible or
   Ineligible. `counts.buckets` feeds the toggle; `counts.eligible` / `ineligible` stay the claimable figures the summary
-  prints. `exemptionStatus` filters within the bucket ("Auto" on the page is 12, added 2026-12-23).
+  prints. `exemptionStatus` filters within the bucket ("Newly Formed ULB" on the page is 12).
   A returned request counts only while that condition still fails (`liveExemptionStatus`, the same rule as the State
   claim letter's row note): it is tagged in its cell ("(exemption returned)"), which the letter never prints. Once the
   ULB's own data passes, the ULB is a plain Eligible row; the request stays 6 for good, as history.
@@ -31,14 +31,14 @@ can read it (`assertViewScope`), the same as the other claim letter reads.
   cell shows one ("Exemption requested", "Exempted", "(exemption returned)"); the page opens it on click. The cached row
   keeps only `requestFormIds`; the details are read live for the page's rows (`ExemptionRequestDetailsService`), since
   they carry signed links.
-- **Why a cell is "Auto Exempted":** `autoExemptCells` (one per column) marks the cells the page opens on click, and
+- **Why a cell is "Newly Formed ULB":** `autoExemptCells` (one per column) marks the cells the page opens on click, and
   `autoExemption` (one per row) carries the constitution date, gazette and exempted forms Portal Admin approved the new
   ULB with (`AutoExemptionDetailsService`, TS-1605). Also read live for the page's rows; the cached row keeps only
   `autoFormIds`. A form the State's live request covers is not automatic, so the two cards never claim the same form.
 - **Cache:** the condition check runs over the whole State (filters, counts and totals need every row) with the fresh
   `resolveUlbLevelEligibility`, because cell text needs `perCriterion`. It is cached 15 minutes in Redis
-  (`mohuaUlbEligibility:v6:<env>:<state>:<year>:<inst>`, ids lower-cased; bump the version when the cached row shape
-  or cell text changes, as v6 did for `autoFormIds`). The key, its env part and the clear live only in
+  (`mohuaUlbEligibility:v7:<env>:<state>:<year>:<inst>`, ids lower-cased; bump the version when the cached row shape
+  or cell text changes, as v7 did for "Newly Formed ULB"). The key, its env part and the clear live only in
   `mohua-ulb-eligibility.cache.ts`. `refresh=true` rebuilds
   it, but only once the cached copy is over a minute old (`MOHUA_ULB_ELIGIBILITY_REFRESH_FLOOR_SECONDS`), so repeated
   clicks don't re-run the State. `asOn` is stamped when the build starts, so a copy is never newer than its data. Builds

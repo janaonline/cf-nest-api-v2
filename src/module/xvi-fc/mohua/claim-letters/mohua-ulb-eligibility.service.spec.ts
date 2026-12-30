@@ -13,7 +13,7 @@ import type { MohuaUlbEligibilityBuild } from './mohua-claim-letters.types';
 
 const STATE = new Types.ObjectId().toString();
 const YEAR = new Types.ObjectId().toString();
-const CACHE_KEY = `mohuaUlbEligibility:v6:test:${STATE}:${YEAR}:1`;
+const CACHE_KEY = `mohuaUlbEligibility:v7:test:${STATE}:${YEAR}:1`;
 const LETTER_1 = new Types.ObjectId();
 const LETTER_3 = new Types.ObjectId();
 
@@ -582,12 +582,12 @@ describe('MohuaUlbEligibilityService', () => {
       eligibility.resolveUlbLevelEligibility.mockResolvedValue({ perCriterion: [audited, elected] });
     });
 
-    it('says "Auto Exempted" and lists each ULB in the Exemption bucket, claimable or not', async () => {
+    it('says "Newly Formed ULB" and lists each ULB in the Exemption bucket, claimable or not', async () => {
       const { items, counts } = await get();
       const rows = new Map(items.map((i) => [i.name, [i.cells[0], i.exemptionStatuses, i.eligible]]));
-      expect(rows.get('Agra (East)')).toEqual(['Auto Exempted', [AUTO], false]);
-      expect(rows.get('Etah')).toEqual(['Auto Exempted', [FORM_STATUS.UNDER_REVIEW_BY_MOHUA, AUTO], true]);
-      expect(rows.get('Mau')).toEqual(['Auto Exempted', [AUTO], true]);
+      expect(rows.get('Agra (East)')).toEqual(['Newly Formed ULB', [AUTO], false]);
+      expect(rows.get('Etah')).toEqual(['Newly Formed ULB', [FORM_STATUS.UNDER_REVIEW_BY_MOHUA, AUTO], true]);
+      expect(rows.get('Mau')).toEqual(['Newly Formed ULB', [AUTO], true]);
       expect(rows.get('Hapur')).toEqual(['Yes', [], false]);
       // Only Etah's Elected Body cell has a request behind it; an automatic exemption (or Mau's old one) has none.
       expect(exemptionRequests.resolve).toHaveBeenCalledWith(YEAR, [{ ulbId: U2, formId: 23 }]);
@@ -638,7 +638,7 @@ describe('MohuaUlbEligibilityService', () => {
     it.each([
       [{ eligibility: 'EXEMPTION', exemptionStatus: AUTO }, ['Agra (East)', 'Etah', 'Mau']],
       [{ eligibility: 'EXEMPTION', exemptionStatus: FORM_STATUS.UNDER_REVIEW_BY_MOHUA }, ['Etah']],
-      [{ cell: ['AUDITED:Auto Exempted'] }, ['Agra (East)', 'Etah', 'Mau']],
+      [{ cell: ['AUDITED:Newly Formed ULB'] }, ['Agra (East)', 'Etah', 'Mau']],
     ])('filters by %o', async (query, names) => {
       expect((await get(query as never)).items.map((i) => i.name)).toEqual(names);
     });
