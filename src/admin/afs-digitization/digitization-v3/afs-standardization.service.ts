@@ -11,7 +11,8 @@ import { Year, YearDocument } from 'src/schemas/year.schema';
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const FINANCIAL_YEAR = /^\d{4}-\d{2}$/;
-const FASTAPI_JOB_ID = /^[0-9a-f]{32}$/;
+// 32-hex ids from the new flow, or req-YYYYMMDD-xxxxxx ids backfilled from the old flow
+const FASTAPI_JOB_ID = /^(?:[0-9a-f]{32}|req-\d{8}-[0-9a-f]{6})$/;
 const STATEMENT_DOC_TYPES = [
   'BALANCE_SHEET',
   'BALANCE_SHEET_SCHEDULE',
