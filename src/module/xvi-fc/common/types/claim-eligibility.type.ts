@@ -71,6 +71,10 @@ export const CLAIM_EXEMPTION_KINDS = [
 ] as const;
 export type ClaimExemptionKind = (typeof CLAIM_EXEMPTION_KINDS)[number];
 
+/** Exempt as a new ULB (Dynamic Year Access), with no request for MoHUA to decide. */
+export const isAutomaticExemption = (kind: ClaimExemptionKind | null | undefined): boolean =>
+  kind === 'AUTO_NEW_ULB_STUB' || kind === 'AUTO_NEW_ULB_NO_DOCUMENT';
+
 export interface UlbEligibilityTally {
   eligible: number;
   ineligible: number;

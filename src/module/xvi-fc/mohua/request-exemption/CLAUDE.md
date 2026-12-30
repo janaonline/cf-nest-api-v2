@@ -10,6 +10,8 @@ bulk-row/eligibility machinery.
 
 - `request-exemption-mohua.service.ts` — all of the feature's logic: `approve`, `reject`, plus the
   private eligibility/access helpers. Read this file first.
+- `exemption-request-details.service.ts` — read-only: the ground, details and document link of the State's requests, for
+  the claim letter review and the ULB Eligibility page (`mohua/claim-letters`). Never cache its result (signed links).
 - `request-exemption-mohua.controller.ts` — 2 thin REST endpoints under
   `xvi-fc/mohua/request-exemption`, both guarded by `APPROVE_STATE_SUBMISSIONS`.
 - `request-exemption-mohua.module.ts` — wiring; registers this module's own 2 collections plus the

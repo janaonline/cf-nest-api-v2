@@ -461,7 +461,7 @@ export class ClaimLetterAssemblyService {
     const free = firstFreeBatchNumber(new Set(used.map((d) => d.batchNumber)), maxClaimLetters);
     if (free !== null) return free;
     // Reclaimable: a stale BUILDING row holding a slot would fail every retry the same way.
-    throw new ReclaimableConflictException(allLettersInUseMessage(maxClaimLetters));
+    throw new ReclaimableConflictException(allLettersInUseMessage());
   }
 
   /** The new letter's `resubmissionNumber`: returned letters that held this slot before. A discarded draft never

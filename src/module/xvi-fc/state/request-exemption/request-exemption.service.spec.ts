@@ -5,9 +5,11 @@ import { Types } from 'mongoose';
 import { FORM_STATUS } from 'src/common/constants/form-status.constants';
 import type { AuthUser } from 'src/module/auth/auth-user.interface';
 import { Scope, UserRole } from 'src/module/auth/enum/roles-xvi-fc.enum';
+import { ExemptionResolverService } from 'src/module/xvi-fc/common/services/exemption-resolver.service';
 import { FileInfoNormalizerService } from 'src/module/xvi-fc/common/services/file-info-normalizer.service';
 import { State } from 'src/schemas/state.schema';
 import { Ulb } from 'src/schemas/ulb.schema';
+import { Year } from 'src/schemas/year.schema';
 import {
   REASON_FIELD_KEY_STATE,
   REASON_FIELD_KEY_ULB,
@@ -152,11 +154,13 @@ describe('RequestExemptionService', () => {
   let annualAccountModel: { find: jest.Mock };
   let sfcStatusModel: { findOne: jest.Mock };
   let electedBodyFormModel: { findOne: jest.Mock };
-  let electedBodyRowModel: { findOne: jest.Mock };
+  let electedBodyRowModel: { findOne: jest.Mock; exists: jest.Mock };
   let fileInfoNormalizer: { normalizeInboundFileInfo: jest.Mock };
   let formJsonConfig: { loadFields: jest.Mock; loadReasonOptions: jest.Mock };
   let formJsonService: { findActiveByDesignYearAndFormId: jest.Mock };
   let ulbEligibilityService: { getEligibleUlbFilter: jest.Mock };
+  let yearModel: { findById: jest.Mock };
+  let exemptionResolver: { resolveBulk: jest.Mock };
   let connection: { startSession: jest.Mock };
   let session: ReturnType<typeof makeSession>;
 
@@ -200,6 +204,7 @@ describe('RequestExemptionService', () => {
     };
     electedBodyRowModel = {
       findOne: jest.fn().mockReturnValue(q(null)),
+      exists: jest.fn().mockResolvedValue(null),
     };
     fileInfoNormalizer = {
       normalizeInboundFileInfo: jest.fn().mockReturnValue({ file: null, errors: [] }),
@@ -224,6 +229,10 @@ describe('RequestExemptionService', () => {
         ),
     };
 
+    yearModel = { findById: jest.fn().mockReturnValue(q({ _id: yearOid, year: '2026-27' })) };
+    // No automatic exemption by default; the dedicated describe block below overrides this.
+    exemptionResolver = { resolveBulk: jest.fn().mockResolvedValue(new Map()) };
+
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         RequestExemptionService,
@@ -240,6 +249,8 @@ describe('RequestExemptionService', () => {
         { provide: RequestExemptionFormJsonConfigService, useValue: formJsonConfig },
         { provide: FormJsonService, useValue: formJsonService },
         { provide: UlbEligibilityService, useValue: ulbEligibilityService },
+        { provide: getModelToken(Year.name), useValue: yearModel },
+        { provide: ExemptionResolverService, useValue: exemptionResolver },
       ],
     }).compile();
 
@@ -763,6 +774,126 @@ describe('RequestExemptionService', () => {
       await service.finalSubmit(makeDto({ data: dataWithoutExemptionFor }), stateReviewer, '127.0.0.1', 'jest');
 
       expect(model.create).toHaveBeenCalledWith([expect.objectContaining({ ulb: ulbOid })], { session });
+    });
+
+    describe('forms a new ULB is already automatically exempt from', () => {
+      const submit = (reasonForExemption: number[]) =>
+        service.finalSubmit(
+          makeDto({ data: { ...validData, reasonForExemption } }),
+          stateReviewer,
+          '127.0.0.1',
+          'jest',
+        );
+      const automatic = (formId: number) =>
+        exemptionResolver.resolveBulk.mockImplementation((_ulbs: unknown, _year: unknown, id: number) =>
+          Promise.resolve(new Map(id === formId ? [[String(ulbOid), { exempted: true, source: 'AUTOMATIC' }]] : [])),
+        );
+      const audited = (statusId: number) =>
+        annualAccountModel.find.mockReturnValue(
+          findChain([{ ulb: ulbOid, sectionType: 'audited', form_status_id: statusId }]),
+        );
+
+      it.each([
+        ['before its exempt form record exists', null],
+        ['once its exempt form record exists', FORM_STATUS.EXEMPTED_ACKNOWLEDGED],
+      ])('refuses (409) the request %s', async (_name, statusId) => {
+        automatic(30);
+        if (statusId !== null) audited(statusId);
+
+        const error = await submit([30]).catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(ConflictException);
+        expect((error as ConflictException).message).toBe(
+          'This ULB is already exempt as a new ULB from: Audited Financial Statement. No request is needed. ' +
+            'Remove this reason and submit again.',
+        );
+        expect(connection.startSession).not.toHaveBeenCalled();
+      });
+
+      it('names only the automatic reason when another selected reason is not', async () => {
+        automatic(30);
+
+        const error = await submit([30, 31]).catch((e: unknown) => e);
+
+        expect((error as ConflictException).message).toContain('Audited Financial Statement');
+        expect((error as ConflictException).message).not.toContain('Provisional Financial Statement');
+      });
+
+      it('allows a reason that is not automatic for the ULB', async () => {
+        automatic(30);
+        model.create.mockResolvedValue([{ _id: new Types.ObjectId() }]);
+
+        await expect(submit([31])).resolves.toBeDefined();
+      });
+
+      it('allows the request when the ULB has its own data in progress, which the claim check judges instead', async () => {
+        automatic(30);
+        audited(FORM_STATUS.IN_PROGRESS);
+        model.create.mockResolvedValue([{ _id: new Types.ObjectId() }]);
+
+        await expect(submit([30])).resolves.toBeDefined();
+      });
+
+      it('is not checked for a whole-state request', async () => {
+        model.create.mockResolvedValue([{ _id: new Types.ObjectId() }]);
+
+        await service.finalSubmit(makeDto({ data: validStateData as never }), stateReviewer, '127.0.0.1', 'jest');
+
+        expect(exemptionResolver.resolveBulk).not.toHaveBeenCalled();
+      });
+
+      describe('Elected Body, which has a row per ULB instead of a form record', () => {
+        const uploaded = (row: { electedBodyStatus?: string } | null) => {
+          electedBodyFormModel.findOne.mockReturnValue(q({ activeDatasetVersion: 2 }));
+          electedBodyRowModel.findOne.mockReturnValue(q(row));
+          electedBodyRowModel.exists.mockResolvedValue(row && { _id: new Types.ObjectId() });
+        };
+
+        it.each(['Not Constituted', undefined])(
+          'allows the request when the ULB has a row (status: %s), which the claim check judges instead',
+          async (electedBodyStatus) => {
+            automatic(23);
+            uploaded({ electedBodyStatus });
+            model.create.mockResolvedValue([{ _id: new Types.ObjectId() }]);
+
+            await expect(submit([23])).resolves.toBeDefined();
+            expect(electedBodyRowModel.exists).toHaveBeenCalledWith({
+              ulbId: ulbOid,
+              year: yearOid,
+              datasetVersion: 2,
+              isActive: true,
+            });
+          },
+        );
+
+        it.each([
+          ['nothing is uploaded yet', false],
+          ['the upload has no row for the ULB', true],
+        ])('refuses (409) the request when %s', async (_name, hasUpload) => {
+          automatic(23);
+          if (hasUpload) uploaded(null);
+
+          await expect(submit([23])).rejects.toThrow(
+            'This ULB is already exempt as a new ULB from: Election / ULB constitution status.',
+          );
+        });
+
+        it('says the ULB already meets the requirement when its row is Constituted', async () => {
+          automatic(23);
+          uploaded({ electedBodyStatus: 'Constituted' });
+
+          await expect(submit([23])).rejects.toThrow(`This ULB's Elected Body status is already "Constituted"`);
+        });
+
+        it('does not look for a row when Elected Body is not automatic for the ULB', async () => {
+          automatic(30);
+          model.create.mockResolvedValue([{ _id: new Types.ObjectId() }]);
+
+          await submit([23]);
+
+          expect(electedBodyRowModel.exists).not.toHaveBeenCalled();
+        });
+      });
     });
 
     describe('whole-state branch (exemptionFor: STATE)', () => {

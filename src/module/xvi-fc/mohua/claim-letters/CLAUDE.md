@@ -13,21 +13,33 @@ can read it (`assertViewScope`), the same as the other claim letter reads.
   otherwise). A failed State condition is returned as `stateGate`, a banner, not as every ULB being ineligible. Being
   in a letter is the `batch` cell, not ineligibility. This differs from the State's ULB picker on purpose.
 - **Buckets:** the page's toggle splits the ULBs three ways that add up to the total (`rowBucket`): a ULB with any
-  discretionary exemption request (5 requested, 6 returned, 7 approved; `exemptionStatuses` on the row, read from each
-  criterion's `discretionaryExemptions`, no extra query) is under **Exemption** only, the rest under Eligible or
+  exemption (`exemptionStatuses` on the row, no extra query: a discretionary request at 5 requested, 6 returned or 7
+  approved, read from each criterion's `discretionaryExemptions`; 12 for a new ULB's automatic one, read from the
+  evidence's `exemptionKind`) is under **Exemption** only, the rest under Eligible or
   Ineligible. `counts.buckets` feeds the toggle; `counts.eligible` / `ineligible` stay the claimable figures the summary
-  prints. `exemptionStatus` filters within the bucket. Automatic new-ULB exemptions are not requests and stay out of it.
+  prints. `exemptionStatus` filters within the bucket ("Newly Formed ULB" on the page is 12).
   A returned request counts only while that condition still fails (`liveExemptionStatus`, the same rule as the State
   claim letter's row note): it is tagged in its cell ("(exemption returned)"), which the letter never prints. Once the
   ULB's own data passes, the ULB is a plain Eligible row; the request stays 6 for good, as history.
 - **Cells** come from `buildAnnexureCell` (the letter's text), except that a failed ULB-owned form shows its own status
-  ("Not Started", "In Progress", "Returned"...) instead of "No" (`buildLiveConditionCell`). The 14th FC unspent column
+  ("Not Started", "In Progress"...) instead of "No" (`buildLiveConditionCell`). Every return (4, 6, 14, 16:
+  `isReturnedStatus`) reads just "Returned", whoever sent it back, so a column filters on one value (program team,
+  2026-12-14); SLB at 4 is the Portal Admin's return, never the State's. The 14th FC unspent column
   comes back as Rupees in `amounts` (its cell holds only the exemption note) so the page shows it in its own units,
   and headers drop the "(₹ lakh)" the letter prints. The letter itself is unchanged.
+- **Request behind a cell:** `requests` (one per column, like `amounts`) carries the State's current request where the
+  cell shows one ("Exemption requested", "Exempted", "(exemption returned)"); the page opens it on click. The cached row
+  keeps only `requestFormIds`; the details are read live for the page's rows (`ExemptionRequestDetailsService`), since
+  they carry signed links.
+- **Why a cell is "Newly Formed ULB":** `autoExemptCells` (one per column) marks the cells the page opens on click, and
+  `autoExemption` (one per row) carries the constitution date, gazette and exempted forms Portal Admin approved the new
+  ULB with (`AutoExemptionDetailsService`, TS-1605). Also read live for the page's rows; the cached row keeps only
+  `autoFormIds`. A form the State's live request covers is not automatic, so the two cards never claim the same form.
 - **Cache:** the condition check runs over the whole State (filters, counts and totals need every row) with the fresh
   `resolveUlbLevelEligibility`, because cell text needs `perCriterion`. It is cached 15 minutes in Redis
-  (`mohuaUlbEligibility:v2:<env>:<state>:<year>:<inst>`, ids lower-cased; bump the version when the cached row shape
-  changes). The key, its env part and the clear live only in `mohua-ulb-eligibility.cache.ts`. `refresh=true` rebuilds
+  (`mohuaUlbEligibility:v7:<env>:<state>:<year>:<inst>`, ids lower-cased; bump the version when the cached row shape
+  or cell text changes, as v7 did for "Newly Formed ULB"). The key, its env part and the clear live only in
+  `mohua-ulb-eligibility.cache.ts`. `refresh=true` rebuilds
   it, but only once the cached copy is over a minute old (`MOHUA_ULB_ELIGIBILITY_REFRESH_FLOOR_SECONDS`), so repeated
   clicks don't re-run the State. `asOn` is stamped when the build starts, so a copy is never newer than its data. Builds
   made together in one process share one run. Redis is only a cache: a failed read or write is logged and the page is
@@ -51,11 +63,32 @@ can read it (`assertViewScope`), the same as the other claim letter reads.
   between the two reads, and only READY ones: a letter mid-build already holds locks but may yet be rolled back. A
   draft (2) is not
   `linkable`: MoHUA's letter pages list only `MOHUA_CLAIM_LETTERS_LISTED_STATUSES`.
-- **Entry points (UI):** the State page's Claim Letters panel, the State's claim letters header, and the claim letter
-  header (filtered to its `batchNumber` via `?batch=N`; a returned letter opens the whole State).
+- **Entry points (UI):** embedded on the Overview and on the State page (MoHUA and PMU, the default of its ULB toggle),
+  the State page's Claim Letters panel, the State's claim letters header, and the claim letter header (filtered to its
+  `batchNumber` via `?batch=N`; a returned letter opens the whole State).
 - Rows are sorted by bucket (eligible, exemption, ineligible), each A to Z, once per build.
-- Search (`escapeRegex`) matches the name and the code the page shows: the census code, or the SB code when there is
-  none. Search, filters and paging run in memory over the cached rows; counts are State-wide, before filters.
+- **Column filters:** `name` and `code` match a part (`escapeRegex`); code is the one the page shows, the census code
+  or else the SB code (`shownCode`). `cell` (`KEY:value`, repeatable) must equal that condition column's text; an
+  unknown or amount key is ignored. `search` and `condition` are still accepted for an older UI during a release; the
+  current UI sends neither.
+- **Sort:** `sortBy` (name, code, batch, tied, untied) runs after the filters and before paging, so every page follows
+  one order. It is stable, so ties keep the bucket order; an empty value goes last both ways.
+- Filters, sort and paging run in memory over the cached rows. `counts` (the tabs and the summary) is State-wide,
+  before filters.
+- **Dropdown choices count like Excel** (program team, 2026-12-14): `columnOptions` (each non-amount column's values)
+  and `batchOptions` count the rows that pass every other filter, the tab included, but not that dropdown's own, so
+  any choice returns rows and the picked one doesn't hide the rest. A dropdown with no filter of its own reuses the
+  filtered rows; only a filtered one re-runs the match (columns x rows, in memory).
+
+## The State's request in the claim letter review (TS-1619)
+
+`GET letter/:id/ulbs` adds `request` (ground, details, document link) to each of a ULB's `exemptions`, whatever MoHUA
+decided. It is the request as filed when the letter was submitted: a State can file again after a rejection, which
+overwrites the entry, so the details service then reads the older one from the form logs.
+
+Each row also carries `autoExemption` (TS-1605), as on the ULB Eligibility page: the forms are the ones the letter
+recorded (`eligibilitySources`), the gazette and date the ULB's current ones. `ulbStatus` ignores it: an automatic
+exemption has nothing for MoHUA to decide, so the ULB is returned and approved as any Eligible one.
 
 ## Known gaps
 
