@@ -159,9 +159,9 @@ describe('claim letter letter helpers', () => {
       expect(buildAnnexureCell(c, ulb, 0)).toBe('No');
     });
 
-    it('an automatic exemption with an old rejected request still prints Auto Exempted', () => {
+    it('an automatic exemption with an old rejected request still prints Newly Formed ULB', () => {
       const c = criterion({ buckets: new Map([[ulb, 'EXEMPTED']]), discretionaryExemptions: new Map([[ulb, 6]]) });
-      expect(buildAnnexureCell(c, ulb, 0)).toBe('Auto Exempted');
+      expect(buildAnnexureCell(c, ulb, 0)).toBe('Newly Formed ULB');
     });
 
     it('2. the 14th FC column prints the unspent amount (or Nil), with the exemption note', () => {
@@ -205,7 +205,7 @@ describe('claim letter letter helpers', () => {
       expect(buildAnnexureCell(eb, 'c', 0)).toBe('Constituted');
     });
 
-    it('4. a row-level criterion without a row prints Auto Exempted when exempt, else Not submitted', () => {
+    it('4. a row-level criterion without a row prints Newly Formed ULB when exempt, else Not submitted', () => {
       const eb = criterion({
         type: 'ELECTED_BODY',
         evaluationLevel: 'FORM_AND_ROW',
@@ -214,11 +214,11 @@ describe('claim letter letter helpers', () => {
           ['missing', 'INELIGIBLE'],
         ]),
       });
-      expect(buildAnnexureCell(eb, 'new', 0)).toBe('Auto Exempted');
+      expect(buildAnnexureCell(eb, 'new', 0)).toBe('Newly Formed ULB');
       expect(buildAnnexureCell(eb, 'missing', 0)).toBe('Not submitted');
     });
 
-    it('5. other criteria print Yes / No, and Auto Exempted for an automatic new-ULB exemption', () => {
+    it('5. other criteria print Yes / No, and Newly Formed ULB for an automatic new-ULB exemption', () => {
       const slb = criterion({
         buckets: new Map([
           ['ok', 'ELIGIBLE'],
@@ -228,7 +228,7 @@ describe('claim letter letter helpers', () => {
       });
       expect(['ok', 'auto', 'bad', 'unknown'].map((id) => buildAnnexureCell(slb, id, 0))).toEqual([
         'Yes',
-        'Auto Exempted',
+        'Newly Formed ULB',
         'No',
         'No',
       ]);
