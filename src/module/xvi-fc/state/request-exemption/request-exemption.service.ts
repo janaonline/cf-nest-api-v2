@@ -13,13 +13,16 @@ import {
   ULB_EDITABLE_STATUS_IDS,
 } from 'src/module/xvi-fc/common/utils/xvi-fc-form-status-access.util';
 import { assertStateAccess, hasStateAccess } from 'src/module/xvi-fc/common/utils/xvi-fc-state-access.util';
+import { ExemptionResolverService } from 'src/module/xvi-fc/common/services/exemption-resolver.service';
 import { FileInfoNormalizerService } from 'src/module/xvi-fc/common/services/file-info-normalizer.service';
+import type { UlbAccessInput } from 'src/module/xvi-fc/common/services/year-access.service';
 import type { HydratedFieldConfig } from 'src/module/xvi-fc/common/types/field-config.type';
 import type { XviFcApiResponse, XviFcValidationErrorMap } from 'src/module/xvi-fc/common/response/xvi-fc-api-response';
 import { throwXviFcValidationError, xviFcSuccess } from 'src/module/xvi-fc/common/response/xvi-fc-response.util';
 import type { FileInfo } from 'src/schemas/common/file.schema';
 import { State, StateDocument } from 'src/schemas/state.schema';
 import { Ulb, UlbDocument } from 'src/schemas/ulb.schema';
+import { Year } from 'src/schemas/year.schema';
 import {
   REASON_FIELD_KEY_STATE,
   REASON_FIELD_KEY_ULB,
@@ -97,6 +100,8 @@ type ExistingDocLean = {
   updatedAt: Date;
 };
 
+type SectionStatusLean = { sectionType: 'audited' | 'unaudited'; form_status_id: number };
+
 type ListRowLean = {
   _id: Types.ObjectId;
   ulb: Types.ObjectId | null;
@@ -123,12 +128,15 @@ export class RequestExemptionService {
     private readonly electedBodyFormModel: Model<EulbFormDocument>,
     @InjectModel(ElectedUrbanLocalBodiesRow.name)
     private readonly electedBodyRowModel: Model<EulbRowDocument>,
+    @InjectModel(Year.name)
+    private readonly yearModel: Model<Year>,
     @InjectConnection()
     private readonly connection: Connection,
     private readonly fileInfoNormalizer: FileInfoNormalizerService,
     private readonly formJsonConfig: RequestExemptionFormJsonConfigService,
     private readonly formJsonService: FormJsonService,
     private readonly ulbEligibilityService: UlbEligibilityService,
+    private readonly exemptionResolver: ExemptionResolverService,
   ) {}
 
   /**
@@ -468,17 +476,38 @@ export class RequestExemptionService {
     reasonLabelById: Map<number, string>,
   ): Promise<void> {
     const sectionFormIds = reasonForExemption.filter((formId) => formId in AFS_SECTION_TYPE_BY_FORM_ID);
-    if (sectionFormIds.length > 0) {
-      const sectionTypes = sectionFormIds.map((formId) => AFS_SECTION_TYPE_BY_FORM_ID[formId]);
-      const sectionDocs = await this.annualAccountModel
-        .find(
-          { ulb, design_year: new Types.ObjectId(yearId), sectionType: { $in: sectionTypes } },
-          { sectionType: 1, form_status_id: 1 },
-        )
-        .lean<{ sectionType: 'audited' | 'unaudited'; form_status_id: number }[]>()
-        .exec();
-      const statusIdBySectionType = new Map(sectionDocs.map((doc) => [doc.sectionType, doc.form_status_id]));
+    const sectionTypes = sectionFormIds.map((formId) => AFS_SECTION_TYPE_BY_FORM_ID[formId]);
+    const sectionQuery: Promise<SectionStatusLean[]> =
+      sectionFormIds.length > 0
+        ? this.annualAccountModel
+            .find(
+              { ulb, design_year: new Types.ObjectId(yearId), sectionType: { $in: sectionTypes } },
+              { sectionType: 1, form_status_id: 1 },
+            )
+            .lean<SectionStatusLean[]>()
+            .exec()
+        : Promise.resolve([]);
+    const [sectionDocs, automaticFormIds] = await Promise.all([
+      sectionQuery,
+      this.loadAutomaticFormIds(ulb, yearId, reasonForExemption),
+    ]);
+    const statusIdBySectionType = new Map(sectionDocs.map((doc) => [doc.sectionType, doc.form_status_id]));
 
+    // The claim check's own rule: an automatic exemption counts only with no form record, or the exempt one.
+    const automatic = reasonForExemption.filter((formId) => {
+      if (!automaticFormIds.has(formId)) return false;
+      const statusId = statusIdBySectionType.get(AFS_SECTION_TYPE_BY_FORM_ID[formId]);
+      return statusId === undefined || statusId === FORM_STATUS.EXEMPTED_ACKNOWLEDGED;
+    });
+    if (automatic.length > 0) {
+      const labels = automatic.map((formId) => reasonLabelById.get(formId) ?? `Reason #${formId}`).join(', ');
+      throw new ConflictException(
+        `This ULB is already exempt as a new ULB from: ${labels}. No request is needed. ` +
+          `Remove this reason and submit again.`,
+      );
+    }
+
+    if (sectionFormIds.length > 0) {
       const ineligible = sectionFormIds
         .map((formId) => ({ formId, statusId: statusIdBySectionType.get(AFS_SECTION_TYPE_BY_FORM_ID[formId]) }))
         // No document at all = NOT_STARTED-equivalent = eligible; only a present, non-editable
@@ -505,6 +534,28 @@ export class RequestExemptionService {
     if (reasonForExemption.includes(EULB_FORM_ID)) {
       await this.assertElectedBodyRowNotAlreadyEligible(ulb, stateId, yearId, reasonLabelById);
     }
+  }
+
+  /** The reasons this ULB is already exempt from as a new ULB. Read from the ULB's own exemption list, since its exempt
+   *  form record may not exist until someone opens the form. */
+  private async loadAutomaticFormIds(
+    ulb: Types.ObjectId,
+    yearId: string,
+    reasonForExemption: number[],
+  ): Promise<Set<number>> {
+    const [year, ulbDocs] = await Promise.all([
+      this.yearModel
+        .findById(new Types.ObjectId(yearId), { year: 1 })
+        .lean<{ _id: Types.ObjectId; year: string }>()
+        .exec(),
+      this.ulbModel.find({ _id: ulb }, { startYear: 1, yearAccess: 1 }).lean<UlbAccessInput[]>().exec(),
+    ]);
+    if (!year) return new Set();
+
+    const resolved = await Promise.all(
+      reasonForExemption.map((formId) => this.exemptionResolver.resolveBulk(ulbDocs, year, formId)),
+    );
+    return new Set(reasonForExemption.filter((_, i) => resolved[i].get(String(ulb))?.exempted));
   }
 
   /**

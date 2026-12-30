@@ -106,6 +106,8 @@ large enough for an `$unwind` aggregation to be worth the complexity.
   `rowExpiry`, state/claim-letter ADR 0012) counts as not eligible, so an exemption can be filed for it.
 - `XviFcAnnualAccount` (Audited/Provisional AFS section status) and `XviFcSfcStatus` (SFC Status) —
   drive the "real progress" checks in `assertTargetFormsEligible`/`assertTargetStateFormsEligible`.
+- `ExemptionResolverService.resolveBulk` (`common/services/`) with the ULB's `yearAccess` and the `Year` label —
+  refuses a reason a new ULB is automatically exempt from, even before its exempt form record exists.
 - `UlbEligibilityService` (`module/ulb-eligibility/`) — the state-scoped eligibility guard on the
   named `ulb` in `finalSubmit`. The ULB dropdown itself is meant to be sourced from the shared,
   eligibility-filtered `XviFcUlbOptionsService` (`common/xvi-fc-ulb-options.controller.ts`,
