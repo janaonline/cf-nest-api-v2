@@ -28,7 +28,7 @@ export interface ClaimLetterUlbOption {
   ineligibleReasonCode: string | null;
   /** Names the failing form(s); only for ULB_LEVEL_ELIGIBILITY_CRITERIA_NOT_MET, else null. */
   ineligibleReasonDetail: string | null;
-  /** Exemptions under MoHUA review or rejected (row badges). */
+  /** Exemptions under MoHUA review, rejected or automatic (row badges). */
   exemptionNotes: ClaimLetterExemptionNote[];
   /** Set when the ULB is locked in another batch (reason ALREADY_LOCKED_IN_ANOTHER_CLAIM). */
   claimedInBatch: ClaimLetterClaimedBatch | null;
@@ -47,7 +47,7 @@ export interface ClaimLetterUlbRow {
   /** The State-level gate, the same on every row; when false, every row is ineligible for a reason
    *  that removing ULBs cannot fix. */
   stateGatePassed: boolean;
-  /** Exemptions under MoHUA review or rejected (row badges). */
+  /** Exemptions under MoHUA review, rejected or automatic (row badges). */
   exemptionNotes: ClaimLetterExemptionNote[];
 }
 

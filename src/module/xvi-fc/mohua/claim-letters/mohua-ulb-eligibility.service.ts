@@ -14,6 +14,10 @@ import { Year } from 'src/schemas/year.schema';
 import { ClaimLetterBatch } from 'src/schemas/xvi-fc/state/claim-letter-batch.schema';
 import { ClaimLetterUlbLock } from 'src/schemas/xvi-fc/state/claim-letter-ulb-lock.schema';
 import {
+  ExemptionRequestDetailsService,
+  exemptionRequestKey,
+} from '../request-exemption/exemption-request-details.service';
+import {
   MOHUA_CLAIM_LETTERS_INSTALLMENT,
   MOHUA_CLAIM_LETTERS_LISTED_STATUSES,
   MOHUA_ULB_ELIGIBILITY_CACHE_TTL_SECONDS,
@@ -33,14 +37,22 @@ import type {
   MohuaUlbEligibilityBuild,
   MohuaUlbEligibilityBuildRow,
 } from './mohua-claim-letters.types';
+import { AutoExemptionDetailsService } from './auto-exemption-details.service';
 import {
+  autoFormId,
+  buildBatchOptions,
+  buildColumnOptions,
   buildLiveConditionCell,
   countBy,
   matchesUlbEligibilityQuery,
   noUlbHasStarted,
+  parseCellFilters,
+  requestFormId,
   rowBucket,
+  sortUlbEligibilityRows,
   ulbExemptionStatuses,
   type MohuaUlbEligibilityJoinedRow,
+  type UlbEligibilityMatchers,
 } from './mohua-ulb-eligibility.helpers';
 import {
   clearMohuaUlbEligibilityCache,
@@ -77,6 +89,8 @@ export class MohuaUlbEligibilityService {
     private readonly documentService: ClaimLetterDocumentService,
     private readonly redis: RedisService,
     config: ConfigService,
+    private readonly exemptionRequests: ExemptionRequestDetailsService,
+    private readonly autoExemptions: AutoExemptionDetailsService,
   ) {
     this.env = mohuaUlbEligibilityCacheEnv(config);
   }
@@ -99,9 +113,16 @@ export class MohuaUlbEligibilityService {
       row,
       batch: batchByUlbId.get(row.ulbId) ?? null,
     }));
-    const term = query.search?.trim();
-    const pattern = term ? new RegExp(escapeRegex(term), 'i') : null;
-    const filtered = joined.filter((r) => matchesUlbEligibilityQuery(r, query, pattern));
+    const contains = (text: string | undefined) => (text?.trim() ? new RegExp(escapeRegex(text.trim()), 'i') : null);
+    const match: UlbEligibilityMatchers = {
+      search: contains(query.search),
+      name: contains(query.name),
+      code: contains(query.code),
+      cells: parseCellFilters(query.cell, build.columns),
+    };
+    const filtered = joined.filter((r) => matchesUlbEligibilityQuery(r, query, match));
+    // Filtered first, then sorted, then paged, so every page follows the same order.
+    if (query.sortBy) sortUlbEligibilityRows(filtered, query.sortBy, query.sortOrder);
 
     const limit = query.limit ?? MOHUA_ULB_ELIGIBILITY_DEFAULT_LIMIT;
     const totalPages = Math.max(1, Math.ceil(filtered.length / limit));
@@ -112,6 +133,19 @@ export class MohuaUlbEligibilityService {
     const eligible = build.rows.filter((r) => r.eligible).length;
     const buckets = { eligible: 0, exemption: 0, ineligible: 0 };
     for (const row of build.rows) buckets[BUCKET_COUNT_KEY[rowBucket(row)]]++;
+    const pageRows = filtered.slice(offset, offset + limit);
+    // Read live for this page only: the details carry signed links, so they stay out of the cached build.
+    const [requests, autoExemptions] = await Promise.all([
+      this.exemptionRequests.resolve(
+        yearId,
+        pageRows.flatMap(({ row }) =>
+          row.requestFormIds.flatMap((formId) => (formId === null ? [] : [{ ulbId: row.ulbId, formId }])),
+        ),
+      ),
+      this.autoExemptions.resolve(
+        pageRows.map(({ row }) => ({ ulbId: row.ulbId, formIds: row.autoFormIds.filter((id) => id !== null) })),
+      ),
+    ]);
 
     return {
       asOn: build.asOn,
@@ -125,6 +159,8 @@ export class MohuaUlbEligibilityService {
         ...build.columns.map((c) => ({ key: c.key, label: c.label })),
         { key: MOHUA_ULB_ELIGIBILITY_NO_ALLOCATION, label: MOHUA_ULB_ELIGIBILITY_NO_ALLOCATION_LABEL },
       ],
+      columnOptions: buildColumnOptions(build.columns, joined, filtered, query, match),
+      batchOptions: buildBatchOptions(joined, filtered, query, match),
       counts: {
         total: build.rows.length,
         eligible,
@@ -141,7 +177,7 @@ export class MohuaUlbEligibilityService {
         letterStatuses: countBy(held.map((b) => b.status)).map(({ key, count }) => ({ status: key, count })),
       },
       totals: { tied: allocationTotal / 2, untied: allocationTotal / 2 },
-      items: filtered.slice(offset, offset + limit).map(({ row, batch }, i) => {
+      items: pageRows.map(({ row, batch }, i) => {
         const half = row.allocation === null ? null : row.allocation / 2;
         return {
           slNo: offset + i + 1,
@@ -156,6 +192,11 @@ export class MohuaUlbEligibilityService {
           eligible: row.eligible,
           failedConditions: row.failedConditions,
           exemptionStatuses: row.exemptionStatuses,
+          requests: row.requestFormIds.map((formId) =>
+            formId === null ? null : (requests.get(exemptionRequestKey(row.ulbId, formId)) ?? null),
+          ),
+          autoExemptCells: row.autoFormIds.map((formId) => formId !== null),
+          autoExemption: autoExemptions.get(row.ulbId) ?? null,
           batch,
         };
       }),
@@ -274,6 +315,8 @@ export class MohuaUlbEligibilityService {
         eligible: failedConditions.length === 0,
         failedConditions,
         exemptionStatuses: ulbExemptionStatuses(criteria, ulb.ulbId),
+        requestFormIds: criteria.map((c) => requestFormId(c, ulb.ulbId)),
+        autoFormIds: criteria.map((c) => autoFormId(c, ulb.ulbId)),
       };
     });
     // In the toggle's order (eligible, exemption, ineligible), each A to Z. Sorted once per build, so requests reuse it.

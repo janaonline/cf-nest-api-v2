@@ -91,6 +91,8 @@ export const CLAIM_LETTER_DETAIL_PLACEHOLDERS = {
   letterNo: '<●>',
   letterDate: '<DD Mon YYYY>',
   mohuaReferenceDate: '',
+  gtcInstallment: '<1st/2nd>',
+  gtcYear: '<YYYY-YY>',
   gtcTransferredInTime: '<Yes/No>',
   gtcPenalInterestDetails: '<Details of penal interest transferred>',
   sfcAtrDate: '<DD Mon YYYY>',
@@ -103,6 +105,12 @@ export type ClaimLetterDetailKey = keyof typeof CLAIM_LETTER_DETAIL_PLACEHOLDERS
 /** Row B's ATR date: left out of the letter details while the State's Entire State SFC exemption
  *  counts, since Row B then prints the exemption instead (ADR 0005). */
 export const CLAIM_LETTER_SFC_ATR_DATE_KEY: ClaimLetterDetailKey = 'sfcAtrDate';
+
+/** Row A a): the installment and year of the State's last claim (`asksGtcLastClaim` says which letters ask). */
+export const CLAIM_LETTER_GTC_LAST_CLAIM_KEYS: readonly string[] = [
+  'gtcInstallment',
+  'gtcYear',
+] satisfies ClaimLetterDetailKey[];
 
 /** Compliance rows C-I and the eligibility criterion `type` each one counts. Row G counts ULBs
  *  with an unspent balance, not ULBs meeting the condition. */

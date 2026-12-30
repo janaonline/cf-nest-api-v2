@@ -105,6 +105,8 @@ large enough for an `$unwind` aggregation to be worth the complexity.
   formId 23) — drives `assertElectedBodyRowNotAlreadyEligible`.
 - `XviFcAnnualAccount` (Audited/Provisional AFS section status) and `XviFcSfcStatus` (SFC Status) —
   drive the "real progress" checks in `assertTargetFormsEligible`/`assertTargetStateFormsEligible`.
+- `ExemptionResolverService.resolveBulk` (`common/services/`) with the ULB's `yearAccess` and the `Year` label —
+  refuses a reason a new ULB is automatically exempt from, even before its exempt form record exists.
 - `UlbEligibilityService` (`module/ulb-eligibility/`) — the state-scoped eligibility guard on the
   named `ulb` in `finalSubmit`. The ULB dropdown itself is meant to be sourced from the shared,
   eligibility-filtered `XviFcUlbOptionsService` (`common/xvi-fc-ulb-options.controller.ts`,

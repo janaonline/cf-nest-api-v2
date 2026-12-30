@@ -45,7 +45,9 @@ Each decision below is cited from several files; read the ADR, not just the loca
   and the letter always evaluate fresh.
 - `services/main/claim-letter.service.ts` - read paths (eligibility summary, claim context, detail,
   history) and the signed-file upload. The history filters by Status (in the State's terms) and batch, and sorts by
-  column (`helpers/claim-letter-history.helpers.ts`); Last activity, newest first, by default.
+  column (`helpers/claim-letter-history.helpers.ts`); Last activity, newest first, by default. `meta.batchNumbers`
+  (the batches the State has used, over its whole history) feeds the Batch filter, so it never shows the cap. The cap
+  messages (`helpers/claim-letter-cap.helpers.ts`) don't name the number either (TS-1540).
 - `services/ulb-options/` - the ULB picker: every expected ULB with its ineligibility reason. A ULB
   locked in another batch carries that batch's number (`claimedInBatch`), whatever its eligibility;
   order is eligible, ineligible, then in another batch. `limit` goes up to `CLAIM_LETTER_MAX_ULBS`
@@ -134,7 +136,7 @@ two can never disagree; the frontend renders the backend's text verbatim.
   that is not enabled prints "Not applicable").
 - Cell text is decided only in `buildAnnexureCell` (`helpers/claim-letter-letter.helpers.ts`), whose
   comment lists the rules. A discretionary exemption prints "Exemption requested" while under MoHUA
-  review and "Exempted" once approved (ADR 0005). MoHUA's ULB Eligibility page reuses it and
+  review and "Exempted" once approved (ADR 0005); a new ULB's automatic one prints "Newly Formed ULB". MoHUA's ULB Eligibility page reuses it and
   `ClaimLetterDocumentService.resolveUnspentAmounts`, and only swaps a failed ULB form's "No" for that form's status
   (`mohua/claim-letters/mohua-ulb-eligibility.helpers.ts`).
 - Dates the State picks are stored as UTC-midnight ISO strings and printed "07 Oct 2026" with UTC
@@ -151,9 +153,14 @@ two can never disagree; the frontend renders the backend's text verbatim.
 
 Stored as `letterDetails` on the batch. Fields, labels, validations and required flags all come from
 formjson 26 (`meta.letterDetailKeys`, a flat list): only the fields the OM needs are required (row A
-b and c, row B ATR date; the ATR date is left out while the State's SFC exemption counts, see
+a, b and c, row B ATR date; the ATR date is left out while the State's SFC exemption counts, see
 `letterQuestionsFor`), and optional fields keep their length / format rules when filled. The
 portal edits them inline in the preview, where each slot run carries its key in `field`.
+
+- Row A a) is the installment and year of the State's last claim (`gtcInstallment`, `gtcYear`, TS-1626). Only an
+  installment 1 draft, or a letter that already holds them, asks (`asksGtcLastClaim`). A letter submitted without them
+  keeps the fixed text (`previousInstallmentLabel`) and stays complete, in its later OM too. So does every letter while
+  the two keys are not in formjson 26; add them only after this code is live, since older code requires them with no box.
 
 - A save takes any subset of keys: `DynamicFormValidationService` in draft mode, plus type, option and
   strict-date checks. `evaluate` and `assertComplete` run final-mode validation for Download and
@@ -220,8 +227,8 @@ Unspent Declaration, ATR), merged with `pdf-lib`.
   null), since no single row applies to a whole State. Every entry stores `exemptionKind`,
   `exemptionId` and `exemptionStatusAtEvaluation`; only an EXEMPTED entry may lack a source document;
   `appliedExemptionIds` is the child's own requests (ADR 0005).
-- Exemption notes (`perUlbExemptionNotes`: under review, or rejected and now failing) feed the ULB row
-  badges and the detail summary's `exemptionUnderReviewUlbCount`; they are display-only.
+- Exemption notes (`perUlbExemptionNotes`: under review, rejected and now failing, or automatic for a new ULB) feed
+  the ULB row badges, and the under-review ones the detail summary's `exemptionUnderReviewUlbCount`; display-only.
 - Submit's checks run before its transaction and are listed in ADR 0003; the update filter also
   pins `signedClaimFile.path`, `letterDetailsUpdatedAt` and `finalClaimPdf.sourceKey` as read. Inside the
   transaction it writes the per-State guard (`touchClaimUndoGuard`, as the SO's approve and return do) and

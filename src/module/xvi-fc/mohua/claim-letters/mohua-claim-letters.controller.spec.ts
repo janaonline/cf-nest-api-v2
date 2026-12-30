@@ -55,6 +55,13 @@ describe('MohuaClaimLettersController', () => {
     expect(ulbEligibility.getUlbEligibility).not.toHaveBeenCalled();
   });
 
+  it('allows more requests a minute on the ULB list than the default 60, as it loads while scrolling', () => {
+    const handler = Object.getOwnPropertyDescriptor(MohuaClaimLettersController.prototype, 'getClaimLetterUlbs')!
+      .value as object;
+    expect(Reflect.getMetadata('THROTTLER:LIMITdefault', handler)).toBe(300);
+    expect(Reflect.getMetadata('THROTTLER:TTLdefault', handler)).toBe(60000);
+  });
+
   it.each([Scope.MOHUA, Scope.ADMIN])('lets %s approve a claim letter', async (scope) => {
     await expect(
       controller.approve('c1', { expectedRevision: 3, remark: 'ok' }, user(scope), '1.2.3.4', 'jest'),

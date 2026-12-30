@@ -2,6 +2,7 @@ import type {
   MOHUA_CLAIM_LETTERS_FIRST_CLAIM_STATUS,
   MOHUA_CLAIM_LETTERS_ULB_STATUS,
 } from './mohua-claim-letters.constants';
+import type { ExemptionRequestDetails } from '../request-exemption/request-exemption-mohua.types';
 import type { ClaimLetterColumnKind } from 'src/module/xvi-fc/state/claim-letter/types/claim-letter-document.types';
 
 /** All money is whole Rupees, as everywhere else in xvi-fc; the UI converts to crore for display. */
@@ -208,6 +209,19 @@ export interface MohuaClaimLetterUlbRow {
   soDecision: MohuaClaimLetterSoDecision | null;
   /** The ULB's own discretionary exemptions the letter relied on, with their live status (5, 6 or 7). */
   exemptions: MohuaClaimLetterUlbExemption[];
+  /** The forms the letter took as automatically exempt (new ULB), and why; null when none. */
+  autoExemption: AutoExemptionDetails | null;
+}
+
+/** Why a new ULB is automatically exempt, as Portal Admin approved it. */
+export interface AutoExemptionDetails {
+  /** ISO date; null when not recorded, like the gazette number. */
+  constitutedOn: string | null;
+  gazetteNumber: string | null;
+  /** Names of the exempted forms, as on the admin approval screen. */
+  forms: string[];
+  /** The gazette notification. `url` is signed and lasts the session, so it must never be cached. */
+  document: { name: string; url: string } | null;
 }
 
 export interface MohuaClaimLetterUlbExemption {
@@ -215,6 +229,8 @@ export interface MohuaClaimLetterUlbExemption {
   exemptionId: string;
   /** Live: 5 under MoHUA review, 7 approved, 6 rejected. */
   status: number;
+  /** What the State filed, as it stood when the letter was submitted. */
+  request: ExemptionRequestDetails | null;
 }
 
 export interface MohuaClaimLetterSoDecision {
@@ -239,7 +255,7 @@ export interface MohuaClaimLetterUlbs {
 /** One condition column, in the letter's annexure order. `key` is the criterion type. */
 export interface MohuaUlbEligibilityColumn {
   key: string;
-  /** The criterion's display label, for the Failed condition filter. */
+  /** The criterion's display label, for the Eligibility badge's "Not met" tooltip. */
   label: string;
   header: string;
   kind: ClaimLetterColumnKind;
@@ -261,8 +277,12 @@ export interface MohuaUlbEligibilityBuildRow {
   eligible: boolean;
   /** Criterion types the ULB fails, plus NO_ALLOCATION. */
   failedConditions: string[];
-  /** Its exemption requests' distinct statuses (5, 6, 7), ascending; any puts the ULB in the Exemption bucket. */
+  /** Its distinct exemption statuses (requests 5, 6, 7; automatic 12), ascending; any puts it in the Exemption bucket. */
   exemptionStatuses: number[];
+  /** One per column: the formId when the cell shows a State's request (requested, approved or returned), else null. */
+  requestFormIds: (number | null)[];
+  /** One per column: the formId when the ULB is automatically exempt from it, else null. */
+  autoFormIds: (number | null)[];
 }
 
 /** A State condition that fails, for the page banner. */
@@ -307,7 +327,24 @@ export interface MohuaUlbEligibilityRow {
   eligible: boolean;
   failedConditions: string[];
   exemptionStatuses: number[];
+  /** One per column: the State's current request behind that cell, read live; null for every other cell. */
+  requests: (ExemptionRequestDetails | null)[];
+  /** One per column: true when the cell is an automatic exemption, which `autoExemption` explains. */
+  autoExemptCells: boolean[];
+  autoExemption: AutoExemptionDetails | null;
   batch: MohuaUlbEligibilityBatch | null;
+}
+
+/** One condition column's filter choices, most common first. An amount column has none. */
+export interface MohuaUlbEligibilityColumnOptions {
+  key: string;
+  values: { value: string; count: number }[];
+}
+
+/** The Batch filter's choices: each batch holding a ULB, then the ULBs in no letter. */
+export interface MohuaUlbEligibilityBatchOptions {
+  batches: { batchNumber: number; count: number }[];
+  notInLetter: number;
 }
 
 /** State-wide counts, before filters. */
@@ -316,9 +353,9 @@ export interface MohuaUlbEligibilityCounts {
   /** Claimable or not, whatever the exemptions: the page summary's figures. */
   eligible: number;
   ineligible: number;
-  /** The toggle's split: a ULB with any exemption request counts under `exemption` only, so these add up to `total`. */
+  /** The toggle's split: a ULB with any exemption counts under `exemption` only, so these add up to `total`. */
   buckets: { eligible: number; exemption: number; ineligible: number };
-  /** ULBs per exemption request status; a ULB with two statuses counts in each. */
+  /** ULBs per exemption status; a ULB with two statuses counts in each. */
   exemptionStatuses: { status: number; count: number }[];
   inLetter: number;
   notInLetter: number;
@@ -336,8 +373,12 @@ export interface MohuaUlbEligibility {
   stateGate: MohuaUlbEligibilityBuild['stateGate'];
   noneStarted: boolean;
   columns: MohuaUlbEligibilityColumn[];
-  /** Options for the Failed condition filter. */
+  /** Every condition's label (plus NO_ALLOCATION), for the Eligibility badge's "Not met" tooltip. */
   conditions: { key: string; label: string }[];
+  /** The column filters' choices: each text/yes-no column's cell texts among the rows passing every other filter. */
+  columnOptions: MohuaUlbEligibilityColumnOptions[];
+  /** The Batch filter's choices, among the rows passing every other filter. `counts` stays State-wide. */
+  batchOptions: MohuaUlbEligibilityBatchOptions;
   counts: MohuaUlbEligibilityCounts;
   /** Over every row matching the filters, across pages. */
   totals: { tied: number; untied: number };
