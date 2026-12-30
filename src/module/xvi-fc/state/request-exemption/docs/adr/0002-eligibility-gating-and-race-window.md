@@ -18,6 +18,13 @@ write path can race with a decision being made about an exemption that concerns 
 never sits in MoHUA's queue in the first place. `RequestExemptionMohuaService.assertSectionStillEligible`
 re-runs the equivalent check at decide time, since real time can pass between filing and decision.
 
+**A form the ULB is already exempt from needs no request.** Before the per-form checks below, `assertUlbCanFile`
+refuses a reason the ULB is automatically exempt from as a new ULB (`Ulb.yearAccess`, read through
+`ExemptionResolverService.resolveBulk`, never written). The exempt form record (status 12) alone is not
+enough to go by: it is created only when someone opens the form, so a request filed before that was accepted, and then
+hid the automatic exemption on the claim pages and could not be approved. As in the claim check, the automatic
+exemption counts only while the ULB has no record for that form, or the exempt one.
+
 **Each target form's check is shaped differently, because "real progress" means something different per
 form:**
 - **AFS, formId 30/31** (`AFS_SECTION_TYPE_BY_FORM_ID`): a real per-ULB `XviFcAnnualAccount` document

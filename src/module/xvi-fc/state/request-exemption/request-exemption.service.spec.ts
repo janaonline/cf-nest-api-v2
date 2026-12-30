@@ -7,9 +7,11 @@ import { validate } from 'class-validator';
 import { FORM_STATUS } from 'src/common/constants/form-status.constants';
 import type { AuthUser } from 'src/module/auth/auth-user.interface';
 import { Scope, UserRole } from 'src/module/auth/enum/roles-xvi-fc.enum';
+import { ExemptionResolverService } from 'src/module/xvi-fc/common/services/exemption-resolver.service';
 import { FileInfoNormalizerService } from 'src/module/xvi-fc/common/services/file-info-normalizer.service';
 import { State } from 'src/schemas/state.schema';
 import { Ulb } from 'src/schemas/ulb.schema';
+import { Year } from 'src/schemas/year.schema';
 import {
   REASON_FIELD_KEY_STATE,
   REASON_FIELD_KEY_ULB,
@@ -202,6 +204,8 @@ describe('RequestExemptionService', () => {
   let formJsonConfig: { loadFields: jest.Mock; loadReasonOptions: jest.Mock };
   let formJsonService: { findActiveByDesignYearAndFormId: jest.Mock };
   let ulbEligibilityService: { getEligibleUlbFilter: jest.Mock };
+  let yearModel: { findById: jest.Mock };
+  let exemptionResolver: { resolveBulk: jest.Mock };
   let connection: { startSession: jest.Mock };
   let session: ReturnType<typeof makeSession>;
 
@@ -280,6 +284,10 @@ describe('RequestExemptionService', () => {
         ),
     };
 
+    yearModel = { findById: jest.fn().mockReturnValue(q({ _id: yearOid, year: '2026-27' })) };
+    // No automatic exemption by default; the dedicated describe block below overrides this.
+    exemptionResolver = { resolveBulk: jest.fn().mockResolvedValue(new Map()) };
+
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         RequestExemptionService,
@@ -300,6 +308,8 @@ describe('RequestExemptionService', () => {
         { provide: RequestExemptionFormJsonConfigService, useValue: formJsonConfig },
         { provide: FormJsonService, useValue: formJsonService },
         { provide: UlbEligibilityService, useValue: ulbEligibilityService },
+        { provide: getModelToken(Year.name), useValue: yearModel },
+        { provide: ExemptionResolverService, useValue: exemptionResolver },
       ],
     }).compile();
 
@@ -711,6 +721,87 @@ describe('RequestExemptionService', () => {
         expect(durModel.findOne).not.toHaveBeenCalled();
         expect(slbModel.findOne).not.toHaveBeenCalled();
         expect(bankAccountModel.findOne).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('forms a new ULB is already automatically exempt from', () => {
+      const submit = (reasonForExemption: number[], ulb: unknown = ulbOid.toString()) =>
+        service.finalSubmit(
+          makeDto({ data: { ...validData, ulb, reasonForExemption } as never }),
+          stateReviewer,
+          '127.0.0.1',
+          'jest',
+        );
+      const automatic = (formId: number, ...ulbs: Types.ObjectId[]) =>
+        exemptionResolver.resolveBulk.mockImplementation((_ulbs: unknown, _year: unknown, id: number) =>
+          Promise.resolve(
+            new Map(id === formId ? ulbs.map((ulb) => [String(ulb), { exempted: true, source: 'AUTOMATIC' }]) : []),
+          ),
+        );
+      const audited = (statusId: number) =>
+        annualAccountModel.find.mockReturnValue(
+          findChain([{ ulb: ulbOid, sectionType: 'audited', form_status_id: statusId }]),
+        );
+
+      it.each([
+        ['before its exempt form record exists', null],
+        ['once its exempt form record exists', FORM_STATUS.EXEMPTED_ACKNOWLEDGED],
+      ])('refuses (409) the request %s', async (_name, statusId) => {
+        automatic(30, ulbOid);
+        if (statusId !== null) audited(statusId);
+
+        const error = await submit([30]).catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(ConflictException);
+        expect((error as ConflictException).message).toBe(
+          'This ULB is already exempt as a new ULB from: Audited Financial Statement. No request is needed. ' +
+            'Remove this reason and submit again.',
+        );
+        expect(connection.startSession).not.toHaveBeenCalled();
+      });
+
+      it('names only the automatic reason when another selected reason is not', async () => {
+        automatic(30, ulbOid);
+
+        const error = await submit([30, 31]).catch((e: unknown) => e);
+
+        expect((error as ConflictException).message).toContain('Audited Financial Statement');
+        expect((error as ConflictException).message).not.toContain('Provisional Financial Statement');
+      });
+
+      it('allows a reason that is not automatic for the ULB', async () => {
+        automatic(30, ulbOid);
+        model.create.mockResolvedValue([{ _id: new Types.ObjectId() }]);
+
+        await expect(submit([31])).resolves.toBeDefined();
+      });
+
+      it('allows the request when the ULB has its own data in progress, which the claim check judges instead', async () => {
+        automatic(30, ulbOid);
+        audited(FORM_STATUS.IN_PROGRESS);
+        model.create.mockResolvedValue([{ _id: new Types.ObjectId() }]);
+
+        await expect(submit([30])).resolves.toBeDefined();
+      });
+
+      it('names the ULB when only one of several is automatically exempt', async () => {
+        const other = new Types.ObjectId();
+        automatic(36, ulbOid);
+        ulbModel.find.mockReturnValue(q([{ _id: ulbOid, name: 'Pakyong Nagar Panchayat' }]));
+
+        const error = await submit([36], [ulbOid.toString(), other.toString()]).catch((e: unknown) => e);
+
+        expect((error as ConflictException).message).toContain('1 of 2 selected ULBs');
+        expect((error as ConflictException).message).toContain('Pakyong Nagar Panchayat: This ULB is already exempt');
+        expect(model.create).not.toHaveBeenCalled();
+      });
+
+      it('is not checked for a whole-state request', async () => {
+        model.create.mockResolvedValue([{ _id: new Types.ObjectId() }]);
+
+        await service.finalSubmit(makeDto({ data: validStateData as never }), stateReviewer, '127.0.0.1', 'jest');
+
+        expect(exemptionResolver.resolveBulk).not.toHaveBeenCalled();
       });
     });
 
