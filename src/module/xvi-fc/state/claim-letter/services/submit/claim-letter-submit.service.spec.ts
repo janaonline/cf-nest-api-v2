@@ -208,7 +208,7 @@ describe('ClaimLetterSubmitService', () => {
       expect(filter['isAbandoned']).toBe(false);
       expect(filter['letterDetailsUpdatedAt']).toBeNull();
       expect(letterDetailsService.assertComplete).toHaveBeenCalledWith(
-        { state: stateId, year: yearId, letterDetails: undefined },
+        expect.objectContaining({ state: stateId, year: yearId, installment: 1, currentFormStatus: 2 }),
         'submitting',
       );
     });

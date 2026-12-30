@@ -1,5 +1,6 @@
 import type { ClaimLetterCriterionDetail } from '../services/eligibility/claim-letter-eligibility.service';
 import {
+  asksGtcLastClaim,
   buildAnnexureCell,
   describeSfc,
   formatAwardPeriod,
@@ -81,6 +82,15 @@ describe('claim letter letter helpers', () => {
     expect(previousInstallmentLabel(1, '2026-27')).toBe('2nd installment of FY 2025-26');
     expect(previousInstallmentLabel(2, '2026-27')).toBe('1st installment of FY 2026-27');
     expect([1, 2, 3, 6].map(ordinal)).toEqual(['1st', '2nd', '3rd', '6th']);
+  });
+
+  it.each([
+    ['an installment 1 draft', 1, 2, undefined, true],
+    ['a submitted letter without a selection', 1, 15, { gtcTransferredInTime: 'yes' }, false],
+    ['a submitted letter with its selection', 1, 5, { gtcInstallment: '2nd', gtcYear: '2022-23' }, true],
+    ['an installment 2 draft', 2, 2, { gtcInstallment: '2nd', gtcYear: '2022-23' }, false],
+  ])('asks for the last claim: %s', (_name, installment, currentFormStatus, letterDetails, expected) => {
+    expect(asksGtcLastClaim({ installment, currentFormStatus, letterDetails })).toBe(expected);
   });
 
   it('formats ISO dates in UTC and the as-on stamp in IST', () => {
