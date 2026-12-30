@@ -11,6 +11,19 @@ export const ANNOUNCEMENT_LIMITS = {
   fileBytes: 5 * 1024 * 1024,
 } as const;
 
+/**
+ * Multer limits of the publish form: the `data` text field and one PDF. The longest valid `data` is about 32 KB
+ * (5,000 message characters at up to 6 bytes each, the title and every State id), so 64 KB leaves room.
+ */
+export const PUBLISH_UPLOAD_LIMITS = {
+  fileSize: ANNOUNCEMENT_LIMITS.fileBytes,
+  files: 1,
+  fields: 1,
+  // One more than the two we take: busboy refuses the request on reaching this number, not on passing it.
+  parts: 3,
+  fieldSize: 64 * 1024,
+} as const;
+
 /** With no expiry date, an announcement is archived this many months after it is published. */
 export const ARCHIVE_AFTER_MONTHS = 3;
 /** How many the home page card shows. */

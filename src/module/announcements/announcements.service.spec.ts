@@ -61,6 +61,7 @@ describe('AnnouncementsService', () => {
   let service: AnnouncementsService;
   const announcements = {
     find: jest.fn(),
+    findOne: jest.fn(),
     countDocuments: jest.fn(),
     create: jest.fn(),
     updateOne: jest.fn(),
@@ -239,6 +240,37 @@ describe('AnnouncementsService', () => {
       await service.latest(makeUser('ULB', { ulb: new Types.ObjectId() }));
       expect(announcements.find).toHaveBeenCalledWith(expect.objectContaining(audienceFilter('ULB', KERALA)));
       expect(views.bulkWrite).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('an announcement named in a link', () => {
+    const ask = { page: 1, limit: 20, status: 'ACTIVE' as const };
+
+    it('returns the page that holds it, and counts views on that page only', async () => {
+      const target = makeRow();
+      const rows = query([target]);
+      announcements.findOne.mockReturnValue(query(target));
+      announcements.find.mockReturnValue(rows);
+      announcements.countDocuments.mockReturnValueOnce(query(40)).mockReturnValue(query(45));
+      const res = await service.list({ ...ask, open: String(target._id) }, makeUser('ULB', { state: KERALA }));
+      expect(res).toMatchObject({ page: 3, total: 45, totalPages: 3 });
+      expect(rows.skip).toHaveBeenCalledWith(40);
+      expect(announcements.find).toHaveBeenCalledTimes(1);
+      expect(views.bulkWrite).toHaveBeenCalledWith([expect.anything()], { ordered: false });
+    });
+
+    it('looks only among those the user can see, and keeps the page asked for when it is not there', async () => {
+      announcements.findOne.mockReturnValue(query(null));
+      const id = new Types.ObjectId();
+      const res = await service.list({ ...ask, page: 2, open: String(id) }, makeUser('ULB', { state: KERALA }));
+      expect(res.page).toBe(2);
+      const [visible] = announcements.find.mock.calls[0] as [object];
+      expect(announcements.findOne).toHaveBeenCalledWith({ $and: [visible, { _id: id }] });
+    });
+
+    it('ignores an id that is not one', async () => {
+      expect((await service.list({ ...ask, open: 'x' }, viewer())).page).toBe(1);
+      expect(announcements.findOne).not.toHaveBeenCalled();
     });
   });
 

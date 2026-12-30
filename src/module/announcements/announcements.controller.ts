@@ -19,7 +19,7 @@ import { CurrentUser } from 'src/module/auth/decorators/current-user.decorator';
 import { Permission } from 'src/module/auth/enum/roles-xvi-fc.enum';
 import { PermissionGuard } from 'src/module/auth/permission.guard';
 import { RequirePermissions } from 'src/module/auth/require-permissions.decorator';
-import { ANNOUNCEMENT_LIMITS } from './announcements.constants';
+import { PUBLISH_UPLOAD_LIMITS } from './announcements.constants';
 import { ListAnnouncementsDto, PublishAnnouncementDto } from './announcements.dto';
 import { AnnouncementsService, type UploadedPdf } from './announcements.service';
 
@@ -45,7 +45,7 @@ export class AnnouncementsController {
 
   @Post()
   @RequirePermissions(Permission.WRITE_ANNOUNCEMENTS)
-  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: ANNOUNCEMENT_LIMITS.fileBytes, files: 1 } }))
+  @UseInterceptors(FileInterceptor('file', { limits: PUBLISH_UPLOAD_LIMITS }))
   @ApiConsumes('multipart/form-data')
   @ApiOperation({ summary: 'Publish an announcement. MoHUA Viewer only; it shows to its audience at once' })
   @ApiResponse({ status: 400, description: 'ANNOUNCEMENT_INVALID_FIELDS: data.errors has one message per field' })

@@ -107,13 +107,14 @@ export class AnnouncementsService {
 
   async list(query: ListAnnouncementsDto, user: AuthUser) {
     const now = new Date();
-    const { page, limit, audience } = query;
+    const { limit, audience } = query;
     const seesAll = seesAllAnnouncements(user);
     const canWrite = isAnnouncementWriter(user);
     const stateId = await this.stateOf(user);
     const filter: FilterQuery<Announcement> = {
       $and: [this.visibleTo(user, stateId, seesAll ? query.status : 'ACTIVE', now), audience ? { audience } : {}],
     };
+    const page = (query.open && (await this.pageOf(query.open, filter, limit))) || query.page;
 
     const [rows, total] = await Promise.all([
       this.announcementModel
@@ -242,6 +243,23 @@ export class AnnouncementsService {
   ): FilterQuery<Announcement> {
     const byStatus = status === 'ALL' ? {} : statusFilter(status, now);
     return seesAllAnnouncements(user) ? byStatus : { ...byStatus, ...audienceFilter(user.role, stateId) };
+  }
+
+  /** The page of this list that holds the announcement, or null when the list does not have it. */
+  private async pageOf(id: string, filter: FilterQuery<Announcement>, limit: number): Promise<number | null> {
+    if (!Types.ObjectId.isValid(id)) return null;
+    const _id = new Types.ObjectId(id);
+    const target = await this.announcementModel
+      .findOne({ $and: [filter, { _id }] })
+      .select('publishedAt')
+      .lean<LeanAnnouncement>()
+      .exec();
+    if (!target) return null;
+    // Same order as NEWEST_FIRST.
+    const { publishedAt } = target;
+    const newer = { $or: [{ publishedAt: { $gt: publishedAt } }, { publishedAt, _id: { $gt: _id } }] };
+    const before = await this.announcementModel.countDocuments({ $and: [filter, newer] }).exec();
+    return Math.floor(before / limit) + 1;
   }
 
   /** The user's State; some ULB accounts only carry their ULB, so fall back to that ULB's State. */

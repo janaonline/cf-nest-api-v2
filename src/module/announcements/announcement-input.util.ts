@@ -62,7 +62,8 @@ export function parseAnnouncementInput(
 
   let states: string[] = [];
   if (audience === 'STATES') {
-    states = [...new Set(list(body.states))] as string[];
+    // Lower case first: the same id in another case is the same State.
+    states = [...new Set(list(body.states).map((s) => (typeof s === 'string' ? s.toLowerCase() : s)))] as string[];
     if (!states.length) errors.states = 'Select at least one State.';
     else if (!states.every((s) => typeof s === 'string' && isValidObjectId(s))) {
       errors.states = 'Select States from the list.';

@@ -51,6 +51,16 @@ describe('parseAnnouncementInput', () => {
     expect(value.states).toEqual([STATE]);
   });
 
+  it('treats the same State id in another case as a repeat', () => {
+    const { value, errors } = parseAnnouncementInput(
+      { ...valid, audience: 'STATES', states: [STATE, STATE.toUpperCase()] },
+      NOW,
+    );
+    expect(value.states).toEqual([STATE]);
+    expect(errors).toEqual({});
+    expect(errorsOf({ audience: 'STATES', states: [STATE, 'not-an-id'] }).states).toBeDefined();
+  });
+
   it('needs an expiry after today, or an explicit null', () => {
     expect(errorsOf({ expiryDate: '2026-12-28' }).expiryDate).toBeDefined();
     expect(errorsOf({ expiryDate: '2026-12-29' }).expiryDate).toBeDefined();

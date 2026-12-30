@@ -319,7 +319,7 @@ src/
 │                        # `ineligibleForGrantCycles`); calls UlbEligibilityService.invalidate() on
 │                        # every create/update/remove that touches that field
 ├── announcements/       # MoHUA Announcements (TS-1458), for every module and role: GET announcements/latest (home page card, 5 newest),
-│                        # GET announcements (paged), POST announcements (multipart: `data` JSON + optional PDF `file`), POST :id/withdraw.
+│                        # GET announcements (paged; `open=<id>` returns the page holding that one), POST announcements (multipart: `data` JSON + optional PDF `file`), POST :id/withdraw.
 │                        # Writers are role MoHUA with sub-role explicitly `viewer` (`isAnnouncementWriter`): stricter than
 │                        # WRITE_ANNOUNCEMENTS alone, which ADMIN also holds. No edit. `endsAt` is computed at publish (day after the expiry
 │                        # date, or 3 months on, IST), so no cron expires them. MoHUA reads all of them; everyone else only active ones for

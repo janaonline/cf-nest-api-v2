@@ -18,6 +18,14 @@ export class ListAnnouncementsDto extends PaginationDto {
   @IsOptional()
   @IsIn([...ANNOUNCEMENT_STATUSES, 'ALL'])
   status: AnnouncementStatus | 'ALL' = 'ACTIVE';
+
+  @ApiPropertyOptional({
+    description:
+      'Announcement id from a link: returns the page that holds it instead of `page`, if the user can see it',
+  })
+  @IsOptional()
+  @IsString()
+  open?: string;
 }
 
 /** Multipart body of POST announcements; the PDF comes beside it as `file`. */
