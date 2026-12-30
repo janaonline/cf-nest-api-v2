@@ -359,6 +359,23 @@ describe('DurService', () => {
         expect(mockDurQueue.add).not.toHaveBeenCalled();
       });
 
+      it('returns 409 and saves nothing when the DUR was submitted during the upload', async () => {
+        // As MongoDB would: the DUR is now under review, so a filter on the editable statuses matches nothing.
+        mockDurModel.updateOne.mockImplementation((filter: Record<string, unknown>) => {
+          const pinned = (filter.currentFormStatus as { $in?: number[] } | undefined)?.$in;
+          return Promise.resolve({
+            modifiedCount: pinned?.includes(FORM_STATUS.UNDER_REVIEW_BY_STATE) === false ? 0 : 1,
+          });
+        });
+
+        const result = upload(returnedDur(FORM_STATUS.RETURNED_BY_STATE, HOUR, 1));
+
+        await expect(result).rejects.toBeInstanceOf(ConflictException);
+        await expect(result).rejects.toThrow(/changed while your request was being processed/);
+        expect(mockUploadHistoryModel.create).not.toHaveBeenCalled();
+        expect(mockDurQueue.add).not.toHaveBeenCalled();
+      });
+
       it.each([
         ['full limit for a file from before the return', FORM_STATUS.RETURNED_BY_STATE, 0, 3, 3],
         ['full limit for a file replaced before this limit existed', FORM_STATUS.RETURNED_BY_STATE, HOUR, 0, 3],
