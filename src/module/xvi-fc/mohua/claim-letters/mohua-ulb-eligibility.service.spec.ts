@@ -7,12 +7,13 @@ import type {
   RowEligibilityEvidence,
   UlbEligibilityBucket,
 } from 'src/module/xvi-fc/common/types/claim-eligibility.type';
+import { parseCellFilters } from './mohua-ulb-eligibility.helpers';
 import { MohuaUlbEligibilityService } from './mohua-ulb-eligibility.service';
 import type { MohuaUlbEligibilityBuild } from './mohua-claim-letters.types';
 
 const STATE = new Types.ObjectId().toString();
 const YEAR = new Types.ObjectId().toString();
-const CACHE_KEY = `mohuaUlbEligibility:v2:test:${STATE}:${YEAR}:1`;
+const CACHE_KEY = `mohuaUlbEligibility:v7:test:${STATE}:${YEAR}:1`;
 const LETTER_1 = new Types.ObjectId();
 const LETTER_3 = new Types.ObjectId();
 
@@ -120,11 +121,16 @@ describe('MohuaUlbEligibilityService', () => {
   };
   let lockModel: { find: jest.Mock };
   let batchModel: { find: jest.Mock };
+  let expectedUlbs: { resolve: jest.Mock };
   let unspentAmounts: Map<string, number>;
+  let exemptionRequests: { resolve: jest.Mock };
+  let autoExemptions: { resolve: jest.Mock };
   let service: MohuaUlbEligibilityService;
 
   beforeEach(() => {
     unspentAmounts = new Map();
+    exemptionRequests = { resolve: jest.fn().mockResolvedValue(new Map()) };
+    autoExemptions = { resolve: jest.fn().mockResolvedValue(new Map()) };
     redisStore = new Map();
     redis = {
       get: jest.fn((key: string) => Promise.resolve(redisStore.get(key) ?? null)),
@@ -172,16 +178,19 @@ describe('MohuaUlbEligibilityService', () => {
         ]),
       ),
     };
+    expectedUlbs = { resolve: jest.fn().mockResolvedValue(ULBS) };
     service = new MohuaUlbEligibilityService(
       { findById: () => chain({ name: 'Uttar Pradesh' }) } as never,
       { findById: () => chain({ year: '2026-27' }) } as never,
       batchModel as never,
       lockModel as never,
       eligibility as never,
-      { resolve: jest.fn().mockResolvedValue(ULBS) } as never,
+      expectedUlbs as never,
       { resolveUnspentAmounts: jest.fn(() => Promise.resolve(unspentAmounts)) } as never,
       redis as never,
       { get: () => 'test' } as never,
+      exemptionRequests as never,
+      autoExemptions as never,
     );
   });
 
@@ -397,9 +406,14 @@ describe('MohuaUlbEligibilityService', () => {
     expect(result.items[1].batch).toBeNull();
   });
 
-  it('shows a form the SO returned as just "Returned"', async () => {
+  it.each([
+    FORM_STATUS.RETURNED_BY_STATE,
+    FORM_STATUS.RETURNED_BY_MOHUA,
+    FORM_STATUS.RETURNED_BY_PMU,
+    FORM_STATUS.RETURNED_BY_SO,
+  ])('shows a form returned with status %i as just "Returned", whoever sent it back', async (status) => {
     eligibility.resolveUlbLevelEligibility.mockResolvedValue({
-      perCriterion: criteria({ ...AUDITED_EVIDENCE, [U4]: ['INELIGIBLE', FORM_STATUS.RETURNED_BY_SO] }),
+      perCriterion: criteria({ ...AUDITED_EVIDENCE, [U4]: ['INELIGIBLE', status] }),
     });
     expect((await get()).items.find((i) => i.name === 'Mau')?.cells).toEqual(['Returned', 'Elected']);
   });
@@ -480,6 +494,41 @@ describe('MohuaUlbEligibilityService', () => {
       ]);
     });
 
+    it("sends each cell's own request for this page's rows only, live and never cached", async () => {
+      const [audited, elected] = withExemptions();
+      elected.discretionaryExemptions = new Map([[U2, FORM_STATUS.SUBMISSION_ACKNOWLEDGED_BY_MOHUA]]);
+      eligibility.resolveUlbLevelEligibility.mockResolvedValue({ perCriterion: [audited, elected] });
+      const request = (details: string) => ({ ground: 'g', details, document: { name: 'a.pdf', url: 'signed-link' } });
+      exemptionRequests.resolve.mockResolvedValue(
+        new Map([
+          [`${U2}:30`, request('Etah accounts')],
+          [`${U2}:23`, request('Etah election')],
+        ]),
+      );
+
+      // Page 1 of 2 in the list order: Agra, then Etah (Mau's returned request is on page 2).
+      const first = await get({ limit: 2 });
+      expect(first.items.map((i) => [i.name, i.requests])).toEqual([
+        ['Agra (East)', [null, null]],
+        ['Etah', [request('Etah accounts'), request('Etah election')]],
+      ]);
+      // Asked with no date: this page shows the current request.
+      expect(exemptionRequests.resolve).toHaveBeenLastCalledWith(YEAR, [
+        { ulbId: U2, formId: 30 },
+        { ulbId: U2, formId: 23 },
+      ]);
+      expect(redisStore.get(CACHE_KEY)).not.toContain('signed-link');
+
+      // Page 2 comes from the cached check; a request gone from the database leaves plain text.
+      const second = await get({ limit: 2, page: 2 });
+      expect(exemptionRequests.resolve).toHaveBeenLastCalledWith(YEAR, [{ ulbId: U4, formId: 30 }]);
+      expect(second.items.map((i) => [i.name, i.cells[0], i.requests])).toEqual([
+        ['Mau', 'Not Started (exemption returned)', [null, null]],
+        ['Hapur', 'Yes', [null, null]],
+      ]);
+      expect(eligibility.resolveUlbLevelEligibility).toHaveBeenCalledTimes(1);
+    });
+
     it('leaves out a request that is not requested, approved or returned', async () => {
       const [audited, elected] = withExemptions();
       audited.discretionaryExemptions.set(U1, FORM_STATUS.IN_PROGRESS);
@@ -505,6 +554,91 @@ describe('MohuaUlbEligibilityService', () => {
       [{ eligibility: 'INELIGIBLE' }, ['Hapur']],
       [{ eligibility: 'EXEMPTION', exemptionStatus: FORM_STATUS.RETURNED_BY_MOHUA }, ['Mau']],
       [{ exemptionStatus: FORM_STATUS.SUBMISSION_ACKNOWLEDGED_BY_MOHUA }, []],
+    ])('filters by %o', async (query, names) => {
+      expect((await get(query as never)).items.map((i) => i.name)).toEqual(names);
+    });
+  });
+
+  describe('automatic exemptions (new ULBs)', () => {
+    const AUTO = FORM_STATUS.EXEMPTED_ACKNOWLEDGED;
+
+    /** Audited accounts: Agra is exempt by its stub, Etah by its own list with no document, and Mau has an old
+     *  rejected request behind its stub. Hapur filed. Etah also has an Elected Body request with MoHUA. */
+    beforeEach(() => {
+      const [audited, elected] = criteria({
+        ...AUDITED_EVIDENCE,
+        [U1]: ['EXEMPTED', AUTO],
+        [U2]: ['EXEMPTED', null],
+        [U4]: ['EXEMPTED', AUTO],
+      });
+      audited.formEvidence.get(U1)!.exemptionKind = 'AUTO_NEW_ULB_STUB';
+      audited.formEvidence.get(U2)!.exemptionKind = 'AUTO_NEW_ULB_NO_DOCUMENT';
+      audited.formEvidence.get(U4)!.exemptionKind = 'AUTO_NEW_ULB_STUB';
+      audited.discretionaryExemptions = new Map([[U4, FORM_STATUS.RETURNED_BY_MOHUA]]);
+      elected.buckets.set(U2, 'EXEMPTED');
+      elected.discretionaryExemptions = new Map([[U2, FORM_STATUS.UNDER_REVIEW_BY_MOHUA]]);
+      // Agra also misses a condition, so it is exempt from one form but not claimable.
+      elected.buckets.set(U1, 'INELIGIBLE');
+      eligibility.resolveUlbLevelEligibility.mockResolvedValue({ perCriterion: [audited, elected] });
+    });
+
+    it('says "Newly Formed ULB" and lists each ULB in the Exemption bucket, claimable or not', async () => {
+      const { items, counts } = await get();
+      const rows = new Map(items.map((i) => [i.name, [i.cells[0], i.exemptionStatuses, i.eligible]]));
+      expect(rows.get('Agra (East)')).toEqual(['Newly Formed ULB', [AUTO], false]);
+      expect(rows.get('Etah')).toEqual(['Newly Formed ULB', [FORM_STATUS.UNDER_REVIEW_BY_MOHUA, AUTO], true]);
+      expect(rows.get('Mau')).toEqual(['Newly Formed ULB', [AUTO], true]);
+      expect(rows.get('Hapur')).toEqual(['Yes', [], false]);
+      // Only Etah's Elected Body cell has a request behind it; an automatic exemption (or Mau's old one) has none.
+      expect(exemptionRequests.resolve).toHaveBeenCalledWith(YEAR, [{ ulbId: U2, formId: 23 }]);
+
+      const { buckets, total } = counts;
+      expect(buckets).toEqual({ eligible: 0, exemption: 3, ineligible: 1 });
+      expect(buckets.eligible + buckets.exemption + buckets.ineligible).toBe(total);
+      expect(counts.exemptionStatuses).toEqual([
+        { status: FORM_STATUS.UNDER_REVIEW_BY_MOHUA, count: 1 },
+        { status: AUTO, count: 3 },
+      ]);
+    });
+
+    it("explains this page's automatic exemptions only, live and never cached", async () => {
+      const why = {
+        constitutedOn: null,
+        gazetteNumber: '462',
+        forms: ['Audited'],
+        document: { name: 'a', url: 'signed' },
+      };
+      autoExemptions.resolve.mockResolvedValue(new Map([[U2, why]]));
+
+      // Etah's Elected Body cell is a State's request, so only its Audited cell is automatic.
+      const first = await get({ limit: 1, name: 'Etah' });
+      expect(first.items[0]).toMatchObject({ autoExemptCells: [true, false], autoExemption: why });
+      expect(autoExemptions.resolve).toHaveBeenLastCalledWith([{ ulbId: U2, formIds: [30] }]);
+      expect(redisStore.get(CACHE_KEY)).not.toContain('signed');
+
+      // From the cached check: a ULB that filed the form itself has none.
+      const second = await get({ name: 'Hapur' });
+      expect(second.items[0]).toMatchObject({ autoExemptCells: [false, false], autoExemption: null });
+      expect(autoExemptions.resolve).toHaveBeenLastCalledWith([{ ulbId: U3, formIds: [] }]);
+      expect(eligibility.resolveUlbLevelEligibility).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves a form out while a live request covers it', async () => {
+      // As production's Pakyong: Admin exempted both forms, and the State also asked for one of them.
+      const [audited, elected] = criteria({ ...AUDITED_EVIDENCE, [U1]: ['EXEMPTED', AUTO] });
+      Object.assign(audited.formEvidence.get(U1)!, { exemptionKind: 'DISCRETIONARY_ULB' });
+      audited.discretionaryExemptions = new Map([[U1, FORM_STATUS.UNDER_REVIEW_BY_MOHUA]]);
+      eligibility.resolveUlbLevelEligibility.mockResolvedValue({ perCriterion: [audited, elected] });
+
+      const agra = (await get({ name: 'Agra' })).items[0];
+      expect([agra.cells[0], agra.autoExemptCells]).toEqual(['Exemption requested', [false, false]]);
+      expect(autoExemptions.resolve).toHaveBeenLastCalledWith([{ ulbId: U1, formIds: [] }]);
+    });
+
+    it.each([
+      [{ eligibility: 'EXEMPTION', exemptionStatus: AUTO }, ['Agra (East)', 'Etah', 'Mau']],
+      [{ eligibility: 'EXEMPTION', exemptionStatus: FORM_STATUS.UNDER_REVIEW_BY_MOHUA }, ['Etah']],
+      [{ cell: ['AUDITED:Newly Formed ULB'] }, ['Agra (East)', 'Etah', 'Mau']],
     ])('filters by %o', async (query, names) => {
       expect((await get(query as never)).items.map((i) => i.name)).toEqual(names);
     });
@@ -551,6 +685,177 @@ describe('MohuaUlbEligibilityService', () => {
     [{ search: 'sb10' }, []],
   ])('filters by %o', async (query, names) => {
     expect((await get(query)).items.map((i) => i.name)).toEqual(names);
+  });
+
+  describe('column filters', () => {
+    // Fixtures: Agra (East) 802001 [Yes, Elected] Batch 1; Etah 802010 [In Progress, Elected];
+    // Hapur 802020 [Yes, Elected] Batch 3; Mau SB33 [Not Started, Elected].
+    it.each([
+      [{ name: 'ta' }, ['Etah']],
+      [{ code: '8020' }, ['Agra (East)', 'Etah', 'Hapur']],
+      // The code shown, so Mau (no census code) is found by its SB code and Etah's SB code is not searched.
+      [{ code: 'sb3' }, ['Mau']],
+      [{ code: 'sb10' }, []],
+      [{ cell: ['AUDITED:Yes'] }, ['Agra (East)', 'Hapur']],
+      [{ cell: ['AUDITED:In Progress'] }, ['Etah']],
+      [{ cell: ['AUDITED:Yes', 'ELECTED_BODY:Elected'] }, ['Agra (East)', 'Hapur']],
+      [{ cell: ['AUDITED:Yes'], name: 'hap' }, ['Hapur']],
+      [{ cell: ['AUDITED:Yes'], batch: 'NONE' }, []],
+      // A later filter on the same column wins; an unknown column or a value without a key is ignored.
+      [{ cell: ['AUDITED:No', 'AUDITED:Yes'] }, ['Agra (East)', 'Hapur']],
+      [{ cell: ['NOPE:Yes', 'Yes'] }, ['Agra (East)', 'Etah', 'Hapur', 'Mau']],
+    ])('filters by %o', async (query, names) => {
+      expect((await get(query as Record<string, unknown>)).items.map((i) => i.name)).toEqual(names);
+    });
+
+    it("lists each text column's values with their counts; with no filters, over the whole State", async () => {
+      expect((await get()).columnOptions).toEqual([
+        {
+          key: 'AUDITED',
+          values: [
+            { value: 'Yes', count: 2 },
+            { value: 'In Progress', count: 1 },
+            { value: 'Not Started', count: 1 },
+          ],
+        },
+        { key: 'ELECTED_BODY', values: [{ value: 'Elected', count: 4 }] },
+      ]);
+    });
+
+    it("counts each column's choices like Excel: over the rows passing every other filter, not its own", async () => {
+      const result = await get({ cell: ['AUDITED:Yes'] });
+
+      // Audited's own filter is left out, so all its choices stay; Elected body counts only Agra and Hapur.
+      expect(result.columnOptions).toEqual([
+        {
+          key: 'AUDITED',
+          values: [
+            { value: 'Yes', count: 2 },
+            { value: 'In Progress', count: 1 },
+            { value: 'Not Started', count: 1 },
+          ],
+        },
+        { key: 'ELECTED_BODY', values: [{ value: 'Elected', count: 2 }] },
+      ]);
+    });
+
+    it('counts the choices within the selected tab and text filters', async () => {
+      expect((await get({ eligibility: 'ELIGIBLE' })).columnOptions[0].values).toEqual([{ value: 'Yes', count: 1 }]);
+      expect((await get({ name: 'a' })).columnOptions[0].values).toEqual([
+        { value: 'Yes', count: 2 },
+        { value: 'In Progress', count: 1 },
+        { value: 'Not Started', count: 1 },
+      ]);
+      expect((await get({ code: '80201' })).columnOptions[0].values).toEqual([{ value: 'In Progress', count: 1 }]);
+    });
+
+    it.each([
+      // Agra is in Batch 1, Hapur in Batch 3; Etah and Mau are in no letter.
+      [
+        {},
+        [
+          { batchNumber: 1, count: 1 },
+          { batchNumber: 3, count: 1 },
+        ],
+        2,
+      ],
+      // The batch filter is left out of its own choices.
+      [
+        { batch: '1' },
+        [
+          { batchNumber: 1, count: 1 },
+          { batchNumber: 3, count: 1 },
+        ],
+        2,
+      ],
+      [{ eligibility: 'INELIGIBLE' }, [{ batchNumber: 3, count: 1 }], 2],
+      [
+        { cell: ['AUDITED:Yes'] },
+        [
+          { batchNumber: 1, count: 1 },
+          { batchNumber: 3, count: 1 },
+        ],
+        0,
+      ],
+    ])('counts the Batch choices over the rows passing the other filters: %o', async (query, batches, notInLetter) => {
+      const result = await get(query);
+      expect(result.batchOptions).toEqual({ batches, notInLetter });
+      // The tabs and the summary stay State-wide.
+      expect(result.counts.batches).toEqual([
+        { batchNumber: 1, count: 1 },
+        { batchNumber: 3, count: 1 },
+      ]);
+    });
+
+    it("ignores a filter on an amount column, whose figure isn't its cell text", () => {
+      const columns = [
+        { key: 'FC_UNSPENT', kind: 'amount' as const },
+        { key: 'AUDITED', kind: 'value' as const },
+      ];
+      expect(parseCellFilters(['FC_UNSPENT:Nil', 'AUDITED:Yes'], columns)).toEqual([[1, 'Yes']]);
+    });
+
+    it('treats an empty census code as none, so the SB code is shown, filtered and sorted', async () => {
+      expectedUlbs.resolve.mockResolvedValue(ULBS.map((u) => (u.ulbId === U4 ? { ...u, censusCode: '' } : u)));
+
+      expect((await get({ code: 'sb33' })).items.map((i) => i.name)).toEqual(['Mau']);
+      expect((await get({ sortBy: 'code', sortOrder: 'desc' })).items[0].name).toBe('Mau');
+    });
+
+    it('offers one "Returned" choice for every return, which finds them all', async () => {
+      eligibility.resolveUlbLevelEligibility.mockResolvedValue({
+        perCriterion: criteria({
+          ...AUDITED_EVIDENCE,
+          [U2]: ['INELIGIBLE', FORM_STATUS.RETURNED_BY_STATE],
+          [U4]: ['INELIGIBLE', FORM_STATUS.RETURNED_BY_SO],
+        }),
+      });
+      const result = await get({ cell: ['AUDITED:Returned'] });
+
+      expect(result.columnOptions[0].values).toEqual([
+        { value: 'Returned', count: 2 },
+        { value: 'Yes', count: 2 },
+      ]);
+      expect(result.items.map((i) => i.name)).toEqual(['Etah', 'Mau']);
+    });
+  });
+
+  describe('sorting', () => {
+    it.each([
+      ['name', 'asc', ['Agra (East)', 'Etah', 'Hapur', 'Mau']],
+      ['name', 'desc', ['Mau', 'Hapur', 'Etah', 'Agra (East)']],
+      // Digits before letters, numerically: 802001 ... then SB33.
+      ['code', 'asc', ['Agra (East)', 'Etah', 'Hapur', 'Mau']],
+      ['code', 'desc', ['Mau', 'Hapur', 'Etah', 'Agra (East)']],
+      // No batch goes last either way, in the build's order.
+      ['batch', 'asc', ['Agra (East)', 'Hapur', 'Etah', 'Mau']],
+      ['batch', 'desc', ['Hapur', 'Agra (East)', 'Etah', 'Mau']],
+      // Hapur has no allocation, so it is last either way.
+      ['tied', 'asc', ['Mau', 'Etah', 'Agra (East)', 'Hapur']],
+      ['untied', 'desc', ['Agra (East)', 'Etah', 'Mau', 'Hapur']],
+    ])('sorts by %s %s', async (sortBy, sortOrder, names) => {
+      expect((await get({ sortBy, sortOrder })).items.map((i) => i.name)).toEqual(names);
+    });
+
+    it('sorts ascending when no order is given', async () => {
+      expect((await get({ sortBy: 'name' })).items.map((i) => i.name)).toEqual(['Agra (East)', 'Etah', 'Hapur', 'Mau']);
+      expect((await get({ sortBy: 'tied' })).items.map((i) => i.name)).toEqual(['Mau', 'Etah', 'Agra (East)', 'Hapur']);
+    });
+
+    it('sorts before paging, so each page and its numbers follow the order', async () => {
+      const result = await get({ sortBy: 'tied', sortOrder: 'desc', limit: 2, page: 2 });
+
+      expect(result.items.map((i) => [i.slNo, i.name])).toEqual([
+        [3, 'Mau'],
+        [4, 'Hapur'],
+      ]);
+    });
+
+    it('sorts only the filtered rows', async () => {
+      expect(
+        (await get({ cell: ['AUDITED:Yes'], sortBy: 'name', sortOrder: 'desc' })).items.map((i) => i.name),
+      ).toEqual(['Hapur', 'Agra (East)']);
+    });
   });
 
   it('escapes regex characters in the search', async () => {

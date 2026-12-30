@@ -1,5 +1,6 @@
 import type { ClaimLetterCriterionDetail } from '../services/eligibility/claim-letter-eligibility.service';
 import {
+  asksGtcLastClaim,
   buildAnnexureCell,
   describeSfc,
   formatAwardPeriod,
@@ -83,6 +84,15 @@ describe('claim letter letter helpers', () => {
     expect([1, 2, 3, 6].map(ordinal)).toEqual(['1st', '2nd', '3rd', '6th']);
   });
 
+  it.each([
+    ['an installment 1 draft', 1, 2, undefined, true],
+    ['a submitted letter without a selection', 1, 15, { gtcTransferredInTime: 'yes' }, false],
+    ['a submitted letter with its selection', 1, 5, { gtcInstallment: '2nd', gtcYear: '2022-23' }, true],
+    ['an installment 2 draft', 2, 2, { gtcInstallment: '2nd', gtcYear: '2022-23' }, false],
+  ])('asks for the last claim: %s', (_name, installment, currentFormStatus, letterDetails, expected) => {
+    expect(asksGtcLastClaim({ installment, currentFormStatus, letterDetails })).toBe(expected);
+  });
+
   it('formats ISO dates in UTC and the as-on stamp in IST', () => {
     expect(formatIsoDate('2026-03-14T00:00:00.000Z')).toBe('14 Mar 2026');
     expect(formatIsoDate('not a date')).toBeNull();
@@ -149,6 +159,11 @@ describe('claim letter letter helpers', () => {
       expect(buildAnnexureCell(c, ulb, 0)).toBe('No');
     });
 
+    it('an automatic exemption with an old rejected request still prints Newly Formed ULB', () => {
+      const c = criterion({ buckets: new Map([[ulb, 'EXEMPTED']]), discretionaryExemptions: new Map([[ulb, 6]]) });
+      expect(buildAnnexureCell(c, ulb, 0)).toBe('Newly Formed ULB');
+    });
+
     it('2. the 14th FC column prints the unspent amount (or Nil), with the exemption note', () => {
       const fc = criterion({ type: 'FC_UNSPENT_STATE', evaluationLevel: 'FORM_AND_ROW' });
       expect(buildAnnexureCell(fc, ulb, 1850000)).toBe('18.50');
@@ -175,7 +190,7 @@ describe('claim letter letter helpers', () => {
       expect(buildAnnexureCell(eb, 'c', 0)).toBe('6th Schedule');
     });
 
-    it('4. a row-level criterion without a row prints Yes when exempt, else Not submitted', () => {
+    it('4. a row-level criterion without a row prints Newly Formed ULB when exempt, else Not submitted', () => {
       const eb = criterion({
         type: 'ELECTED_BODY',
         evaluationLevel: 'FORM_AND_ROW',
@@ -184,11 +199,11 @@ describe('claim letter letter helpers', () => {
           ['missing', 'INELIGIBLE'],
         ]),
       });
-      expect(buildAnnexureCell(eb, 'new', 0)).toBe('Yes');
+      expect(buildAnnexureCell(eb, 'new', 0)).toBe('Newly Formed ULB');
       expect(buildAnnexureCell(eb, 'missing', 0)).toBe('Not submitted');
     });
 
-    it('5. other criteria print Yes / No', () => {
+    it('5. other criteria print Yes / No, and Newly Formed ULB for an automatic new-ULB exemption', () => {
       const slb = criterion({
         buckets: new Map([
           ['ok', 'ELIGIBLE'],
@@ -198,7 +213,7 @@ describe('claim letter letter helpers', () => {
       });
       expect(['ok', 'auto', 'bad', 'unknown'].map((id) => buildAnnexureCell(slb, id, 0))).toEqual([
         'Yes',
-        'Yes',
+        'Newly Formed ULB',
         'No',
         'No',
       ]);

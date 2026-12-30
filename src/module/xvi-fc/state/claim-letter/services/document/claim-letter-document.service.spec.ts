@@ -59,6 +59,7 @@ describe('ClaimLetterDocumentService', () => {
   ];
 
   let parent: Record<string, unknown>;
+  let loadFormConfig: jest.Mock;
   let service: ClaimLetterDocumentService;
   let eligibility: { resolveUlbLevelEligibility: jest.Mock; resolveDevolutionAllocations: jest.Mock };
   let redis: { get: jest.Mock; set: jest.Mock };
@@ -105,6 +106,7 @@ describe('ClaimLetterDocumentService', () => {
       installment: 1,
       batchNumber: 2,
       revision: 3,
+      currentFormStatus: 2,
       letterDetails: {
         departmentName: 'Urban Development Department',
         departmentAddress: 'Block 4,\nCapital Road',
@@ -115,6 +117,7 @@ describe('ClaimLetterDocumentService', () => {
         sfcAtrDate: '2026-03-14T00:00:00.000Z',
       },
     };
+    loadFormConfig = jest.fn().mockResolvedValue({ letterQuestions });
     batchModel = { findOne: jest.fn(() => q(parent)) };
     sfcModel = { findOne: jest.fn(() => q({ data: { whichAwardPeriod: '6th SFC', awardPeriod: '2026-2031' } })) };
     redis = { get: jest.fn().mockResolvedValue(null), set: jest.fn().mockResolvedValue(undefined) };
@@ -204,10 +207,7 @@ describe('ClaimLetterDocumentService', () => {
             ]),
           },
         },
-        {
-          provide: ClaimLetterFormJsonService,
-          useValue: { loadFormConfig: jest.fn().mockResolvedValue({ letterQuestions }) },
-        },
+        { provide: ClaimLetterFormJsonService, useValue: { loadFormConfig } },
         { provide: RedisService, useValue: redis },
         { provide: ExemptionResolverService, useValue: exemptionResolver },
         { provide: ConfigService, useValue: { get: () => 'test' } },
@@ -349,6 +349,54 @@ describe('ClaimLetterDocumentService', () => {
           '(ATR) on its recommendations, dated 14 Mar 2026. ' +
           'The recommendations of the SFC are applicable for the period FY 2026-31.',
       );
+    });
+
+    describe("row A a) with the State's last claim configured", () => {
+      const FIXED = 'a) GTC of the 2nd installment of FY 2025-26 submitted by the State.';
+      const rowAa = async () =>
+        (await service.getDocument(claimLetterId, stateUser)).data!.letter.compliance[0].status[0];
+      const select = (gtcInstallment: string, gtcYear: string) =>
+        Object.assign(parent['letterDetails'] as object, { gtcInstallment, gtcYear });
+
+      beforeEach(() =>
+        loadFormConfig.mockResolvedValue({
+          letterQuestions: [
+            ...letterQuestions,
+            { key: 'gtcInstallment', formFieldType: 'select', label: 'Installment', options: ['1st', '2nd'] },
+            { key: 'gtcYear', formFieldType: 'select', label: 'Financial year', options: ['2022-23', '2025-26'] },
+          ],
+        }),
+      );
+
+      it('a draft has two blank slots, then prints what the State selected', async () => {
+        const blank = await rowAa();
+        expect(text(blank)).toBe('a) GTC of the <1st/2nd> installment of FY <YYYY-YY> submitted by the State.');
+        expect(blank.runs.flatMap((r) => (r.field ? [[r.field, r.placeholder]] : []))).toEqual([
+          ['gtcInstallment', true],
+          ['gtcYear', true],
+        ]);
+
+        select('1st', '2022-23');
+        const filled = await rowAa();
+        expect(text(filled)).toBe('a) GTC of the 1st installment of FY 2022-23 submitted by the State.');
+        expect(placeholders(filled)).toEqual([]);
+      });
+
+      it('a letter submitted without a selection, or for installment 2, keeps the fixed text', async () => {
+        parent['currentFormStatus'] = 15;
+        expect(await rowAa()).toEqual({ runs: [{ text: FIXED }] });
+
+        parent['currentFormStatus'] = 2;
+        parent['installment'] = 2;
+        expect(text(await rowAa())).toBe('a) GTC of the 1st installment of FY 2026-27 submitted by the State.');
+      });
+
+      it('a submitted letter keeps its selection, even after the questions leave the config', async () => {
+        parent['currentFormStatus'] = 5;
+        select('2nd', '2022-23');
+        loadFormConfig.mockResolvedValue({ letterQuestions });
+        expect(text(await rowAa())).toBe('a) GTC of the 2nd installment of FY 2022-23 submitted by the State.');
+      });
     });
 
     it('row B prints the Entire State SFC exemption, with no SFC details or ATR date, while it counts', async () => {

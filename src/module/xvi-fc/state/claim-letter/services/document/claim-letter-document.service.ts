@@ -43,6 +43,7 @@ import {
   CLAIM_LETTER_DOCUMENT_CACHE_CHUNK_ROWS,
   CLAIM_LETTER_DOCUMENT_CACHE_TTL_SECONDS,
   CLAIM_LETTER_DOCUMENT_PAGE_SIZE,
+  CLAIM_LETTER_GTC_LAST_CLAIM_KEYS,
   CLAIM_LETTER_ROW_CRITERIA,
   CLAIM_LETTER_SIXTH_SCHEDULE_VALUE,
   type ClaimLetterDetailKey,
@@ -50,6 +51,7 @@ import {
 import { buildClaimLetterRefNo, sumAmountsExactly } from '../../helpers/claim-letter-financial.helpers';
 import { resolveSfcExemptionStatus } from '../../helpers/claim-letter-sfc-exemption.helpers';
 import {
+  asksGtcLastClaim,
   b,
   buildAnnexureCell,
   criterionColumn,
@@ -61,6 +63,7 @@ import {
   formatFractionOrNil,
   formatIstDateTime,
   formatPercent,
+  hasGtcLastClaim,
   ordinal,
   para,
   ph,
@@ -531,6 +534,10 @@ export class ClaimLetterDocumentService {
     const value = (key: ClaimLetterDetailKey) => formatDetailValue(details[key], questions.get(key));
     const slot = (key: ClaimLetterDetailKey, opts?: { bold?: boolean; lead?: string }) =>
       slotRun(key, value(key), CLAIM_LETTER_DETAIL_PLACEHOLDERS[key], opts);
+    // Saved values keep printing if the questions are later taken out of formjson 26.
+    const showsLastClaim =
+      asksGtcLastClaim(parent) &&
+      (hasGtcLastClaim(details) || CLAIM_LETTER_GTC_LAST_CLAIM_KEYS.some((key) => questions.has(key)));
 
     const annexureMeta: ClaimLetterAnnexure = {
       title: 'Annexure',
@@ -552,7 +559,7 @@ export class ClaimLetterDocumentService {
       batchNumber: parent.batchNumber,
       resubmissionNumber: parent.resubmissionNumber ?? 0,
       asOn: annexure.asOn,
-      letter: this.buildCoveringLetter(parent, annexure, sfc, slot),
+      letter: this.buildCoveringLetter(parent, annexure, sfc, showsLastClaim, slot),
       annexure: annexureMeta,
       counts: annexure.counts,
     };
@@ -562,6 +569,7 @@ export class ClaimLetterDocumentService {
     parent: ClaimLetterDocumentParent,
     annexure: ClaimLetterAnnexureMeta,
     sfc: SfcLetterValues,
+    showsLastClaim: boolean,
     slot: (key: ClaimLetterDetailKey, opts?: { bold?: boolean; lead?: string }) => ClaimLetterRun,
   ): ClaimLetterCoveringLetter {
     const state = annexure.stateName;
@@ -580,7 +588,15 @@ export class ClaimLetterDocumentService {
         para([t('c) If no, penal interest transferred')]),
       ],
       status: [
-        para([t(`a) GTC of the ${previousInstallmentLabel(parent.installment, fy)} submitted by the State.`)]),
+        showsLastClaim
+          ? para([
+              t('a) GTC of the '),
+              slot('gtcInstallment'),
+              t(' installment of FY '),
+              slot('gtcYear'),
+              t(' submitted by the State.'),
+            ])
+          : para([t(`a) GTC of the ${previousInstallmentLabel(parent.installment, fy)} submitted by the State.`)]),
         para([t('b) '), slot('gtcTransferredInTime')]),
         para([t('c) '), slot('gtcPenalInterestDetails')]),
       ],

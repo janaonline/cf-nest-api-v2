@@ -115,10 +115,7 @@ export class ClaimLetterSubmitService {
     if (!signedFile) {
       throw new BadRequestException('A signed claim letter file must be uploaded before submitting.');
     }
-    await this.letterDetailsService.assertComplete(
-      { state: parent.state, year: parent.year, letterDetails: parent.letterDetails },
-      'submitting',
-    );
+    await this.letterDetailsService.assertComplete(parent, 'submitting');
     await this.assertBatchStillEligible(parent);
     await this.finalPdfService.assertReviewedKey(parent, finalPdfSourceKey);
     const rules = await this.assertNoUlbLeftOut(parent, confirmedUlbsLeftOut);
@@ -307,8 +304,8 @@ export class ClaimLetterSubmitService {
 
     const remaining = new Set(remainingUlbIds);
     const names = expectedUlbs.filter((u) => remaining.has(u.ulbId)).map((u) => u.name);
-    if (!lastLetterNeedsAllUlbs) throw ulbsLeftOutNotConfirmedError(maxClaimLetters, names);
-    throw new BadRequestException(ulbsLeftOutMessage(maxClaimLetters, names));
+    if (!lastLetterNeedsAllUlbs) throw ulbsLeftOutNotConfirmedError(names);
+    throw new BadRequestException(ulbsLeftOutMessage(names));
   }
 
   /** Mirrors ClaimLetterAssemblyService's lease cutoff. */
