@@ -9,7 +9,7 @@ import type { ClaimLetterColumn, ClaimLetterParagraph, ClaimLetterRun } from '..
 export const FC_UNSPENT_CRITERION_TYPE = 'FC_UNSPENT_STATE';
 const EXEMPTION_REQUESTED = 'Exemption requested';
 const EXEMPTED = 'Exempted';
-const AUTO_EXEMPTED = 'Auto Exempted';
+const NEWLY_FORMED_ULB = 'Newly Formed ULB';
 const IST_OFFSET_MS = 330 * 60 * 1000;
 const NBSP = ' ';
 
@@ -178,8 +178,8 @@ export function discretionaryExemptionText(status: number | undefined): string |
  * 2. 14th FC: unspent amount in lakh if above 0, else "Nil".
  * 3. Row-level criterion with a row: the value as entered, + " (pending review)" if not accepted, or
  *    "Expired (20 Dec 2026)" when its term (`rowExpiry`) has ended.
- * 4. Row-level criterion without a row: "Auto Exempted" when exempt, else "Not submitted".
- * 5. Others: ELIGIBLE "Yes", EXEMPTED "Auto Exempted", INELIGIBLE "No".
+ * 4. Row-level criterion without a row: "Newly Formed ULB" when exempt, else "Not submitted".
+ * 5. Others: ELIGIBLE "Yes", EXEMPTED "Newly Formed ULB", INELIGIBLE "No".
  * In 4 and 5 only an automatic new-ULB exemption can still be EXEMPTED; requests are answered in 1.
  */
 export function buildAnnexureCell(criterion: ClaimLetterCriterionDetail, ulbId: string, unspentRupees: number): string {
@@ -199,8 +199,8 @@ export function buildAnnexureCell(criterion: ClaimLetterCriterionDetail, ulbId: 
       if (evidence.expiry?.state === 'ENDED') return expiredLabel(evidence.expiry.expiresOn);
       return value;
     }
-    return bucket === 'EXEMPTED' ? AUTO_EXEMPTED : 'Not submitted';
+    return bucket === 'EXEMPTED' ? NEWLY_FORMED_ULB : 'Not submitted';
   }
-  if (bucket === 'EXEMPTED') return AUTO_EXEMPTED;
+  if (bucket === 'EXEMPTED') return NEWLY_FORMED_ULB;
   return bucket === 'ELIGIBLE' ? 'Yes' : 'No';
 }
