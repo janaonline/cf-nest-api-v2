@@ -135,7 +135,12 @@ type UlbFilingContext = {
   formStatusByFormId: Map<number, Map<string, number>>;
   /** Per reason, the ULBs already exempt from that form as new ULBs (Dynamic Year Access). */
   automaticUlbsByFormId: Map<number, Set<string>>;
-  electedBody: { eligibleValues: unknown[]; statusByUlb: Map<string, string> } | null;
+  electedBody: {
+    eligibleValues: unknown[];
+    statusByUlb: Map<string, string>;
+    /** ULBs with a row on the active dataset, whatever its value or term. */
+    ulbsWithRow: Set<string>;
+  } | null;
   unspent: {
     rowField: string;
     eligibleValues: unknown[];
@@ -727,6 +732,7 @@ export class RequestExemptionService {
     return {
       eligibleValues: rowMatch?.rowEligibleValues ?? [],
       statusByUlb: new Map(counted.map((row) => [String(row.ulbId), row.electedBodyStatus!])),
+      ulbsWithRow: new Set(rows.map((row) => String(row.ulbId))),
     };
   }
 
@@ -767,9 +773,13 @@ export class RequestExemptionService {
     const key = String(ulb);
     this.assertNoOpenRequest(context.existingByUlb.get(key) ?? null, ulb, reasonForExemption, reasonLabelById);
 
-    // The claim check's own rule: an automatic exemption counts only with no form record, or the exempt one.
+    // The claim check's own rule: an automatic exemption counts only with no form record, or the exempt one. For
+    // Elected Body and FC Unspent the record is the ULB's row, so a ULB with a row is judged on it and may need the
+    // request.
     const automatic = reasonForExemption.filter((formId) => {
       if (!context.automaticUlbsByFormId.get(formId)?.has(key)) return false;
+      if (formId === EULB_FORM_ID) return !context.electedBody?.ulbsWithRow.has(key);
+      if (formId === FC_UNSPENT_FORM_ID) return !context.unspent?.rowByUlb.has(key);
       const statusId = context.formStatusByFormId.get(formId)?.get(key);
       return statusId === undefined || statusId === FORM_STATUS.EXEMPTED_ACKNOWLEDGED;
     });

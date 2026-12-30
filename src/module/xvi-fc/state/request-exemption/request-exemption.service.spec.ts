@@ -803,6 +803,90 @@ describe('RequestExemptionService', () => {
 
         expect(exemptionResolver.resolveBulk).not.toHaveBeenCalled();
       });
+
+      describe('Elected Body and FC Unspent, which have a row per ULB instead of a form record', () => {
+        const electedBodyRow = (row: Record<string, unknown> | null) => {
+          electedBodyFormModel.findOne.mockReturnValue(q({ activeDatasetVersion: 2 }));
+          electedBodyRowModel.findOne.mockReturnValue(q(row));
+        };
+        const claimConfig = (config: Record<string, unknown>) =>
+          formJsonService.findActiveByDesignYearAndFormId.mockResolvedValue({
+            claimEligibility: { evaluator: { config } },
+          });
+
+        it.each([
+          ['is "Not Constituted"', { electedBodyStatus: 'Not Constituted' }],
+          ['has no value yet', {}],
+          [
+            'is "Constituted" but its term has ended',
+            { electedBodyStatus: 'Constituted', dateOfExpiry: new Date('2020-01-01T00:00:00.000Z') },
+          ],
+        ])(
+          'allows the Elected Body request when the row %s, which the claim check judges instead',
+          async (_name, row) => {
+            automatic(23, ulbOid);
+            electedBodyRow(row);
+            claimConfig({
+              rowEligibleValues: ['Constituted', '6th Schedule'],
+              rowExpiry: { dateField: 'dateOfExpiry', appliesToValues: ['Constituted'], excludeEnded: true },
+            });
+            model.create.mockResolvedValue([{ _id: new Types.ObjectId() }]);
+
+            await expect(submit([23])).resolves.toBeDefined();
+          },
+        );
+
+        it.each([
+          ['nothing is uploaded yet', false],
+          ['the upload has no row for the ULB', true],
+        ])('refuses (409) the Elected Body request when %s', async (_name, hasUpload) => {
+          automatic(23, ulbOid);
+          if (hasUpload) electedBodyRow(null);
+
+          await expect(submit([23])).rejects.toThrow(
+            'This ULB is already exempt as a new ULB from: Election / ULB constitution status.',
+          );
+        });
+
+        it('says the ULB already meets the requirement when its row is Constituted', async () => {
+          automatic(23, ulbOid);
+          electedBodyRow({ electedBodyStatus: 'Constituted' });
+
+          await expect(submit([23])).rejects.toThrow(`This ULB's Elected Body status is already "Constituted"`);
+        });
+
+        it('judges each selected ULB on its own row', async () => {
+          const other = new Types.ObjectId();
+          automatic(23, ulbOid, other);
+          electedBodyFormModel.findOne.mockReturnValue(q({ activeDatasetVersion: 2 }));
+          electedBodyRowModel.findOne.mockImplementation((filter: { ulbId: Types.ObjectId }) =>
+            q(filter.ulbId.equals(ulbOid) ? { electedBodyStatus: 'Not Constituted' } : null),
+          );
+          ulbModel.find.mockReturnValue(
+            q([
+              { _id: ulbOid, name: 'Pakyong Nagar Panchayat' },
+              { _id: other, name: 'Soreng Nagar Panchayat' },
+            ]),
+          );
+
+          const error = await submit([23], [ulbOid.toString(), other.toString()]).catch((e: unknown) => e);
+
+          expect((error as ConflictException).message).toContain('1 of 2 selected ULBs');
+          expect((error as ConflictException).message).toContain('Soreng Nagar Panchayat: This ULB is already exempt');
+          expect((error as ConflictException).message).not.toContain('Pakyong');
+        });
+
+        it('allows the FC Unspent request when the ULB has an unspent balance row, and refuses it without one', async () => {
+          automatic(25, ulbOid);
+          claimConfig({ rowStatusField: 'eligibility', rowEligibleValues: [true], defaultWhenNoRow: 'ELIGIBLE' });
+          model.create.mockResolvedValue([{ _id: new Types.ObjectId() }]);
+
+          await expect(submit([25])).resolves.toBeDefined();
+
+          unspentRowModel.findOne.mockReturnValue(q(null));
+          await expect(submit([25])).rejects.toThrow('This ULB is already exempt as a new ULB from:');
+        });
+      });
     });
 
     describe("Unspent balance (25), checked by the ULB's row like Elected Body", () => {
