@@ -10,6 +10,7 @@ import {
   IsString,
   Matches,
   Max,
+  MaxLength,
   Min,
   Validate,
   ValidateNested,
@@ -28,6 +29,11 @@ export const ACCOUNT_NUMBER_REGEX = /^\d{9,18}$/;
 const trimString = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value);
 const trimUppercaseString = ({ value }: { value: unknown }) =>
   typeof value === 'string' ? value.trim().toUpperCase() : value;
+/** PFMS codes (Agency Unique ID, SLS Code): upper case with every space removed (TS-1442). */
+export const toUpperNoSpaces = (value: unknown): unknown =>
+  typeof value === 'string' ? value.replace(/\s+/g, '').toUpperCase() : value;
+export const PFMS_CODE_MAX_LENGTH = 50;
+export const PFMS_AGENCY_NAME_MAX_LENGTH = 200;
 const trimNullableString = ({ value }: { value: unknown }) =>
   typeof value === 'string' ? value.trim() : value;
 
@@ -147,6 +153,25 @@ export class SubmitXviFcBankAccountDto {
   @IsMongoId()
   @IsNotEmpty()
   designYearId!: string;
+
+  /** PFMS agency details (TS-1442). Required on every submit; forms submitted before them simply lack them. */
+  @Transform(({ value }) => toUpperNoSpaces(value))
+  @IsString()
+  @IsNotEmpty({ message: 'Agency Unique ID is required.' })
+  @MaxLength(PFMS_CODE_MAX_LENGTH)
+  agencyUniqueId!: string;
+
+  @Transform(trimString)
+  @IsString()
+  @IsNotEmpty({ message: 'Agency Name is required.' })
+  @MaxLength(PFMS_AGENCY_NAME_MAX_LENGTH)
+  agencyName!: string;
+
+  @Transform(({ value }) => toUpperNoSpaces(value))
+  @IsString()
+  @IsNotEmpty({ message: 'SLS Code is required.' })
+  @MaxLength(PFMS_CODE_MAX_LENGTH)
+  slsCode!: string;
 
   @Transform(trimUppercaseString)
   @IsString()

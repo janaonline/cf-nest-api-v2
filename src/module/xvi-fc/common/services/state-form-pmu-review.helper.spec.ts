@@ -31,10 +31,27 @@ describe('StateFormPmuReviewHelper', () => {
 
       expect(formModel.findOneAndUpdate).toHaveBeenCalledWith(
         { _id: formId },
-        { $set: { currentFormStatus: 15, auditRevision: 2 } },
+        { $set: { markedIneligible: false, currentFormStatus: 15, auditRevision: 2 } },
         { new: true },
       );
       expect(result).toBe(updatedDoc);
+    });
+
+    it('keeps markedIneligible when the caller sets it (TS-1490)', async () => {
+      const formId = new Types.ObjectId();
+      const formModel = { findOneAndUpdate: jest.fn().mockReturnValue(q({ _id: formId })) };
+
+      await helper.transitionForm({
+        formModel: formModel as never,
+        formId,
+        setFields: { currentFormStatus: 14, markedIneligible: true },
+      });
+
+      expect(formModel.findOneAndUpdate).toHaveBeenCalledWith(
+        { _id: formId },
+        { $set: { markedIneligible: true, currentFormStatus: 14 } },
+        { new: true },
+      );
     });
 
     it('also pins expectedFields, and reports a 409 when the form no longer holds them', async () => {
@@ -52,7 +69,7 @@ describe('StateFormPmuReviewHelper', () => {
       ).rejects.toThrow(ConflictException);
       expect(formModel.findOneAndUpdate).toHaveBeenCalledWith(
         { _id: formId, currentFormStatus: 5, activeDatasetVersion: 2 },
-        { $set: { currentFormStatus: 13 } },
+        { $set: { markedIneligible: false, currentFormStatus: 13 } },
         { new: true },
       );
     });

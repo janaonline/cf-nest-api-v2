@@ -1,15 +1,16 @@
-import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Logger, NotFoundException } from '@nestjs/common';
 import { Types } from 'mongoose';
 import { FORM_STATUS, getFormStatusLabel } from 'src/common/constants/form-status.constants';
 import type { AuthUser } from 'src/module/auth/auth-user.interface';
 import { Scope } from 'src/module/auth/enum/roles-xvi-fc.enum';
 import type {
+  AdminActionBulkApplyInput,
   AdminFormActionAdapter,
   AdminFormRecord,
   AdminWorkflowAction,
 } from 'src/module/xvi-fc/common/admin-workflow/admin-workflow.types';
 import { AdminFormActionsService } from './admin-form-actions.service';
-import type { AdminFormActionDto } from './dto/admin-form-actions.dto';
+import type { AdminFormActionDto, AdminFormBulkActionDto } from './dto/admin-form-actions.dto';
 
 const admin = { _id: new Types.ObjectId().toString(), role: 'ADMIN', scope: Scope.ADMIN } as unknown as AuthUser;
 const stateUser = { _id: new Types.ObjectId().toString(), role: 'STATE', scope: Scope.STATE } as unknown as AuthUser;
@@ -49,12 +50,24 @@ const validDto = (overrides: Partial<AdminFormActionDto> = {}): AdminFormActionD
 describe('AdminFormActionsService', () => {
   let adapter: AdminFormActionAdapter;
   let mocks: Record<
-    'listUlbs' | 'findRecord' | 'getBlockReason' | 'applyAction' | 'getHistory' | 'notifyUlb',
+    | 'listUlbs'
+    | 'findRecord'
+    | 'getBlockReason'
+    | 'applyAction'
+    | 'getHistory'
+    | 'notifyUlb'
+    | 'findRecords'
+    | 'getBlockReasons'
+    | 'applyActionBulk'
+    | 'notifyUlbBulk'
+    | 'findCandidates',
     jest.Mock
   >;
   let config: { getActions: jest.Mock; getStatusLabels: jest.Mock };
   let claimGuard: { touchClaimUndoGuard: jest.Mock };
   let session: Record<string, jest.Mock>;
+  let connection: { startSession: jest.Mock };
+  let ulbModel: { find: jest.Mock };
   let service: AdminFormActionsService;
   const calls: string[] = [];
 
@@ -76,6 +89,11 @@ describe('AdminFormActionsService', () => {
       applyAction: tracked('apply', true),
       getHistory: jest.fn().mockResolvedValue([]),
       notifyUlb: tracked('notify'),
+      findRecords: jest.fn().mockResolvedValue(new Map()),
+      getBlockReasons: jest.fn().mockResolvedValue(new Map()),
+      applyActionBulk: jest.fn().mockResolvedValue(true),
+      notifyUlbBulk: jest.fn().mockResolvedValue(undefined),
+      findCandidates: jest.fn().mockResolvedValue([]),
     };
     adapter = {
       formId: 32,
@@ -98,13 +116,15 @@ describe('AdminFormActionsService', () => {
     const userModel = {
       findById: () => ({ select: () => ({ lean: () => ({ exec: () => Promise.resolve({ name: 'A. Kumar' }) }) }) }),
     };
-    const connection = { startSession: jest.fn().mockResolvedValue(session) };
+    connection = { startSession: jest.fn().mockResolvedValue(session) };
+    ulbModel = { find: jest.fn(() => ({ lean: () => ({ exec: () => Promise.resolve([]) }) })) };
     service = new AdminFormActionsService(
       [adapter],
       config as never,
       claimGuard as never,
       userModel as never,
       connection as never,
+      ulbModel as never,
     );
   });
 
@@ -123,7 +143,20 @@ describe('AdminFormActionsService', () => {
   describe('listForms', () => {
     it('lists only forms whose config has at least one valid action', async () => {
       expect((await service.listForms(yearId, admin)).data).toEqual([
-        { formId: 32, formName: 'Service Level Benchmarks' },
+        {
+          formId: 32,
+          formName: 'Service Level Benchmarks',
+          // The list page's bulk button needs the dialog rules and the statuses the action starts from.
+          actions: [
+            expect.objectContaining({
+              action: 'RETURN_TO_ULB',
+              label: 'Return to ULB',
+              toStatusLabel: 'Returned',
+              fromStatuses: [8],
+              remark: returnAction.remark,
+            }),
+          ],
+        },
       ]);
 
       config.getActions.mockResolvedValue({ formJsonId: null, actions: [], labelOf });
@@ -314,6 +347,258 @@ describe('AdminFormActionsService', () => {
       mocks.notifyUlb.mockRejectedValue(new Error('smtp down'));
       await expect(service.perform(32, yearId, ulbId, validDto(), admin, req)).resolves.toMatchObject({
         success: true,
+      });
+    });
+  });
+
+  describe('bulk', () => {
+    const stateA = new Types.ObjectId();
+    const stateB = new Types.ObjectId();
+    const recordFor = (ulb: string, overrides: Partial<AdminFormRecord> = {}): AdminFormRecord => ({
+      recordId: new Types.ObjectId(),
+      ulbId: new Types.ObjectId(ulb),
+      stateId: stateA,
+      yearId: new Types.ObjectId(yearId),
+      status: FORM_STATUS.APPROVED_BY_STATE,
+      ...overrides,
+    });
+    const mapOf = (records: AdminFormRecord[]) => new Map(records.map((r) => [String(r.ulbId), r]));
+    const newUlb = () => new Types.ObjectId().toString();
+    const bulkDto = (ulbIds: string[], overrides: Partial<AdminFormBulkActionDto> = {}): AdminFormBulkActionDto => ({
+      action: 'RETURN_TO_ULB',
+      items: ulbIds.map((id) => ({ ulbId: id, expectedStatus: FORM_STATUS.APPROVED_BY_STATE })),
+      remark: '  Please correct the water supply coverage.  ',
+      requestedBy: ' S. Das, Nodal Officer ',
+      ...overrides,
+    });
+    const errorOf = (results: { ulbId: string; error?: string }[] | undefined, id: string) =>
+      results?.find((r) => r.ulbId === id)?.error;
+
+    describe('performBulk', () => {
+      it('returns the eligible ULBs and skips each other one with its own reason', async () => {
+        const [ok, changed, locked, noForm, noState] = [newUlb(), newUlb(), newUlb(), newUlb(), newUlb()];
+        const records = [recordFor(ok), recordFor(changed), recordFor(locked), recordFor(noState, { stateId: null })];
+        mocks.findRecords
+          .mockResolvedValueOnce(mapOf(records))
+          // Inside the transaction one form has moved on since the page loaded.
+          .mockResolvedValueOnce(
+            mapOf([records[0], { ...records[1], status: FORM_STATUS.RETURNED_BY_STATE }, records[2]]),
+          );
+        mocks.getBlockReasons.mockResolvedValue(new Map([[locked, 'This ULB is in a claim letter.']]));
+        ulbModel.find.mockReturnValue({
+          lean: () => ({ exec: () => Promise.resolve([{ _id: new Types.ObjectId(ok), name: 'Agartala' }]) }),
+        });
+
+        const { data, message } = await service.performBulk(
+          32,
+          yearId,
+          bulkDto([ok, changed, locked, noForm, noState]),
+          admin,
+          req,
+        );
+
+        expect(data).toMatchObject({ total: 5, succeeded: 1, failed: 4 });
+        expect(data?.results.find((r) => r.ulbId === ok)).toEqual({ ulbId: ok, ulbName: 'Agartala', success: true });
+        expect(errorOf(data?.results, changed)).toBe('This form changed since you opened it. Please reload the page.');
+        expect(errorOf(data?.results, locked)).toBe('This ULB is in a claim letter.');
+        expect(errorOf(data?.results, noForm)).toBe('No Service Level Benchmarks form found for this ULB and year.');
+        expect(errorOf(data?.results, noState)).toBe(
+          "This form has no State recorded, so it can't be changed. Please contact the tech team.",
+        );
+        expect(message).toBe('Return to ULB: 1 done, 4 skipped.');
+
+        // Only the eligible form is written, with the trimmed remark and one batch id shared by the request.
+        const [written, input] = mocks.applyActionBulk.mock.calls[0] as [AdminFormRecord[], AdminActionBulkApplyInput];
+        expect(written).toEqual([records[0]]);
+        expect(input).toMatchObject({
+          remark: 'Please correct the water supply coverage.',
+          requestedBy: 'S. Das, Nodal Officer',
+          batchId: data?.batchId,
+        });
+        expect(claimGuard.touchClaimUndoGuard).toHaveBeenCalledTimes(1);
+        expect(mocks.notifyUlbBulk).toHaveBeenCalledWith([records[0]], input);
+      });
+
+      it("takes each State in its own transaction, touching that State's claim guard once", async () => {
+        const a1 = recordFor(newUlb());
+        const a2 = recordFor(newUlb());
+        const b1 = recordFor(newUlb(), { stateId: stateB });
+        mocks.findRecords
+          .mockResolvedValueOnce(mapOf([a1, a2, b1]))
+          .mockResolvedValueOnce(mapOf([a1, a2]))
+          .mockResolvedValueOnce(mapOf([b1]));
+
+        const { data } = await service.performBulk(
+          32,
+          yearId,
+          bulkDto([a1, a2, b1].map((r) => String(r.ulbId))),
+          admin,
+          req,
+        );
+
+        expect(data?.succeeded).toBe(3);
+        expect(connection.startSession).toHaveBeenCalledTimes(2);
+        expect(claimGuard.touchClaimUndoGuard.mock.calls.map((c: unknown[]) => String(c[0]))).toEqual([
+          String(stateA),
+          String(stateB),
+        ]);
+        expect(mocks.applyActionBulk.mock.calls.map((c: unknown[]) => c[0])).toEqual([[a1, a2], [b1]]);
+      });
+
+      it("rolls back only the chunk whose write didn't match, and keeps the other State's returns", async () => {
+        const a1 = recordFor(newUlb());
+        const b1 = recordFor(newUlb(), { stateId: stateB });
+        mocks.findRecords
+          .mockResolvedValueOnce(mapOf([a1, b1]))
+          .mockResolvedValueOnce(mapOf([a1]))
+          .mockResolvedValueOnce(mapOf([b1]));
+        mocks.applyActionBulk.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+
+        const { data } = await service.performBulk(
+          32,
+          yearId,
+          bulkDto([String(a1.ulbId), String(b1.ulbId)]),
+          admin,
+          req,
+        );
+
+        expect(errorOf(data?.results, String(a1.ulbId))).toBe(
+          'This form changed at the same moment. Please try again.',
+        );
+        expect(data?.results.find((r) => r.ulbId === String(b1.ulbId))?.success).toBe(true);
+        expect(session.abortTransaction).toHaveBeenCalledTimes(1);
+        expect((mocks.notifyUlbBulk.mock.calls[0] as [AdminFormRecord[]])[0]).toEqual([b1]);
+      });
+
+      it('treats a Mongo write conflict like a moved form, and any other error as a server error', async () => {
+        const a1 = recordFor(newUlb());
+        const b1 = recordFor(newUlb(), { stateId: stateB });
+        mocks.findRecords
+          .mockResolvedValueOnce(mapOf([a1, b1]))
+          .mockResolvedValueOnce(mapOf([a1]))
+          .mockResolvedValueOnce(mapOf([b1]));
+        mocks.applyActionBulk
+          .mockRejectedValueOnce(Object.assign(new Error('WriteConflict'), { code: 112 }))
+          .mockRejectedValueOnce(new Error('socket closed'));
+
+        const { data } = await service.performBulk(
+          32,
+          yearId,
+          bulkDto([String(a1.ulbId), String(b1.ulbId)]),
+          admin,
+          req,
+        );
+
+        expect(data?.succeeded).toBe(0);
+        expect(errorOf(data?.results, String(a1.ulbId))).toBe(
+          'This form changed at the same moment. Please try again.',
+        );
+        expect(errorOf(data?.results, String(b1.ulbId))).toBe(
+          'Could not be changed because of a server error. Please try again.',
+        );
+        expect((mocks.notifyUlbBulk.mock.calls[0] as [AdminFormRecord[]])[0]).toEqual([]);
+      });
+
+      it('reports a busy State guard (a claim letter or undo at the same moment) as changed together, not a server error', async () => {
+        const a1 = recordFor(newUlb());
+        const b1 = recordFor(newUlb(), { stateId: stateB });
+        mocks.findRecords
+          .mockResolvedValueOnce(mapOf([a1, b1]))
+          .mockResolvedValueOnce(mapOf([a1]))
+          .mockResolvedValueOnce(mapOf([b1]));
+        // The guard turns its write conflict into a ConflictException.
+        claimGuard.touchClaimUndoGuard.mockRejectedValueOnce(
+          new ConflictException('This state is being updated by another action. Please try again.'),
+        );
+        const logError = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+
+        const { data } = await service.performBulk(
+          32,
+          yearId,
+          bulkDto([String(a1.ulbId), String(b1.ulbId)]),
+          admin,
+          req,
+        );
+
+        expect(errorOf(data?.results, String(a1.ulbId))).toBe(
+          'This form changed at the same moment. Please try again.',
+        );
+        // Only that State's chunk rolled back; the other State's still committed.
+        expect(data?.results.find((r) => r.ulbId === String(b1.ulbId))?.success).toBe(true);
+        expect(session.abortTransaction).toHaveBeenCalledTimes(1);
+        expect(logError).not.toHaveBeenCalled();
+        logError.mockRestore();
+      });
+
+      it('keeps the batchId and outcomes when the name lookup fails after the chunks committed', async () => {
+        const a1 = recordFor(newUlb());
+        mocks.findRecords.mockResolvedValueOnce(mapOf([a1])).mockResolvedValueOnce(mapOf([a1]));
+        ulbModel.find.mockReturnValue({ lean: () => ({ exec: () => Promise.reject(new Error('socket closed')) }) });
+        const logWarn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+        const { data } = await service.performBulk(32, yearId, bulkDto([String(a1.ulbId)]), admin, req);
+
+        expect(data?.batchId).toEqual(expect.any(String));
+        expect(data?.results).toEqual([{ ulbId: String(a1.ulbId), ulbName: '', success: true }]);
+        expect(logWarn).toHaveBeenCalledTimes(1);
+        logWarn.mockRestore();
+      });
+
+      it('400s a remark outside the configured length before reading or writing anything', async () => {
+        await expect(
+          service.performBulk(32, yearId, bulkDto([newUlb()], { remark: 'short' }), admin, req),
+        ).rejects.toThrow(BadRequestException);
+        expect(mocks.findRecords).not.toHaveBeenCalled();
+        expect(connection.startSession).not.toHaveBeenCalled();
+      });
+
+      it('refuses anyone but the Portal Admin, and an action the config no longer offers', async () => {
+        await expect(service.performBulk(32, yearId, bulkDto([newUlb()]), stateUser, req)).rejects.toThrow(
+          ForbiddenException,
+        );
+        config.getActions.mockResolvedValue({ formJsonId: null, actions: [], labelOf });
+        await expect(service.performBulk(32, yearId, bulkDto([newUlb()]), admin, req)).rejects.toThrow(
+          ConflictException,
+        );
+      });
+    });
+
+    describe('previewBulk', () => {
+      it("splits the State's forms into eligible (with the status to send back) and excluded, writing nothing", async () => {
+        const free = { ...recordFor(newUlb()), ulbName: 'Agartala', censusCode: '800001' };
+        const locked = { ...recordFor(newUlb()), ulbName: 'Khowai', censusCode: 'SB2' };
+        mocks.findCandidates.mockResolvedValue([free, locked]);
+        mocks.getBlockReasons.mockResolvedValue(new Map([[String(locked.ulbId), 'This ULB is in a claim letter.']]));
+
+        const { data } = await service.previewBulk(
+          32,
+          yearId,
+          { action: 'RETURN_TO_ULB', stateId: String(stateA) },
+          admin,
+        );
+
+        expect(mocks.findCandidates).toHaveBeenCalledWith(yearId, String(stateA), [8]);
+        expect(data?.eligible).toEqual([
+          { ulbId: String(free.ulbId), ulbName: 'Agartala', censusCode: '800001', expectedStatus: 8 },
+        ]);
+        expect(data?.excluded).toEqual([
+          {
+            ulbId: String(locked.ulbId),
+            ulbName: 'Khowai',
+            censusCode: 'SB2',
+            reason: 'This ULB is in a claim letter.',
+          },
+        ]);
+        expect(data?.action).toMatchObject({ action: 'RETURN_TO_ULB', fromStatuses: [8] });
+        expect(mocks.applyActionBulk).not.toHaveBeenCalled();
+        expect(connection.startSession).not.toHaveBeenCalled();
+      });
+
+      it('409s an action the config no longer offers', async () => {
+        config.getActions.mockResolvedValue({ formJsonId: null, actions: [], labelOf });
+        await expect(
+          service.previewBulk(32, yearId, { action: 'RETURN_TO_ULB', stateId: String(stateA) }, admin),
+        ).rejects.toThrow(ConflictException);
       });
     });
   });

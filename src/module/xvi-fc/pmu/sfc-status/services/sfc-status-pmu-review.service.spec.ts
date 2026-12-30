@@ -322,8 +322,28 @@ describe('SfcStatusPmuReviewService', () => {
       expect(setArg).toMatchObject({
         currentFormStatus: FORM_STATUS.RETURNED_BY_PMU,
         rejectionRemarks: 'Please redo the figures.',
+        markedIneligible: false,
       });
       expect(result.data!.currentFormStatus).toBe(FORM_STATUS.RETURNED_BY_PMU);
+    });
+
+    it('sets markedIneligible when PMU ticks "Mark ineligible" (TS-1490)', async () => {
+      await service.rejectCompleteForm(
+        stateOid.toString(),
+        yearOid.toString(),
+        'Not eligible this cycle.',
+        pmuUser,
+        '127.0.0.1',
+        'jest',
+        true,
+      );
+
+      const call = formModel['findOneAndUpdate'].mock.calls.at(-1) as unknown[];
+      expect((call[1] as { $set: Record<string, unknown> }).$set).toMatchObject({
+        currentFormStatus: FORM_STATUS.RETURNED_BY_PMU,
+        rejectionRemarks: 'Not eligible this cycle.',
+        markedIneligible: true,
+      });
     });
 
     it('notifies the State users with the remark once the reject is written, and not when it is blocked', async () => {

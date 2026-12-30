@@ -144,6 +144,11 @@ export class ElectedUrbanLocalBodiesForm {
   @Prop({ type: String, default: null })
   rejectionRemarks?: string | null;
 
+  /** Set when PMU returned the whole form with "Mark ineligible" ticked (TS-1490). Every PMU status write resets it
+   *  (StateFormPmuReviewHelper.transitionForm); ULBs see the remark only while the form is still at 14. */
+  @Prop({ type: Boolean, default: false })
+  markedIneligible?: boolean;
+
   @Prop({ type: Boolean, default: true })
   isDraft!: boolean;
 

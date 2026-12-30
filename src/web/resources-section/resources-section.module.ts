@@ -4,6 +4,7 @@ import { BudgetDocument, BudgetDocumentSchema } from 'src/schemas/budget-documen
 import { DataCollectionForm, DataCollectionFormSchema } from 'src/schemas/data-collection-form-schema';
 import { EmailList, EmailListSchema } from 'src/schemas/email-list';
 import { Ulb, UlbSchema } from 'src/schemas/ulb.schema';
+import { OmUlb, OmUlbSchema } from 'src/schemas/xvi-fc/mohua/om-ulb.schema';
 import { ResourcesSectionController } from './resources-section.controller';
 import { ResourcesSectionService } from './resources-section.service';
 import { S3ZipService } from './s3-zip.service';
@@ -16,6 +17,7 @@ import { ZipModule } from './zip/zip.module';
       { name: DataCollectionForm.name, schema: DataCollectionFormSchema },
       { name: BudgetDocument.name, schema: BudgetDocumentSchema },
       { name: EmailList.name, schema: EmailListSchema },
+      { name: OmUlb.name, schema: OmUlbSchema },
     ]),
     ZipModule,
   ],

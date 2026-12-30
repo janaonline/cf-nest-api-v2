@@ -52,8 +52,22 @@ export class XviFcBankAccount {
   @Prop({ type: String, enum: ['PER_YEAR', 'ONCE_EVER'], required: true })
   submissionScope!: SubmissionScope;
 
+  /** PFMS agency details (TS-1442). Empty on forms submitted before they were added, until support fills them. */
+  @Prop({ type: String, default: '' })
+  agencyUniqueId!: string;
+
+  @Prop({ type: String, default: '' })
+  agencyName!: string;
+
+  @Prop({ type: String, default: '' })
+  slsCode!: string;
+
   @Prop({ type: String, default: '' })
   ifscCode!: string;
+
+  /** False when Razorpay did not recognise the IFSC and the ULB typed the bank details itself. Older records are verified. */
+  @Prop({ type: Boolean, default: true })
+  ifscVerified!: boolean;
 
   @Prop({ type: MongooseSchema.Types.Mixed, default: {} })
   bankDetails!: Record<string, unknown>;

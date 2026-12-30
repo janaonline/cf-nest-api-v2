@@ -97,6 +97,7 @@ export class GtcPmuReviewController {
       user,
       ip,
       userAgent,
+      dto.markIneligible === true,
     );
   }
 

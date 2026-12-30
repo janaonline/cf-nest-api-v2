@@ -281,6 +281,7 @@ export class ElectedUrbanLocalBodiesPmuReviewService {
     user: AuthUser,
     ip: string,
     userAgent: string,
+    markIneligible = false,
   ): Promise<XviFcApiResponse<EulbPmuSubmitData>> {
     assertPmuReviewerAccess(user);
 
@@ -334,7 +335,7 @@ export class ElectedUrbanLocalBodiesPmuReviewService {
         session,
       );
 
-      await this.domainService.transitionParent(form._id, toStatus, trimmedRemarks, userOid, session);
+      await this.domainService.transitionParent(form._id, toStatus, trimmedRemarks, userOid, session, markIneligible);
       await this.domainService.insertParentHistory(
         form,
         fromStatus,

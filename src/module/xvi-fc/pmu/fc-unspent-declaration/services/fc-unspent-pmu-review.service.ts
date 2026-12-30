@@ -313,6 +313,7 @@ export class FcUnspentPmuReviewService {
     user: AuthUser,
     ip: string,
     userAgent: string,
+    markIneligible = false,
   ): Promise<XviFcApiResponse<FcUnspentPmuSubmitData>> {
     assertPmuReviewerAccess(user);
 
@@ -373,7 +374,15 @@ export class FcUnspentPmuReviewService {
         session,
       );
 
-      await this.domainService.transitionParent(form._id, toStatus, trimmedRemarks, newAuditRevision, userOid, session);
+      await this.domainService.transitionParent(
+        form._id,
+        toStatus,
+        trimmedRemarks,
+        newAuditRevision,
+        userOid,
+        session,
+        markIneligible,
+      );
       await this.domainService.insertParentHistory(
         form,
         fromStatus,

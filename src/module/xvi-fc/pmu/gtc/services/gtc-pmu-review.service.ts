@@ -186,6 +186,7 @@ export class GtcPmuReviewService {
     user: AuthUser,
     ip: string,
     userAgent: string,
+    markIneligible = false,
   ): Promise<XviFcApiResponse<GtcPmuSubmitData>> {
     assertPmuReviewerAccess(user);
 
@@ -213,6 +214,7 @@ export class GtcPmuReviewService {
       userOid,
       ip,
       userAgent,
+      markIneligible,
     );
 
     void this.formReturnedNotification.notifyStateFormReturned({
@@ -249,9 +251,11 @@ export class GtcPmuReviewService {
     userOid: Types.ObjectId,
     ip: string,
     userAgent: string,
+    markIneligible = false,
   ): Promise<void> {
     const setFields: Record<string, unknown> = { currentFormStatus: toStatus, updatedBy: userOid };
     if (rejectionRemarks !== undefined) setFields['rejectionRemarks'] = rejectionRemarks;
+    if (markIneligible) setFields['markedIneligible'] = true;
 
     await this.pmuReviewHelper.transitionForm<XviFcGtcDocument>({
       formModel: this.formModel,

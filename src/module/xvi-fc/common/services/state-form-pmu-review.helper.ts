@@ -49,7 +49,10 @@ export class StateFormPmuReviewHelper {
       Object.assign(filter, params.expectedFields);
     }
 
-    const query = params.formModel.findOneAndUpdate(filter, { $set: params.setFields }, { new: true });
+    // TS-1490: every PMU status write clears "marked ineligible" unless the caller sets it (only a whole-form Return
+    // with the box ticked does), so a later plain Return, row-review settle or Undo never revives an old flag.
+    const setFields = { markedIneligible: false, ...params.setFields };
+    const query = params.formModel.findOneAndUpdate(filter, { $set: setFields }, { new: true });
     if (params.session) query.session(params.session);
 
     const updated = await query.exec();
@@ -81,7 +84,10 @@ export class StateFormPmuReviewHelper {
       { fromStatus: FORM_STATUS.UNDO, toStatus: FORM_STATUS.UNDER_REVIEW_BY_PMU, changedAt: new Date(now + 1) },
     ].map((step) => params.buildDocument(step));
 
-    await params.historyModel.create(docs, params.session ? { session: params.session, ordered: true } : { ordered: true });
+    await params.historyModel.create(
+      docs,
+      params.session ? { session: params.session, ordered: true } : { ordered: true },
+    );
   }
 
   /** Writes one history entry, skipping entirely when `fromStatus === toStatus` — the same

@@ -11,6 +11,8 @@ export interface SlbAdminDecision extends DecisionRecord {
   fromStatus: number;
   toStatus: number;
   requestedBy: string | null;
+  /** Set when the return came from a bulk request; matches the log rows' `batchId`. */
+  batchId?: string;
 }
 
 export type SlbFormDocument = HydratedDocument<SlbForm>;

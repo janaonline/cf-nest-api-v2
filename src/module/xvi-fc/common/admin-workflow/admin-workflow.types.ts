@@ -5,6 +5,10 @@ import type { AuthUser } from 'src/module/auth/auth-user.interface';
 export const ADMIN_FORM_ACTION_TYPES = ['RETURN_TO_ULB'] as const;
 export type AdminFormActionType = (typeof ADMIN_FORM_ACTION_TYPES)[number];
 
+/** A form saved without its State can't be acted on: the claim guard and the claim-letter check both need it. */
+export const ADMIN_NO_STATE_MESSAGE =
+  "This form has no State recorded, so it can't be changed. Please contact the tech team.";
+
 /** Injection token for the list of per-form adapters (one per formId). */
 export const ADMIN_FORM_ACTION_ADAPTERS = Symbol('ADMIN_FORM_ACTION_ADAPTERS');
 
@@ -59,6 +63,17 @@ export interface AdminActionApplyInput {
   labelOf: StatusLabelResolver;
 }
 
+/** A bulk request's shared input; each record's own status is its From. */
+export interface AdminActionBulkApplyInput extends Omit<AdminActionApplyInput, 'fromStatus'> {
+  batchId: string;
+}
+
+/** A form a bulk action could reach, with its ULB's name and code (censusCode || sbCode) for the preview. */
+export interface AdminFormCandidate extends AdminFormRecord {
+  ulbName: string;
+  censusCode: string;
+}
+
 export interface AdminFormUlbListQuery {
   yearId: string;
   stateId?: string;
@@ -72,6 +87,8 @@ export interface AdminFormUlbListQuery {
 
 export interface AdminFormUlbRow {
   ulbId: string;
+  /** The ULB's State, so the list can name it. */
+  stateId: string | null;
   ulbName: string;
   ulbCode: string;
   censusCode: string;
@@ -79,6 +96,8 @@ export interface AdminFormUlbRow {
   formStatusLabel: string;
   lastUpdatedAt: Date | null;
   recordId: string | null;
+  /** Why the admin can't act on this row right now (e.g. it is in a claim letter), or null. */
+  blockedReason: string | null;
 }
 
 export interface AdminFormUlbList {
@@ -103,6 +122,8 @@ export interface AdminFormHistoryEntry {
   toStatusLabel: string;
   note: string | null;
   requestedBy: string | null;
+  /** Set on rows written by one bulk request. */
+  batchId: string | null;
   createdAt: Date | null;
 }
 
@@ -128,4 +149,28 @@ export interface AdminFormActionAdapter {
   getHistory(recordId: Types.ObjectId): Promise<AdminFormHistoryEntry[]>;
   /** Called after commit; must never throw. */
   notifyUlb(record: AdminFormRecord, input: AdminActionApplyInput): Promise<void>;
+
+  // Bulk: the same rules as above, in batched queries (admin/form-actions ADR 0002).
+  /** One record per ULB, keyed by ULB id. ULBs with no form are left out. */
+  findRecords(ulbIds: Types.ObjectId[], yearId: string, session?: ClientSession): Promise<Map<string, AdminFormRecord>>;
+  /** The same reasons as `getBlockReason`, keyed by ULB id; unblocked ULBs are left out. */
+  getBlockReasons(
+    action: AdminFormActionType,
+    records: AdminFormRecord[],
+    session?: ClientSession,
+  ): Promise<Map<string, string>>;
+  /**
+   * Writes every record's status change and log row. Returns false when any record's status moved, and the caller
+   * must then abort the transaction (some writes may already be in it).
+   */
+  applyActionBulk(
+    records: AdminFormRecord[],
+    input: AdminActionBulkApplyInput,
+    actor: AdminActionActor,
+    session: ClientSession,
+  ): Promise<boolean>;
+  /** Called after commit; must never throw. */
+  notifyUlbBulk(records: AdminFormRecord[], input: AdminActionBulkApplyInput): Promise<void>;
+  /** A State's forms at the given statuses, within the list page's own ULB scope. */
+  findCandidates(yearId: string, stateId: string, statuses: number[]): Promise<AdminFormCandidate[]>;
 }

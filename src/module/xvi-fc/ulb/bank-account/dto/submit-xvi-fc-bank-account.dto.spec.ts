@@ -15,6 +15,9 @@ const validPayload = (): TestPayload => ({
   ulbId: new Types.ObjectId().toString(),
   stateId: new Types.ObjectId().toString(),
   designYearId: new Types.ObjectId().toString(),
+  agencyUniqueId: 'MPAGY0001234',
+  agencyName: 'Bhopal Municipal Corporation',
+  slsCode: 'MP2085',
   ifscCode: 'SBIN0123456',
   accountNumber: '123456789012',
   confirmAccountNumber: '123456789012',
@@ -79,6 +82,26 @@ describe('SubmitXviFcBankAccountDto', () => {
 
     expect(errors).toHaveLength(0);
     expect(dto.ifscCode).toBe('SBIN0123456');
+  });
+
+  it('saves the Agency Unique ID and SLS Code in upper case with no spaces, and trims the Agency Name (TS-1442)', () => {
+    const dto = plainToInstance(SubmitXviFcBankAccountDto, {
+      ...validPayload(),
+      agencyUniqueId: ' mp agy 0001234 ',
+      agencyName: '  Bhopal Municipal Corporation  ',
+      slsCode: 'mp 2085',
+    });
+
+    expect(validateSync(dto)).toHaveLength(0);
+    expect(dto.agencyUniqueId).toBe('MPAGY0001234');
+    expect(dto.agencyName).toBe('Bhopal Municipal Corporation');
+    expect(dto.slsCode).toBe('MP2085');
+  });
+
+  it.each(['agencyUniqueId', 'agencyName', 'slsCode'])('fails when %s is missing or blank (TS-1442)', (key) => {
+    const { [key]: _omitted, ...withoutField } = validPayload();
+    expect(errorProperties(withoutField)).toContain(key);
+    expect(errorProperties({ ...validPayload(), [key]: '   ' })).toContain(key);
   });
 
   it('fails for an invalid IFSC', () => {
