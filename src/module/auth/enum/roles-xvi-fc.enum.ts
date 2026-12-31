@@ -56,6 +56,8 @@ export enum Permission {
   APPROVE_STATE_SUBMISSIONS = 'APPROVE_STATE_SUBMISSIONS',
   ISSUE_OFFICE_MEMORANDUM = 'ISSUE_OFFICE_MEMORANDUM',
   FINAL_SUBMIT_TO_DOE = 'FINAL_SUBMIT_TO_DOE',
+  /** MoHUA Viewer only (module/announcements), which also checks the sub-role itself. */
+  WRITE_ANNOUNCEMENTS = 'WRITE_ANNOUNCEMENTS',
 
   // PMU actions (PMU Review feature) — mirrors the MoHUA pair above, one stage earlier
   REVIEW_STATE_SUBMISSIONS_PMU = 'REVIEW_STATE_SUBMISSIONS_PMU',

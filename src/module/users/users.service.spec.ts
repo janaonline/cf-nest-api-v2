@@ -217,6 +217,7 @@ describe('UsersService', () => {
       expect(row(Permission.APPROVE_STATE_SUBMISSIONS)).toMatchObject({ admin: true, reviewer: true, viewer: false });
       expect(row(Permission.FINAL_SUBMIT_TO_DOE)).toMatchObject({ admin: true, reviewer: true, viewer: false });
       expect(row(Permission.MANAGE_USERS)).toMatchObject({ admin: true, reviewer: false, viewer: false });
+      expect(row(Permission.WRITE_ANNOUNCEMENTS)).toMatchObject({ admin: false, reviewer: false, viewer: true });
     });
   });
 
