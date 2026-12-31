@@ -96,6 +96,16 @@ body. A mark needs the letter at 15 and the form returnable (the same `describeS
 clearing (PENDING) is always allowed while at 15. The write is one pipeline update conditional on status 15, so a mark
 never lands on a letter that was just approved or returned. Marks are left on the letter after it closes (history).
 
+## Recommended to DoE (TS-1623)
+
+`overview.recommendedToDoe` (`GET :yearId/:installment`) and `recommendedToDoe` (`GET state/:stateId/:yearId/:installment`)
+add up the OMs whose signed e-Office copy MoHUA uploaded (`xvifc_oms` status `SIGNED_UPLOADED`); a generated OM does
+not count. Each OM counts with its own `totalAmount` and `ulbCount`, frozen at Generate (the letter's claimed total),
+so an SO edit to the OM's text does not change the figure. Only OMs on the response's listed letters count (one query
+per endpoint, matched in memory by `sumSignedOms`), and the national figure only for the listed States, so it equals
+the sum of the State pages. The signed upload does not change the letter's status: it stays in `approved`. Released
+by DoE is not tracked; the UI shows "Coming soon".
+
 ## The State's request in the claim letter review (TS-1619)
 
 `GET letter/:id/ulbs` adds `request` (ground, details, document link) to each of a ULB's `exemptions`, whatever MoHUA

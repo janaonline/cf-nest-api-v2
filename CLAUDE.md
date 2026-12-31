@@ -173,8 +173,8 @@ src/
 │   │                    # fc-unspent-declaration and request-exemption review workflows (each a separate module,
 │   │                    # decoupled from its own STATE-side module — mirrors fc-unspent's own split)
 │   │                    # claim-letters (read-only Claims & Submissions screens: GET xvi-fc/mohua/claim-letters/:yearId/:installment — every
-│   │                    # state's first-claim status, installment allocation (half of basic + performance from grantAllocation) and amount claimed, plus a national `overview` (total allocation; claims submitted / under SO review / approved = 5+7 / returned, each with claims, states and amount — released isn't tracked yet); .../state/:stateId/:yearId/:installment — one
-│   │                    # state's letters; .../letter/:id and .../letter/:id/ulbs; .../ulb-eligibility/:stateId/:yearId/:installment — every ULB of a
+│   │                    # state's first-claim status, installment allocation (half of basic + performance from grantAllocation) and amount claimed, plus a national `overview` (total allocation; claims submitted / under SO review / approved = 5+7 / returned, each with claims, states and amount; `recommendedToDoe` = signed OMs only, see mohua/claim-letters/CLAUDE.md — released isn't tracked yet); .../state/:stateId/:yearId/:installment — one
+│   │                    # state's letters (with its own `recommendedToDoe`); .../letter/:id and .../letter/:id/ulbs; .../ulb-eligibility/:stateId/:yearId/:installment — every ULB of a
 │   │                    # State, live: the letter's condition columns (a failed ULB form shows its own status), Eligible / Ineligible (a failed
 │   │                    # ULB condition or no devolution allocation; a failed State condition is a banner; the page's toggle adds an
 │   │                    # Exemption bucket for ULBs with an exemption request, see mohua/claim-letters/CLAUDE.md) and the letter holding it. The

@@ -35,6 +35,17 @@ export interface MohuaClaimStage {
 }
 
 /**
+ * "Recommended to DoE": OMs whose signed copy MoHUA uploaded (a generated OM does not count), on listed letters only.
+ * Amount (whole Rupees) and ULBs are each OM's own, frozen at Generate.
+ */
+export interface MohuaRecommendedToDoe {
+  oms: number;
+  states: number;
+  ulbs: number;
+  amount: number;
+}
+
+/**
  * The national figures above the States table. `submitted` counts every listed letter (returned ones too) but its
  * amount leaves returned letters out, since their ULBs come back in the replacement letter. Released is not
  * tracked yet (the DoE release step isn't built), so it is not here.
@@ -50,6 +61,8 @@ export interface MohuaClaimLettersOverview {
   approved: MohuaClaimStage;
   /** Letters returned for correction (16, 6); amount is what they had claimed. */
   returned: MohuaClaimStage;
+  /** Signed OMs of the listed States: equals the sum of the State pages' figures. */
+  recommendedToDoe: MohuaRecommendedToDoe;
 }
 
 export interface MohuaClaimLettersStates {
@@ -124,6 +137,8 @@ export interface MohuaStateClaimLetters {
   state: { id: string; name: string };
   installment: number;
   summary: MohuaStateClaimLettersSummary;
+  /** The State's signed OMs; `states` is 1 when it has any. */
+  recommendedToDoe: MohuaRecommendedToDoe;
   claimLetters: MohuaClaimLetterListItem[];
 }
 
