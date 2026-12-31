@@ -80,6 +80,16 @@ can read it (`assertViewScope`), the same as the other claim letter reads.
   any choice returns rows and the picked one doesn't hide the rest. A dropdown with no filter of its own reuses the
   filtered rows; only a filtered one re-runs the match (columns x rows, in memory).
 
+## Recommended to DoE (TS-1623)
+
+`overview.recommendedToDoe` (`GET :yearId/:installment`) and `recommendedToDoe` (`GET state/:stateId/:yearId/:installment`)
+add up the OMs whose signed e-Office copy MoHUA uploaded (`xvifc_oms` status `SIGNED_UPLOADED`); a generated OM does
+not count. Each OM counts with its own `totalAmount` and `ulbCount`, frozen at Generate (the letter's claimed total),
+so an SO edit to the OM's text does not change the figure. Only OMs on the response's listed letters count (one query
+per endpoint, matched in memory by `sumSignedOms`), and the national figure only for the listed States, so it equals
+the sum of the State pages. The signed upload does not change the letter's status: it stays in `approved`. Released
+by DoE is not tracked; the UI shows "Coming soon".
+
 ## The State's request in the claim letter review (TS-1619)
 
 `GET letter/:id/ulbs` adds `request` (ground, details, document link) to each of a ULB's `exemptions`, whatever MoHUA

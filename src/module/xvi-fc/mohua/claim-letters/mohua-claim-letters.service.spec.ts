@@ -44,7 +44,7 @@ describe('MohuaClaimLettersService', () => {
   let autoExemptions: { resolve: jest.Mock };
   let exemptionService: { approve: jest.Mock; reject: jest.Mock };
   let omUlbModel: { countDocuments: jest.Mock; insertMany: jest.Mock; find: jest.Mock };
-  let omModel: { findOne: jest.Mock };
+  let omModel: { findOne: jest.Mock; find: jest.Mock };
   let grantAllocationModel: { find: jest.Mock };
   let lockModel: { deleteMany: jest.Mock };
   let fileTokens: { signFileUrlForSession: jest.Mock };
@@ -166,7 +166,8 @@ describe('MohuaClaimLettersService', () => {
 
     returnNotifications = { notifyClaimLetterReturned: jest.fn().mockResolvedValue(undefined) };
     ulbEligibility = { clearCache: jest.fn() };
-    omModel = { findOne: jest.fn().mockReturnValue(q(null)) };
+    // No signed OMs unless a test says so.
+    omModel = { findOne: jest.fn().mockReturnValue(q(null)), find: jest.fn().mockReturnValue(q([])) };
     service = new MohuaClaimLettersService(
       stateModel as never,
       yearModel as never,
@@ -325,6 +326,125 @@ describe('MohuaClaimLettersService', () => {
         // Verified by the SO (5) counts as approved, with acknowledged (7).
         approved: { claims: 2, states: 2, amount: 180_000_000 },
         returned: { claims: 1, states: 1, amount: 60_000_000 },
+        // No signed OM yet.
+        recommendedToDoe: { oms: 0, states: 0, ulbs: 0, amount: 0 },
+      });
+    });
+
+    describe('Recommended to DoE', () => {
+      const letterId = new Types.ObjectId();
+      const signedOm = (claimLetter: Types.ObjectId, state: Types.ObjectId, ulbCount: number, totalAmount: number) => ({
+        _id: new Types.ObjectId(),
+        claimLetter,
+        state,
+        ulbCount,
+        totalAmount,
+      });
+
+      it('reads only OMs whose signed copy is uploaded, for the year and installment', async () => {
+        await service.listStates(yearId, 1);
+
+        // A generated OM (status GENERATED) is never read, so it never counts.
+        expect(omModel.find).toHaveBeenCalledWith({
+          year: new Types.ObjectId(yearId),
+          installment: 1,
+          status: 'SIGNED_UPLOADED',
+        });
+        const query = omModel.find.mock.results[0].value as { select: jest.Mock };
+        expect(query.select).toHaveBeenCalledWith('state claimLetter ulbCount totalAmount');
+      });
+
+      it("adds up each signed OM's own amount and ULBs, and counts the States", async () => {
+        const keralaLetter = new Types.ObjectId();
+        batchModel.find.mockReturnValue(
+          q([batch({ _id: letterId }), batch({ _id: keralaLetter, state: kerala._id, batchNumber: 1 })]),
+        );
+        omModel.find.mockReturnValue(
+          q([signedOm(letterId, tripura._id, 34, 10_056_000_000), signedOm(keralaLetter, kerala._id, 5, 44_000_000)]),
+        );
+
+        const { overview } = await service.listStates(yearId, 1);
+
+        expect(overview.recommendedToDoe).toEqual({ oms: 2, states: 2, ulbs: 39, amount: 10_100_000_000 });
+      });
+
+      it('skips an OM whose letter is not listed, or whose State the overview leaves out', async () => {
+        const andaman = { _id: new Types.ObjectId() };
+        const andamanLetter = new Types.ObjectId();
+        // The Andaman letter is loaded, but its State is not in the list (a UT / excluded code).
+        batchModel.find.mockReturnValue(
+          q([batch({ _id: letterId }), batch({ _id: andamanLetter, state: andaman._id })]),
+        );
+        omModel.find.mockReturnValue(
+          q([
+            signedOm(letterId, tripura._id, 34, 10_056_000_000),
+            signedOm(andamanLetter, andaman._id, 3, 9_000_000),
+            signedOm(new Types.ObjectId(), tripura._id, 2, 1_000_000), // its letter is not listed
+          ]),
+        );
+
+        const { overview } = await service.listStates(yearId, 1);
+
+        expect(overview.recommendedToDoe).toEqual({ oms: 1, states: 1, ulbs: 34, amount: 10_056_000_000 });
+      });
+
+      it('keeps the letter in Approved once its signed OM is uploaded', async () => {
+        batchModel.find.mockReturnValue(
+          q([batch({ _id: letterId, currentFormStatus: FORM_STATUS.UNDER_REVIEW_BY_MOHUA, ulbCount: 34 })]),
+        );
+        omModel.find.mockReturnValue(q([signedOm(letterId, tripura._id, 34, 130_000_000)]));
+
+        const { overview } = await service.listStates(yearId, 1);
+
+        expect(overview.approved).toEqual({ claims: 1, states: 1, amount: 130_000_000 });
+        expect(overview.recommendedToDoe).toEqual({ oms: 1, states: 1, ulbs: 34, amount: 130_000_000 });
+      });
+
+      it('gives the State page its own signed OMs, and the overview equals the sum of the State pages', async () => {
+        const tripura2 = new Types.ObjectId();
+        const keralaLetter = new Types.ObjectId();
+        const batches = [
+          batch({ _id: letterId }),
+          batch({ _id: tripura2, batchNumber: 2 }),
+          batch({ _id: keralaLetter, state: kerala._id }),
+        ];
+        const oms = [
+          signedOm(letterId, tripura._id, 34, 10_056_000_000),
+          signedOm(tripura2, tripura._id, 6, 20_000_000),
+          signedOm(keralaLetter, kerala._id, 5, 44_000_000),
+        ];
+        // Each model honours the State filter, as the database would.
+        const ofState = <T extends { state: Types.ObjectId }>(rows: T[], filter: { state?: Types.ObjectId }) =>
+          rows.filter((row) => !filter.state || String(row.state) === String(filter.state));
+        batchModel.find.mockImplementation((filter: { state?: Types.ObjectId }) => q(ofState(batches, filter)));
+        omModel.find.mockImplementation((filter: { state?: Types.ObjectId }) => q(ofState(oms, filter)));
+
+        const { overview } = await service.listStates(yearId, 1);
+        const tripuraPage = await service.listStateClaimLetters(String(tripura._id), yearId, 1);
+        const keralaPage = await service.listStateClaimLetters(String(kerala._id), yearId, 1);
+
+        expect(omModel.find).toHaveBeenCalledWith({
+          year: new Types.ObjectId(yearId),
+          installment: 1,
+          status: 'SIGNED_UPLOADED',
+          state: tripura._id,
+        });
+        expect(tripuraPage.recommendedToDoe).toEqual({ oms: 2, states: 1, ulbs: 40, amount: 10_076_000_000 });
+        expect(keralaPage.recommendedToDoe).toEqual({ oms: 1, states: 1, ulbs: 5, amount: 44_000_000 });
+        expect(overview.recommendedToDoe.amount).toBe(
+          tripuraPage.recommendedToDoe.amount + keralaPage.recommendedToDoe.amount,
+        );
+        expect(overview.recommendedToDoe.ulbs).toBe(
+          tripuraPage.recommendedToDoe.ulbs + keralaPage.recommendedToDoe.ulbs,
+        );
+      });
+
+      it('shows 0 on a State page with no signed OM', async () => {
+        batchModel.find.mockReturnValue(q([batch()]));
+
+        const { recommendedToDoe } = await service.listStateClaimLetters(String(tripura._id), yearId, 1);
+
+        expect(recommendedToDoe).toEqual({ oms: 0, states: 0, ulbs: 0, amount: 0 });
       });
     });
 
