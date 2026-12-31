@@ -96,6 +96,7 @@ import type {
   MohuaClaimLettersStateRow,
   MohuaClaimLettersStates,
   MohuaClaimStage,
+  MohuaRecommendedToDoe,
   MohuaStateClaimLetters,
   MohuaStateClaimLettersSummary,
 } from './mohua-claim-letters.types';
@@ -168,6 +169,28 @@ function sameIds(a: readonly string[], b: readonly string[]): boolean {
   return set.size === new Set(b).size && b.every((id) => set.has(id));
 }
 
+/** An OM with its signed copy uploaded, as "Recommended to DoE" reads it. */
+type SignedOm = { state: Types.ObjectId; claimLetter: Types.ObjectId; ulbCount?: number; totalAmount?: number };
+
+/**
+ * "Recommended to DoE": adds up the signed OMs of the given listed letters, each with its own amount and ULBs (frozen
+ * at Generate). An OM of any other letter is skipped, so the national figure equals the sum of the State pages.
+ */
+function sumSignedOms(oms: readonly SignedOm[], listedLetterIds: ReadonlySet<string>): MohuaRecommendedToDoe {
+  const states = new Set<string>();
+  let count = 0;
+  let ulbs = 0;
+  let amount = 0;
+  for (const om of oms) {
+    if (!listedLetterIds.has(String(om.claimLetter))) continue;
+    states.add(String(om.state));
+    count += 1;
+    ulbs += om.ulbCount ?? 0;
+    amount += om.totalAmount ?? 0;
+  }
+  return { oms: count, states: states.size, ulbs, amount };
+}
+
 /**
  * Read-only data behind MoHUA's Claims & Submissions screens. Only claim letters that the State submitted are listed,
  * at the statuses in MOHUA_CLAIM_LETTERS_LISTED_STATUSES — never drafts, abandoned batches or superseded versions.
@@ -218,7 +241,7 @@ export class MohuaClaimLettersService {
     const year = await this.yearModel.findById(yearId).select('year').lean<{ year: string }>().exec();
     if (!year) throw new NotFoundException(`Year ${yearId} not found`);
 
-    const [states, batches, allocationByState, expectedUlbIdsByState] = await Promise.all([
+    const [states, batches, allocationByState, expectedUlbIdsByState, signedOms] = await Promise.all([
       this.stateModel
         .find({
           isActive: true,
@@ -242,6 +265,7 @@ export class MohuaClaimLettersService {
       this.loadInstallmentAllocations(yearId),
       // Every state's expected ULBs in one grouped query, for the "ULBs included of total" column.
       this.expectedUlbSetService.idsByState(yearId),
+      this.findSignedOms(yearId, installment),
     ]);
 
     const claimedByState = new Map<string, { amount: number; ulbs: number; count: number; latest: number }>();
@@ -288,13 +312,17 @@ export class MohuaClaimLettersService {
     return {
       year: { id: yearId, label: year.year },
       installment,
-      overview: this.buildOverview(rows, batches),
+      overview: this.buildOverview(rows, batches, signedOms),
       states: rows,
     };
   }
 
-  /** The national figures above the States table, from the letters and allocations already loaded (no query). */
-  private buildOverview(rows: MohuaClaimLettersStateRow[], batches: LeanBatch[]): MohuaClaimLettersOverview {
+  /** The national figures above the States table, from the letters, allocations and OMs already loaded (no query). */
+  private buildOverview(
+    rows: MohuaClaimLettersStateRow[],
+    batches: LeanBatch[],
+    signedOms: SignedOm[],
+  ): MohuaClaimLettersOverview {
     const listedStates = new Set(rows.map((row) => row.stateId));
     const listed = batches.filter((batch) => listedStates.has(String(batch.state)));
     const stage = (letters: LeanBatch[]): MohuaClaimStage => ({
@@ -317,6 +345,8 @@ export class MohuaClaimLettersService {
       // The SO's approval is final for now (MoHUA's own 5 -> 7 step isn't built), as in the State summary.
       approved: stage(at([FORM_STATUS.UNDER_REVIEW_BY_MOHUA, FORM_STATUS.SUBMISSION_ACKNOWLEDGED_BY_MOHUA])),
       returned: stage(at([FORM_STATUS.RETURNED_BY_SO, FORM_STATUS.RETURNED_BY_MOHUA])),
+      // Only the listed States' letters, so excluded States and UTs never count.
+      recommendedToDoe: sumSignedOms(signedOms, new Set(listed.map((batch) => String(batch._id)))),
     };
   }
 
@@ -326,21 +356,39 @@ export class MohuaClaimLettersService {
     const state = await this.stateModel.findById(stateId).select('name').lean<{ name: string }>().exec();
     if (!state) throw new NotFoundException(`State ${stateId} not found`);
 
-    const batches = await this.batchModel
-      .find(this.listedFilter({ state: new Types.ObjectId(stateId), year: new Types.ObjectId(yearId), installment }))
-      .select(
-        'fileBaseName batchNumber submittedAt ulbCount currentFormStatus financialSummary.currentSelectedClaim returnedWith',
-      )
-      .sort({ submittedAt: -1, _id: -1 })
-      .lean<LeanBatch[]>()
-      .exec();
+    const [batches, signedOms] = await Promise.all([
+      this.batchModel
+        .find(this.listedFilter({ state: new Types.ObjectId(stateId), year: new Types.ObjectId(yearId), installment }))
+        .select(
+          'fileBaseName batchNumber submittedAt ulbCount currentFormStatus financialSummary.currentSelectedClaim returnedWith',
+        )
+        .sort({ submittedAt: -1, _id: -1 })
+        .lean<LeanBatch[]>()
+        .exec(),
+      this.findSignedOms(yearId, installment, stateId),
+    ]);
 
     return {
       state: { id: stateId, name: state.name },
       installment,
       summary: await this.buildSummary(stateId, yearId, installment, batches),
+      recommendedToDoe: sumSignedOms(signedOms, new Set(batches.map((batch) => String(batch._id)))),
       claimLetters: batches.map(toListItem),
     };
+  }
+
+  /** OMs of the year and installment whose signed copy is uploaded (a generated one doesn't count); one State if given. */
+  private findSignedOms(yearId: string, installment: number, stateId?: string): Promise<SignedOm[]> {
+    return this.omModel
+      .find({
+        year: new Types.ObjectId(yearId),
+        installment,
+        status: OM_STATUS.SIGNED_UPLOADED,
+        ...(stateId && { state: new Types.ObjectId(stateId) }),
+      })
+      .select('state claimLetter ulbCount totalAmount')
+      .lean<SignedOm[]>()
+      .exec();
   }
 
   /**

@@ -94,6 +94,12 @@ interface StandardizationDocument {
   afsExcelUrl: string | null;
   /** FastAPI job id of the digitized statement (the ULB's file, else the admin upload's); null until digitized */
   jobId: string | null;
+  /** Digitized by the old flow (its job id is a backfilled `req-...` one): shown as digitized, but its scores are unknown */
+  isLegacy: boolean;
+  /** Result of the digitization the jobId comes from: PASS / PARTIAL / FAIL / UNVERIFIED; null when not recorded */
+  overallAssessment: string | null;
+  /** Arithmetic check of that digitization: PASS / FAIL / NOT_APPLICABLE / SKIPPED; null when not recorded */
+  arithmeticAssessment: string | null;
 }
 
 /** The standardized data of a ULB-year-audit type: the main database's `afs_standardized_refs` entry */
@@ -455,6 +461,12 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
           (this.displayStatus(record) === DigitizationV3Statuses.DIGITIZED ? record?.jobId : undefined) ??
           (this.displayStatus(afsRecord) === DigitizationV3Statuses.DIGITIZED ? afsRecord?.jobId : undefined) ??
           null;
+        // The digitization the row shows: the ULB's own file, else the admin upload when only that one is digitized
+        const shown =
+          this.displayStatus(record) !== DigitizationV3Statuses.DIGITIZED &&
+          this.displayStatus(afsRecord) === DigitizationV3Statuses.DIGITIZED
+            ? afsRecord
+            : record;
         entry.documents[docType] = {
           status: this.displayStatus(record),
           isDuplicate: row.isDuplicate,
@@ -469,6 +481,9 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
           afsPdfUrl,
           afsExcelUrl,
           jobId,
+          isLegacy: !!shown?.isLegacy,
+          overallAssessment: shown?.scores?.overallAssessment ?? null,
+          arithmeticAssessment: shown?.scores?.arithmeticAssessment ?? null,
         };
       }
     });
@@ -494,6 +509,9 @@ export class AfsDigitizationV3Service implements OnModuleInit, OnModuleDestroy {
           afsPdfUrl: null,
           afsExcelUrl: null,
           jobId: null,
+          isLegacy: false,
+          overallAssessment: null,
+          arithmeticAssessment: null,
         };
       }
     }
