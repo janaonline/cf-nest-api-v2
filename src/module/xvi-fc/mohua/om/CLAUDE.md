@@ -20,6 +20,8 @@ the generated PDF through e-Office for signature and uploads the signed PDF back
   generated/issued OM (`{ status, refNo }`, null for none or a draft), so the letter page shows "OM generated" and View OM
   instead of Generate OM.
 - `xvifc_om_logs`: GENERATED / DOCUMENT_EDITED (with the document `before` and `after`) / SIGNED_UPLOADED rows.
+- A SIGNED_UPLOADED OM feeds "Recommended to DoE" on the MoHUA Overview and State page (`mohua/claim-letters`
+  `recommendedToDoe`, from the OM's `totalAmount` and `ulbCount`). Generated-only OMs do not count.
 
 ## Content
 
