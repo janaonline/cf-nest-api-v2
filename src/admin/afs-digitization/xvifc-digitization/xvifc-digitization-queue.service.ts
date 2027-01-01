@@ -6,7 +6,6 @@ import { Job, UnrecoverableError } from 'bullmq';
 import FormData from 'form-data';
 import { firstValueFrom } from 'rxjs';
 import { setTimeout as sleep } from 'timers/promises';
-import { YearIdToLabel } from 'src/core/constants/years';
 import { S3Service } from 'src/core/s3/s3.service';
 import {
   XVIFC_DOC_ID_TO_FASTAPI_TYPE,
@@ -125,8 +124,9 @@ export class XviFcDigitizationQueueService {
     if (data.ocrEngine) form.append('ocr_engine', data.ocrEngine);
     // Correlation id and idempotency key: the same on every retry of this queue job
     form.append('request_id', requestId);
-    const yearLabel = YearIdToLabel[data.designYear];
-    if (yearLabel && FASTAPI_YEAR_LABEL.test(yearLabel)) form.append('financial_year', yearLabel);
+    if (data.financialYear && FASTAPI_YEAR_LABEL.test(data.financialYear)) {
+      form.append('financial_year', data.financialYear);
+    }
     if (data.ulbName) form.append('ulb_name', data.ulbName);
     form.append('enable_document_classification', 'false');
     form.append('enable_validation', String(data.enableValidation ?? true));

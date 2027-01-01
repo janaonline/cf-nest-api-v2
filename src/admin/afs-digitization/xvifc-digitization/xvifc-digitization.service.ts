@@ -6,7 +6,6 @@ import { Queue } from 'bullmq';
 import { Model, PipelineStage, Types } from 'mongoose';
 import { XVIFC_AFS_DIGITIZATION_QUEUE } from 'src/core/constants/queues';
 import { FileTokenService } from 'src/core/file-token/file-token.service';
-import { YearIdToLabel } from 'src/core/constants/years';
 import { QueueStatus } from 'src/schemas/queue.schema';
 import { State, StateDocument } from 'src/schemas/state.schema';
 import { Ulb, UlbDocument } from 'src/schemas/ulb.schema';
@@ -59,6 +58,8 @@ interface SourceRow {
   state?: Types.ObjectId;
   design_year: Types.ObjectId;
   sectionType: 'audited' | 'unaudited';
+  /** Financial year of the section's accounts, as saved at upload */
+  year?: string | null;
   documents: {
     docId: string;
     currentUpload?: { uploadId?: string; file?: { path?: string; pageCount?: number | null; sizeKb?: number | null } };
@@ -373,6 +374,7 @@ export class XviFcDigitizationService {
         ulb: row.ulb.toString(),
         state: row.state?.toString(),
         designYear: row.design_year.toString(),
+        ...(row.year && { financialYear: row.year }),
         sectionType: row.sectionType,
         docId: row.documents.docId,
         uploadId: row.documents.currentUpload?.uploadId,
@@ -756,7 +758,7 @@ export class XviFcDigitizationService {
     return Object.keys(match).length ? [{ $match: match }] : [];
   }
 
-  /** ULB, state and year names for the rows of one page */
+  /** ULB and state names for the rows of one page */
   private lookupStages(): PipelineStage.FacetPipelineStage[] {
     const one = (
       from: string,
@@ -774,11 +776,10 @@ export class XviFcDigitizationService {
     return [
       one('ulbs', 'ulb', 'ulbDoc', { name: 1, code: 1 }),
       one('states', 'state', 'stateDoc', { name: 1, code: 1 }),
-      one('years', 'design_year', 'yearDoc', { year: 1 }),
     ];
   }
 
-  private shapeRow(row: SourceRow & { ulbDoc?: any[]; stateDoc?: any[]; yearDoc?: any[] }) {
+  private shapeRow(row: SourceRow & { ulbDoc?: any[]; stateDoc?: any[] }) {
     const sign = (url: string) => this.fileTokenService.signFileUrl(url, 'attachment');
     const rec = row.rec;
     const status = row.status;
@@ -806,7 +807,8 @@ export class XviFcDigitizationService {
       stateName: row.stateDoc?.[0]?.name,
       stateCode: row.stateDoc?.[0]?.code,
       yearId,
-      yearLabel: row.yearDoc?.[0]?.year ?? YearIdToLabel[yearId],
+      // Financial year of the accounts (e.g. audited 2024-25 for design year 2026-27), not the design year
+      yearLabel: row.year ?? '-',
       sectionType: row.sectionType,
       docType: docId,
       docTypeLabel: XVIFC_DOC_LABELS[docId] ?? docId,
