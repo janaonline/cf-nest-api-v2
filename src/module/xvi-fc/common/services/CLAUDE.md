@@ -57,10 +57,9 @@ everything else.
 - `../utils/design-year-label.util.ts` — `formatYearLabel`/`parseStartCalendarYear`, the
   `number ⇄ "YYYY-YY"` conversion every piece below relies on.
 - `../constants/xvifc-cycle.constants.ts` — `isWithinXvifcCycle`, the fixed 2026-27…2030-31 award
-  period bound, and `hasDesignYearStarted`, a calendar-year-vs-now check (defaults to real "now",
-  takes an explicit `referenceDate` for tests). Not part of Dynamic Year Access itself, but used by
-  `XviFcService.getYears()` to scope the shared, multi-finance-commission `Year` collection down to
-  the 16th FC cycle and to gate any year whose own calendar year hasn't arrived yet. For a ULB
+  period bound, and `isXvifcYearOpen`, the year picker switch (below). Not part of Dynamic Year
+  Access itself, but used by `XviFcService.getYears()` to scope the shared, multi-finance-commission
+  `Year` collection down to the 16th FC cycle and to lock any year that isn't switched on. For a ULB
   caller, `getYears()` then tags each remaining year with `isEnabled` via a **direct, literal**
   read of `Ulb.yearAccess[year].yearEnabled` — it does not go through `YearAccessService` at all
   (no `getEntry`/`peekEntry`, no `computeEntry` fallback), so a year with no key in `yearAccess` at
@@ -73,9 +72,13 @@ everything else.
   `isEnabled: true`, not `false`. A ULB with a non-null `startYear` still gets `false` for any year
   with no entry, exactly as above — this exception only ever widens what's already known to be
   true from data already in hand, it never triggers a `YearAccessService` call.
-  `hasDesignYearStarted` is then AND-ed on top for every caller (ULB and STATE/ADMIN alike) — a
-  future year (e.g. "2027-28" while the current calendar year is 2026) is always `isEnabled: false`
-  regardless of `yearAccess` or scope; it's a hard override that can only turn a year off, never on.
+  `isXvifcYearOpen` is then AND-ed on top for every caller (ULB and STATE/ADMIN alike): a hard
+  override that can only turn a year off, never on. There is no date rule (the old calendar-year
+  check opened 2027-28 on 1 Jan 2027). The `Year` record's `xvifcOpen` decides: `true` open, `false`
+  locked, missing = only 2026-27 open. Nothing writes it; to open a year, in Compass:
+  `db.years.updateOne({ year: "2027-28" }, { $set: { xvifcOpen: true } })`. `getYears()` is not
+  cached, so the change shows on the next page load. Every other reader of `years` (this API and
+  the old Node API) picks only `year` / `_id`, so the field doesn't show up in their responses.
 - `src/master/form-json-config/` — the per-formId config this service reads
   (`isApplicableForExemption`, `exemptionGraceYears`, `submissionScope`). See its own CLAUDE.md.
 - `src/schemas/ulb.schema.ts` — `startYear`, `yearAccess`, `registrationReason` (`UlbYearAccessEntry`

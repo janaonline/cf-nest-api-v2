@@ -139,19 +139,10 @@ describe('XviFcService', () => {
   });
 
   describe('getYears', () => {
+    // 2026-27 is open by default; 2027-28 is opened by its switch, so the tests below exercise only the
+    // yearAccess/scope logic. The switch itself is covered by its own describe block further down.
     const yearA = { _id: new Types.ObjectId(), year: '2026-27' };
-    const yearB = { _id: new Types.ObjectId(), year: '2027-28' };
-
-    beforeEach(() => {
-      // Default "now" is after the whole 16th FC cycle ends, so every test below exercises only
-      // the yearAccess/scope logic under test, not the separate "future year" gate covered by its
-      // own describe block further down (which sets its own system time explicitly).
-      jest.useFakeTimers().setSystemTime(new Date('2031-01-01'));
-    });
-
-    afterEach(() => {
-      jest.useRealTimers();
-    });
+    const yearB = { _id: new Types.ObjectId(), year: '2027-28', xvifcOpen: true };
 
     it('returns every active year, all isEnabled, for STATE/ADMIN callers', async () => {
       mockYearModel.find.mockReturnValue(q([yearA, yearB]));
@@ -159,7 +150,7 @@ describe('XviFcService', () => {
 
       const result = await service.getYears(adminUser);
 
-      expect(mockYearModel.find).toHaveBeenCalledWith({ isActive: true }, { _id: 1, year: 1 });
+      expect(mockYearModel.find).toHaveBeenCalledWith({ isActive: true }, { _id: 1, year: 1, xvifcOpen: 1 });
       expect(result).toEqual([
         { _id: yearA._id.toString(), year: '2026-27', isEnabled: true },
         { _id: yearB._id.toString(), year: '2027-28', isEnabled: true },
@@ -276,36 +267,38 @@ describe('XviFcService', () => {
       ]);
     });
 
-    describe('disables a design year that has not started yet, regardless of yearAccess or scope', () => {
-      it('e.g. "now" is 2026 -> only 2026-27 is enabled; 2027-28..2030-31 are disabled, for STATE/ADMIN callers', async () => {
-        jest.setSystemTime(new Date('2026-09-09'));
-        const yearC = { _id: new Types.ObjectId(), year: '2028-29' };
-        const yearD = { _id: new Types.ObjectId(), year: '2029-30' };
-        const yearE = { _id: new Types.ObjectId(), year: '2030-31' };
-        mockYearModel.find.mockReturnValue(q([yearA, yearB, yearC, yearD, yearE]));
+    describe('locks a later year until its xvifcOpen switch is on, with no date rule', () => {
+      // The Year records as they sit before anyone switches a year on: no xvifcOpen anywhere.
+      const unswitched = ['2027-28', '2028-29', '2029-30', '2030-31'].map((year) => ({
+        _id: new Types.ObjectId(),
+        year,
+      }));
+
+      afterEach(() => jest.useRealTimers());
+
+      it('on 1 Jan 2027, only 2026-27 is enabled for STATE/ADMIN callers; 2027-28..2030-31 stay locked', async () => {
+        jest.useFakeTimers().setSystemTime(new Date('2027-01-01T00:00:00+05:30'));
+        mockYearModel.find.mockReturnValue(q([yearA, ...unswitched]));
         const adminUser: AuthUser = { ...mockUser, scope: Scope.ADMIN };
 
         const result = await service.getYears(adminUser);
 
         expect(result).toEqual([
           { _id: yearA._id.toString(), year: '2026-27', isEnabled: true },
-          { _id: yearB._id.toString(), year: '2027-28', isEnabled: false },
-          { _id: yearC._id.toString(), year: '2028-29', isEnabled: false },
-          { _id: yearD._id.toString(), year: '2029-30', isEnabled: false },
-          { _id: yearE._id.toString(), year: '2030-31', isEnabled: false },
+          ...unswitched.map((y) => ({ _id: y._id.toString(), year: y.year, isEnabled: false })),
         ]);
       });
 
-      it('overrides a ULB yearAccess entry explicitly set to yearEnabled: true for a future year', async () => {
-        jest.setSystemTime(new Date('2026-09-09'));
-        mockYearModel.find.mockReturnValue(q([yearA, yearB]));
+      it('overrides a ULB yearAccess entry set to yearEnabled: true while the year is not switched on', async () => {
+        const [year2027] = unswitched;
+        mockYearModel.find.mockReturnValue(q([yearA, year2027]));
         const ulbId = new Types.ObjectId();
         const ulb = {
           _id: ulbId,
           startYear: null,
           yearAccess: {
             '2026-27': { yearEnabled: true, yearId: yearA._id, disabledFormIds: [] },
-            '2027-28': { yearEnabled: true, yearId: yearB._id, disabledFormIds: [] },
+            '2027-28': { yearEnabled: true, yearId: year2027._id, disabledFormIds: [] },
           },
         };
         mockUlbModel.findById.mockReturnValue(q(ulb));
@@ -315,8 +308,33 @@ describe('XviFcService', () => {
 
         expect(result).toEqual([
           { _id: yearA._id.toString(), year: '2026-27', isEnabled: true },
-          { _id: yearB._id.toString(), year: '2027-28', isEnabled: false },
+          { _id: year2027._id.toString(), year: '2027-28', isEnabled: false },
         ]);
+      });
+
+      it('once switched on, opens the year for STATE and an unrestricted ULB, but a restricted ULB still needs its yearAccess entry', async () => {
+        mockYearModel.find.mockReturnValue(q([yearA, yearB]));
+
+        const ulbUser: AuthUser = { ...mockUser, scope: Scope.ULB, ulb: new Types.ObjectId().toString() };
+
+        const state = await service.getYears({ ...mockUser, scope: Scope.STATE });
+        expect(state.map((y) => y.isEnabled)).toEqual([true, true]);
+
+        mockUlbModel.findById.mockReturnValue(q({ _id: new Types.ObjectId(), startYear: null, yearAccess: {} }));
+        const unrestricted = await service.getYears(ulbUser);
+        expect(unrestricted.map((y) => y.isEnabled)).toEqual([true, true]);
+
+        mockUlbModel.findById.mockReturnValue(q({ _id: new Types.ObjectId(), startYear: 2027, yearAccess: {} }));
+        const restricted = await service.getYears(ulbUser);
+        expect(restricted.map((y) => y.isEnabled)).toEqual([false, false]);
+      });
+
+      it('locks 2026-27 too when its switch is set to false', async () => {
+        mockYearModel.find.mockReturnValue(q([{ ...yearA, xvifcOpen: false }]));
+
+        const result = await service.getYears({ ...mockUser, scope: Scope.ADMIN });
+
+        expect(result).toEqual([{ _id: yearA._id.toString(), year: '2026-27', isEnabled: false }]);
       });
     });
   });

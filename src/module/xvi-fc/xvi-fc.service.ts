@@ -44,7 +44,7 @@ import { XviFcCacheService, XVIFC_CACHE_KEY_PREFIX } from './cache/xvi-fc-cache.
 import { FormJsonService } from '../../master/form-json/form-json.service';
 import { UlbEligibilityService } from '../ulb-eligibility/ulb-eligibility.service';
 import { SideMenuService } from './side-menu/side-menu.service';
-import { isWithinXvifcCycle, hasDesignYearStarted } from './common/constants/xvifc-cycle.constants';
+import { isWithinXvifcCycle, isXvifcYearOpen } from './common/constants/xvifc-cycle.constants';
 import { ExemptionResolverService } from './common/services/exemption-resolver.service';
 import { FormJsonConfigService } from '../../master/form-json-config/form-json-config.service';
 import type { SubmissionScope } from '../../schemas/form-json-config.schema';
@@ -287,14 +287,17 @@ export class XviFcService {
   hasn't been materialized for, same as before. STATE/ADMIN can access all
   in-cycle years.
 
-  A year whose starting calendar year hasn't arrived yet is always isEnabled: false, for every
-  caller - e.g. while the current calendar year is 2026, "2026-27" is enabled but "2027-28" through
-  "2030-31" are not, regardless of yearAccess or scope. This future-year gate is a hard override on
-  top of everything else; it can only turn a year off, never on.
+  On top of that, a year is enabled only while it is open (isXvifcYearOpen): the Year record's
+  `xvifcOpen` switch, or without it only 2026-27. No date rule, so 2027-28 stays locked until
+  someone sets `xvifcOpen: true` on it. This gate can only turn a year off, never on.
   */
   async getYears(user?: AuthUser): Promise<{ _id: string; year: string; isEnabled: boolean }[]> {
     const activeYears = (
-      await this.yearModel.find({ isActive: true }, { _id: 1, year: 1 }).sort({ year: 1 }).lean().exec()
+      await this.yearModel
+        .find({ isActive: true }, { _id: 1, year: 1, xvifcOpen: 1 })
+        .sort({ year: 1 })
+        .lean()
+        .exec()
     ).filter((y) => isWithinXvifcCycle(y.year));
 
     if (user?.scope === Scope.ULB) {
@@ -306,7 +309,7 @@ export class XviFcService {
           _id: r._id.toString(),
           year: r.year,
           isEnabled:
-            hasDesignYearStarted(r.year) && (ulb.startYear == null || ulb.yearAccess?.[r.year]?.yearEnabled === true),
+            isXvifcYearOpen(r) && (ulb.startYear == null || ulb.yearAccess?.[r.year]?.yearEnabled === true),
         }));
       }
     }
@@ -314,7 +317,7 @@ export class XviFcService {
     return activeYears.map((r) => ({
       _id: r._id.toString(),
       year: r.year,
-      isEnabled: hasDesignYearStarted(r.year),
+      isEnabled: isXvifcYearOpen(r),
     }));
   }
 
