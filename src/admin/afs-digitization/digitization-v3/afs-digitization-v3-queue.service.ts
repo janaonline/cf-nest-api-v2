@@ -4,11 +4,11 @@ import { ConfigService } from '@nestjs/config';
 import { AxiosError } from 'axios';
 import { Job, UnrecoverableError } from 'bullmq';
 import FormData from 'form-data';
-import { randomUUID } from 'crypto';
 import { setTimeout as sleep } from 'timers/promises';
 import { firstValueFrom } from 'rxjs';
 import { YearIdToLabel } from 'src/core/constants/years';
 import { S3Service } from 'src/core/s3/s3.service';
+import { ensureRequestId } from '../digitization-request-id';
 import { AfsDigitizationV3Service } from './afs-digitization-v3.service';
 import {
   AfsDigitizationV3JobData,
@@ -130,7 +130,7 @@ export class AfsDigitizationV3QueueService {
       const dryRunDelayMs = this.dryRunDelayMs();
       if (dryRunDelayMs > 0) await this.simulateDryRun(dryRunDelayMs);
 
-      const { jobId: afsDigitizationJobId, version } = await this.submit(data);
+      const { jobId: afsDigitizationJobId, version } = await this.submit(data, await ensureRequestId(job));
       await this.digitizationV3Service.markSubmitted(data, afsDigitizationJobId, version);
       this.logger.log(`AFS digitization v3 job ${job.id} submitted to FastAPI as ${afsDigitizationJobId}`);
       await this.waitForCompletion(afsDigitizationJobId);
@@ -234,7 +234,10 @@ export class AfsDigitizationV3QueueService {
     return Number(this.config.get('AFS_DIGITIZATION_V3_TIMEOUT_MS')) || DEFAULT_REQUEST_TIMEOUT_MS;
   }
 
-  private async submit(data: AfsDigitizationV3JobData): Promise<{ jobId: string; version?: string }> {
+  private async submit(
+    data: AfsDigitizationV3JobData,
+    requestId: string,
+  ): Promise<{ jobId: string; version?: string }> {
     const fastApiDocType = NEST_TO_FASTAPI_DOC_TYPE[data.docType];
     if (!fastApiDocType) throw new UnrecoverableError(`Unsupported docType ${data.docType}`);
 
@@ -245,11 +248,7 @@ export class AfsDigitizationV3QueueService {
     form.append('source', '15thfc');
     if (data.batchId) form.append('batch_id', data.batchId);
     if (data.ocrEngine) form.append('ocr_engine', data.ocrEngine);
-    // Correlation id: lets a FastAPI job be traced back to this Nest call in both services' logs.
-    // Format matches the legacy digitization queues, e.g. req-20261026-2505d8.
-    const requestId =
-      data.requestId ||
-      `req-${new Date().toISOString().split('T')[0].replace(/-/g, '')}-${randomUUID().substring(0, 6)}`;
+    // Correlation id and idempotency key: the same on every retry of this queue job
     form.append('request_id', requestId);
     this.logger.log(`Submitting ${data.pdfUrl} to FastAPI, requestId: ${requestId}`);
     const yearLabel = YearIdToLabel[data.year];

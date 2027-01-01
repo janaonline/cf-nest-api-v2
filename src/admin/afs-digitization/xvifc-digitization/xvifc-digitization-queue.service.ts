@@ -4,7 +4,6 @@ import { ConfigService } from '@nestjs/config';
 import { AxiosError } from 'axios';
 import { Job, UnrecoverableError } from 'bullmq';
 import FormData from 'form-data';
-import { randomUUID } from 'crypto';
 import { firstValueFrom } from 'rxjs';
 import { setTimeout as sleep } from 'timers/promises';
 import { YearIdToLabel } from 'src/core/constants/years';
@@ -15,6 +14,7 @@ import {
   XviFcDigitizationJobData,
   XviFcDigitizationResult,
 } from './xvifc-digitization.constants';
+import { ensureRequestId } from '../digitization-request-id';
 import { XviFcDigitizationService } from './xvifc-digitization.service';
 
 interface FastApiJobCreated {
@@ -74,7 +74,7 @@ export class XviFcDigitizationQueueService {
     try {
       await this.digitizationService.markProcessing(data, job.id);
 
-      const { jobId, version } = await this.submit(data);
+      const { jobId, version } = await this.submit(data, await ensureRequestId(job));
       await this.digitizationService.markSubmitted(data, jobId, version);
       this.logger.log(`16th FC digitization job ${job.id} submitted to FastAPI as ${jobId}`);
 
@@ -109,7 +109,10 @@ export class XviFcDigitizationQueueService {
     return Number(this.config.get('AFS_DIGITIZATION_V3_TIMEOUT_MS')) || DEFAULT_REQUEST_TIMEOUT_MS;
   }
 
-  private async submit(data: XviFcDigitizationJobData): Promise<{ jobId: string; version?: string }> {
+  private async submit(
+    data: XviFcDigitizationJobData,
+    requestId: string,
+  ): Promise<{ jobId: string; version?: string }> {
     const docType = XVIFC_DOC_ID_TO_FASTAPI_TYPE[data.docId];
     if (!docType) throw new UnrecoverableError(`Unsupported docId ${data.docId}`);
 
@@ -120,8 +123,7 @@ export class XviFcDigitizationQueueService {
     form.append('source', XVIFC_FASTAPI_SOURCE);
     if (data.batchId) form.append('batch_id', data.batchId);
     if (data.ocrEngine) form.append('ocr_engine', data.ocrEngine);
-    // Correlation id: lets a FastAPI job be traced back to this call in both services' logs
-    const requestId = `req-${new Date().toISOString().split('T')[0].replace(/-/g, '')}-${randomUUID().substring(0, 6)}`;
+    // Correlation id and idempotency key: the same on every retry of this queue job
     form.append('request_id', requestId);
     const yearLabel = YearIdToLabel[data.designYear];
     if (yearLabel && FASTAPI_YEAR_LABEL.test(yearLabel)) form.append('financial_year', yearLabel);

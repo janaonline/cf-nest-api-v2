@@ -58,6 +58,8 @@ export interface XviFcDigitizationJobData {
   pdfUrl: string;
   ulbName?: string;
   batchId?: string;
+  /** `request_id` sent to FastAPI; set on the first attempt and reused by retries */
+  requestId?: string;
   ocrEngine?: XviFcDigitizationOcrEngine;
   enableValidation?: boolean;
   enableArithmeticValidation?: boolean;
