@@ -21,15 +21,14 @@ export function isWithinXvifcCycle(yearLabel: string): boolean {
 }
 
 /**
- * True when a design year's own submission window has actually opened - its starting calendar
- * year is on or before `referenceDate`'s calendar year. E.g. while the current calendar year is
- * 2026, "2026-27" has started but "2027-28" through "2030-31" haven't yet, regardless of any
- * admin-set `yearAccess` flag. `referenceDate` defaults to now; pass it explicitly in tests instead
- * of relying on the wall clock.
+ * True when the year picker may offer this year. No date rule: the Year record's `xvifcOpen` switch decides
+ * (true = open, false = locked). Without the switch only the first cycle year (2026-27) is open, so a later
+ * year stays locked until someone sets `xvifcOpen: true` on it.
  */
-export function hasDesignYearStarted(yearLabel: string, referenceDate: Date = new Date()): boolean {
+export function isXvifcYearOpen(year: { year: string; xvifcOpen?: boolean | null }): boolean {
+  if (typeof year.xvifcOpen === 'boolean') return year.xvifcOpen;
   try {
-    return parseStartCalendarYear(yearLabel) <= referenceDate.getFullYear();
+    return parseStartCalendarYear(year.year) === XVIFC_CYCLE_START_YEAR;
   } catch {
     return false;
   }
