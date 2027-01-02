@@ -373,7 +373,6 @@ export class XviFcDigitizationService {
         annualAccountId: row._id.toString(),
         ulb: row.ulb.toString(),
         state: row.state?.toString(),
-        designYear: row.design_year.toString(),
         ...(row.year && { financialYear: row.year }),
         sectionType: row.sectionType,
         docId: row.documents.docId,
@@ -388,7 +387,7 @@ export class XviFcDigitizationService {
         }),
       };
 
-      if (!(await this.claim(data, options.redigitize))) {
+      if (!(await this.claim(data, row.design_year, options.redigitize))) {
         // Another request queued it between our read and this write
         summary.skippedAlreadyQueued++;
         continue;
@@ -412,7 +411,8 @@ export class XviFcDigitizationService {
   }
 
   private async addJob(data: XviFcDigitizationJobData): Promise<void> {
-    const jobId = `digitize-16fc-${data.ulb}-${data.designYear}-${data.sectionType}-${data.docId}`;
+    const year = data.financialYear ?? data.annualAccountId;
+    const jobId = `digitize-16fc-${data.ulb}-${year}-${data.sectionType}-${data.docId}`;
     // A finished job kept in Redis would make `add` a silent no-op for this id and leave the file stuck as queued
     const finished = await this.queue.getJob(jobId);
     if (finished && ['completed', 'failed'].includes(await finished.getState())) await finished.remove();
@@ -431,12 +431,13 @@ export class XviFcDigitizationService {
   // Writes used by the queue service (only ever to xvifc_annualaccounts_digitized)
   // ---------------------------------------------------------------------------
 
+  /** The record `claim` created or refreshed. `ulb` leads so the unique index is used. */
   private recordKey(data: XviFcDigitizationJobData) {
     return {
       ulb: new Types.ObjectId(data.ulb),
-      design_year: new Types.ObjectId(data.designYear),
       sectionType: data.sectionType,
       docId: data.docId,
+      annualAccountId: new Types.ObjectId(data.annualAccountId),
     };
   }
 
@@ -444,8 +445,17 @@ export class XviFcDigitizationService {
    * Atomically moves the document to `queued`. Returns false if it is already queued, or already digitized for this
    * very PDF (unless `redigitize`). Upserts, so a document never digitized before gets its record here.
    */
-  private async claim(data: XviFcDigitizationJobData, redigitize = false): Promise<boolean> {
-    const key = this.recordKey(data);
+  private async claim(
+    data: XviFcDigitizationJobData,
+    designYear: Types.ObjectId,
+    redigitize = false,
+  ): Promise<boolean> {
+    const key = {
+      ulb: new Types.ObjectId(data.ulb),
+      design_year: designYear,
+      sectionType: data.sectionType,
+      docId: data.docId,
+    };
     try {
       await this.digitizedModel
         .updateOne(
@@ -458,11 +468,12 @@ export class XviFcDigitizationService {
           },
           {
             $setOnInsert: {
-              ...(data.annualAccountId && { annualAccountId: new Types.ObjectId(data.annualAccountId) }),
               ...(data.state && { state: new Types.ObjectId(data.state) }),
             },
             $set: {
               digitizationStatus: 'queued',
+              // Kept current: the later writes of this job find the record by it
+              annualAccountId: new Types.ObjectId(data.annualAccountId),
               pdfUrl: data.pdfUrl,
               ...(data.uploadId && { uploadId: data.uploadId }),
               ...(data.batchId && { batchId: data.batchId }),
@@ -546,22 +557,17 @@ export class XviFcDigitizationService {
     const message = error.slice(0, 1000);
     const now = new Date();
     await this.digitizedModel
-      .updateOne(
-        this.recordKey(data),
-        {
-          $set: {
-            digitizationStatus: 'failed',
-            digitizationMsg: message,
-            digitizedAt: now,
-            pdfUrl: data.pdfUrl,
-            'queue.status': QueueStatus.FAILED,
-            'queue.failedReason': message,
-            'queue.finishedOn': now,
-          },
+      .updateOne(this.recordKey(data), {
+        $set: {
+          digitizationStatus: 'failed',
+          digitizationMsg: message,
+          digitizedAt: now,
+          pdfUrl: data.pdfUrl,
+          'queue.status': QueueStatus.FAILED,
+          'queue.failedReason': message,
+          'queue.finishedOn': now,
         },
-        // A job that could not even be added has a record from `claim`; upsert only guards against a removed one
-        { upsert: true },
-      )
+      })
       .exec();
   }
 

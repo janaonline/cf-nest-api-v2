@@ -47,10 +47,9 @@ export type XviFcDigitizationResultValue = (typeof XVIFC_RESULTS)[number];
 
 /** One digitizable document, as the queue worker needs it */
 export interface XviFcDigitizationJobData {
-  annualAccountId?: string;
+  annualAccountId: string;
   ulb: string;
   state?: string;
-  designYear: string;
   /** Year the accounts are for, e.g. "2024-25" (not the design year); sent to FastAPI as `financial_year` */
   financialYear?: string;
   sectionType: string;
