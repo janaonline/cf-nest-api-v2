@@ -8,6 +8,7 @@ import { setTimeout as sleep } from 'timers/promises';
 import { firstValueFrom } from 'rxjs';
 import { YearIdToLabel } from 'src/core/constants/years';
 import { S3Service } from 'src/core/s3/s3.service';
+import { digitizationError } from '../digitization-failure';
 import { ensureRequestId } from '../digitization-request-id';
 import { AfsDigitizationV3Service } from './afs-digitization-v3.service';
 import {
@@ -287,7 +288,9 @@ export class AfsDigitizationV3QueueService {
       );
       if (status.status === 'completed') return;
       if (status.status === 'failed') {
-        throw new Error(`FastAPI job ${afsDigitizationJobId} failed: ${status.error_message ?? 'unknown error'}`);
+        throw digitizationError(
+          `FastAPI job ${afsDigitizationJobId} failed: ${status.error_message ?? 'unknown error'}`,
+        );
       }
     }
     throw new Error(`FastAPI job ${afsDigitizationJobId} did not finish within ${Math.round(maxWaitMs / 1000)}s`);
@@ -324,7 +327,7 @@ export class AfsDigitizationV3QueueService {
     const cls = result.result?.document_classification;
     if (!cls) {
       const reason = result.result?.error_messages?.join('; ') || result.error_message || 'no document_classification';
-      throw new Error(`FastAPI returned no document classification: ${reason}`);
+      throw digitizationError(`FastAPI returned no document classification: ${reason}`);
     }
 
     const toNest = (t: string) => FASTAPI_TO_NEST_DOC_TYPE[t] ?? UNKNOWN_DOC_TYPE;

@@ -13,6 +13,7 @@ import {
   XviFcDigitizationJobData,
   XviFcDigitizationResult,
 } from './xvifc-digitization.constants';
+import { digitizationError } from '../digitization-failure';
 import { ensureRequestId } from '../digitization-request-id';
 import { XviFcDigitizationService } from './xvifc-digitization.service';
 
@@ -159,7 +160,7 @@ export class XviFcDigitizationQueueService {
       );
       if (status.status === 'completed') return;
       if (status.status === 'failed') {
-        throw new Error(`FastAPI job ${jobId} failed: ${status.error_message ?? 'unknown error'}`);
+        throw digitizationError(`FastAPI job ${jobId} failed: ${status.error_message ?? 'unknown error'}`);
       }
     }
     throw new Error(`FastAPI job ${jobId} did not finish within ${Math.round(maxWaitMs / 1000)}s`);
@@ -189,7 +190,7 @@ export class XviFcDigitizationQueueService {
   private buildResult(jobId: string, result: FastApiJobResult): XviFcDigitizationResult {
     const r = result.result;
     if (!r) {
-      throw new Error(`FastAPI returned no result: ${result.error_message || 'empty result'}`);
+      throw digitizationError(`FastAPI returned no result: ${result.error_message || 'empty result'}`);
     }
     const seconds = r.processing_time_seconds;
     return {
